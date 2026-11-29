@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BladeRunner OTG</string>
+    <string name="transfer_channel_name">File Transfers</string>
+    <string name="transfer_channel_description">Shows live progress and controls for active copy, move, and sync transfers.</string>
+    <string name="transfer_action_pause">Pause</string>
+    <string name="transfer_action_resume">Resume</string>
+    <string name="transfer_action_cancel">Cancel</string>
+</resources>

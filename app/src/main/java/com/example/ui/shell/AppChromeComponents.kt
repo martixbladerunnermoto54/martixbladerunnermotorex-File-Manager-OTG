@@ -1,0 +1,420 @@
+package com.example.ui.shell
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.UserPreferences
+import com.example.data.ViewMode
+import com.example.data.WorkspaceTab
+import com.example.data.storage.StorageAccessSnapshot
+import com.example.ui.AppDestination
+import com.example.ui.BrowserUiState
+import com.example.ui.FavoriteFolder
+import com.example.ui.icons.CyberIcons
+import com.example.ui.theme.CategoryArchiveTint
+import com.example.ui.theme.LocalCyberGlass
+import com.example.ui.theme.TelemetryMonoSmall
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppTopAppBar(
+    activeDestination: AppDestination,
+    browserState: BrowserUiState,
+    preferences: UserPreferences,
+    favorites: List<FavoriteFolder>,
+    savedRootsCount: Int,
+    recentLocationsCount: Int,
+    activeQueueCount: Int,
+    storageAccess: StorageAccessSnapshot,
+    showOverflowMenu: Boolean,
+    onSetShowOverflowMenu: (Boolean) -> Unit,
+    onClearSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onInvertSelection: () -> Unit,
+    onUpdateSearchQuery: (String) -> Unit,
+    onToggleSearch: (Boolean) -> Unit,
+    onToggleFavoriteFolder: () -> Unit,
+    onToggleViewMode: () -> Unit,
+    onOpenSortSheet: () -> Unit,
+    onOpenAppearanceSheet: () -> Unit,
+    onToggleShowHiddenFiles: () -> Unit,
+    onOpenSavedMountsSheet: () -> Unit,
+    onOpenTransferQueueSheet: () -> Unit,
+    onOpenRecursiveSearch: () -> Unit,
+    onOpenDuplicateFinder: () -> Unit,
+    onOpenRecentLocationsSheet: () -> Unit,
+    onOpenStorageAccessDialog: () -> Unit
+) {
+    val glass = LocalCyberGlass.current
+
+    if (browserState.isMultiSelectActive) {
+        TopAppBar(
+            title = {
+                Text(
+                    text = "${browserState.selectedUris.size} SELECTED",
+                    style = TelemetryMonoSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            },
+            navigationIcon = {
+                IconButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.testTag("close_multiselect_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Exit multi-select")
+                }
+            },
+            actions = {
+                IconButton(
+                    onClick = onToggleSelectAll,
+                    modifier = Modifier.testTag("select_all_button")
+                ) {
+                    Icon(CyberIcons.SelectAllBox, contentDescription = "Select all")
+                }
+                IconButton(
+                    onClick = onInvertSelection,
+                    modifier = Modifier.testTag("invert_selection_button")
+                ) {
+                    Icon(CyberIcons.InvertSelection, contentDescription = "Invert selection")
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = glass.glassSurfaceElevated
+            )
+        )
+    } else {
+        TopAppBar(
+            title = {
+                if (browserState.isSearchActive) {
+                    OutlinedTextField(
+                        value = browserState.searchQuery,
+                        onValueChange = onUpdateSearchQuery,
+                        placeholder = { Text("Search current folder…", maxLines = 1) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("top_search_input")
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = CyberIcons.Usb,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "BLADERUNNER // OTG",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "OFFLINE FILE & USB SUITE",
+                                style = TelemetryMonoSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            },
+            actions = {
+                if (activeDestination == AppDestination.BROWSER) {
+                    if (browserState.breadcrumbs.isNotEmpty() && !browserState.isSearchActive) {
+                        val currentFolderUri = browserState.breadcrumbs.last().uri.toString()
+                        val isFavorited = favorites.any { it.uriString == currentFolderUri }
+                        IconButton(
+                            onClick = onToggleFavoriteFolder,
+                            modifier = Modifier.testTag("toggle_favorite_folder_button")
+                        ) {
+                            Icon(
+                                imageVector = CyberIcons.StarFilled,
+                                contentDescription = if (isFavorited) "Remove folder from favorites" else "Pin folder to favorites",
+                                tint = if (isFavorited) CategoryArchiveTint
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onToggleSearch(!browserState.isSearchActive) },
+                        modifier = Modifier.testTag("toggle_search_button")
+                    ) {
+                        Icon(
+                            imageVector = if (browserState.isSearchActive) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (browserState.isSearchActive) "Close search" else "Search"
+                        )
+                    }
+                    IconButton(
+                        onClick = onToggleViewMode,
+                        modifier = Modifier.testTag("toggle_view_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = if (preferences.viewMode == ViewMode.LIST) {
+                                CyberIcons.GridView
+                            } else {
+                                Icons.AutoMirrored.Rounded.List
+                            },
+                            contentDescription = "Toggle list or grid view",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenSortSheet,
+                        modifier = Modifier.testTag("open_sort_button")
+                    ) {
+                        Icon(CyberIcons.SortLines, contentDescription = "Sort files", modifier = Modifier.size(22.dp))
+                    }
+                }
+                IconButton(
+                    onClick = onOpenAppearanceSheet,
+                    modifier = Modifier.testTag("cycle_theme_button")
+                ) {
+                    Icon(
+                        imageVector = CyberIcons.Palette,
+                        contentDescription = "Appearance & theme settings (${preferences.themeMode.label})",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { onSetShowOverflowMenu(true) },
+                        modifier = Modifier.testTag("top_overflow_menu_button")
+                    ) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { onSetShowOverflowMenu(false) }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (preferences.showHiddenFiles) "✓ Show Hidden (.*) Files"
+                                    else "Show Hidden (.*) Files"
+                                )
+                            },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onToggleShowHiddenFiles()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Saved Mounts ($savedRootsCount)") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onOpenSavedMountsSheet()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (activeQueueCount > 0) "Transfer Queue ($activeQueueCount active)"
+                                    else "Transfer Queue & History"
+                                )
+                            },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onOpenTransferQueueSheet()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Recursive Search…") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onOpenRecursiveSearch()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Duplicate File Finder") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onOpenDuplicateFinder()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Recent Locations ($recentLocationsCount)") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onOpenRecentLocationsSheet()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (storageAccess.isAllFilesAccessSupported) "All Files Access (Android 11+)"
+                                    else "Storage Permissions (Android 7–10)"
+                                )
+                            },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onOpenStorageAccessDialog()
+                            }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Appearance & Workspace…") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onOpenAppearanceSheet()
+                            }
+                        )
+                    }
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = glass.glassSurface
+            )
+        )
+    }
+}
+
+@Composable
+fun AppAdaptiveNavigationRail(
+    activeDestination: AppDestination,
+    activeTab: WorkspaceTab,
+    showDualPane: Boolean,
+    onNavigateHome: () -> Unit,
+    onNavigateBrowser: (WorkspaceTab) -> Unit,
+    onNavigateDualPane: () -> Unit
+) {
+    val glass = LocalCyberGlass.current
+    NavigationRail(
+        containerColor = glass.glassSurfaceElevated,
+        windowInsets = WindowInsets.safeDrawing
+    ) {
+        Spacer(Modifier.height(12.dp))
+        NavigationRailItem(
+            selected = activeDestination == AppDestination.HOME,
+            onClick = onNavigateHome,
+            icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Home", modifier = Modifier.size(21.dp)) },
+            label = { Text("Home", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("rail_tab_home")
+        )
+        NavigationRailItem(
+            selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.LOCAL_STORAGE,
+            onClick = { onNavigateBrowser(WorkspaceTab.LOCAL_STORAGE) },
+            icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Internal & Local", modifier = Modifier.size(21.dp)) },
+            label = { Text("Local", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("rail_tab_local")
+        )
+        NavigationRailItem(
+            selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.OTG_DRIVE,
+            onClick = { onNavigateBrowser(WorkspaceTab.OTG_DRIVE) },
+            icon = { Icon(CyberIcons.Usb, contentDescription = "USB OTG", modifier = Modifier.size(21.dp)) },
+            label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("rail_tab_otg")
+        )
+        if (showDualPane) {
+            NavigationRailItem(
+                selected = activeDestination == AppDestination.DUAL_PANE,
+                onClick = onNavigateDualPane,
+                icon = { Icon(CyberIcons.SplitPane, contentDescription = "Dual-Pane", modifier = Modifier.size(21.dp)) },
+                label = { Text("Dual", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("rail_tab_dual")
+            )
+        }
+    }
+}
+
+@Composable
+fun AppAdaptiveNavigationBar(
+    activeDestination: AppDestination,
+    activeTab: WorkspaceTab,
+    showDualPane: Boolean,
+    onNavigateHome: () -> Unit,
+    onNavigateBrowser: (WorkspaceTab) -> Unit,
+    onNavigateDualPane: () -> Unit
+) {
+    val glass = LocalCyberGlass.current
+    NavigationBar(
+        containerColor = glass.glassSurfaceElevated,
+        windowInsets = WindowInsets.navigationBars
+    ) {
+        NavigationBarItem(
+            selected = activeDestination == AppDestination.HOME,
+            onClick = onNavigateHome,
+            icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Home", modifier = Modifier.size(21.dp)) },
+            label = { Text("Home", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("nav_tab_home")
+        )
+        NavigationBarItem(
+            selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.LOCAL_STORAGE,
+            onClick = { onNavigateBrowser(WorkspaceTab.LOCAL_STORAGE) },
+            icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Internal & Local", modifier = Modifier.size(21.dp)) },
+            label = { Text("Local", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("nav_tab_local")
+        )
+        NavigationBarItem(
+            selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.OTG_DRIVE,
+            onClick = { onNavigateBrowser(WorkspaceTab.OTG_DRIVE) },
+            icon = { Icon(CyberIcons.Usb, contentDescription = "USB OTG", modifier = Modifier.size(21.dp)) },
+            label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("nav_tab_otg")
+        )
+        if (showDualPane) {
+            NavigationBarItem(
+                selected = activeDestination == AppDestination.DUAL_PANE,
+                onClick = onNavigateDualPane,
+                icon = { Icon(CyberIcons.SplitPane, contentDescription = "Dual-Pane", modifier = Modifier.size(21.dp)) },
+                label = { Text("Dual", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("nav_tab_dual")
+            )
+        }
+    }
+}

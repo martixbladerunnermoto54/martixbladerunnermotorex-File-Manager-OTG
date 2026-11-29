@@ -1,0 +1,843 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.FileFormatting
+import com.example.data.FileItem
+import com.example.data.SavedFolderRoot
+import com.example.data.TransferMode
+import com.example.data.TransferProgressState
+import com.example.data.WorkspaceTab
+import com.example.ui.icons.CyberIcons
+import com.example.ui.theme.GlassCard
+import com.example.ui.theme.LocalCyberGlass
+import com.example.ui.theme.TelemetryMonoMedium
+import com.example.ui.theme.TelemetryMonoSmall
+import java.util.Locale
+
+@Composable
+fun MultiSelectBottomActionBar(
+    activeTab: WorkspaceTab,
+    selectedItems: List<FileItem>,
+    canWriteCurrentDir: Boolean = true,
+    onSendToOtherTab: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
+    onCompressZip: () -> Unit,
+    onExtractZip: () -> Unit,
+    onRenameOrBatch: () -> Unit,
+    onInspect: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val glass = LocalCyberGlass.current
+    val count = selectedItems.size
+    val singleZip = selectedItems.singleOrNull()?.isZipArchive == true
+    val sendLabel = if (activeTab == WorkspaceTab.OTG_DRIVE) "→ Local" else "→ OTG"
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("multi_select_bottom_bar"),
+        color = glass.glassSurfaceElevated,
+        tonalElevation = 6.dp,
+        shadowElevation = 12.dp,
+        border = BorderStroke(1.dp, glass.glassBorderBrush)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BottomActionItem(
+                label = sendLabel,
+                icon = CyberIcons.SwapTab,
+                enabled = count > 0,
+                onClick = onSendToOtherTab,
+                testTag = "bottom_action_send_other_tab"
+            )
+            BottomActionItem(
+                label = "Copy",
+                icon = CyberIcons.Copy,
+                enabled = count > 0,
+                onClick = onCopy,
+                testTag = "bottom_action_copy"
+            )
+            BottomActionItem(
+                label = "Move",
+                icon = CyberIcons.MoveFile,
+                enabled = count > 0 && canWriteCurrentDir,
+                onClick = onMove,
+                testTag = "bottom_action_move"
+            )
+            BottomActionItem(
+                label = "ZIP",
+                icon = CyberIcons.ArchiveZip,
+                enabled = count > 0 && canWriteCurrentDir,
+                onClick = onCompressZip,
+                testTag = "bottom_action_zip"
+            )
+            if (singleZip) {
+                BottomActionItem(
+                    label = "Extract",
+                    icon = CyberIcons.ArchiveZip,
+                    enabled = canWriteCurrentDir,
+                    onClick = onExtractZip,
+                    testTag = "bottom_action_extract"
+                )
+            }
+            BottomActionItem(
+                label = if (count > 1) "Batch" else "Rename",
+                icon = Icons.Rounded.Edit,
+                enabled = count > 0 && canWriteCurrentDir,
+                onClick = onRenameOrBatch,
+                testTag = "bottom_action_rename"
+            )
+            BottomActionItem(
+                label = "Inspect",
+                icon = Icons.Rounded.Info,
+                enabled = count == 1,
+                onClick = onInspect,
+                testTag = "bottom_action_inspect"
+            )
+            BottomActionItem(
+                label = "Delete",
+                icon = Icons.Rounded.Delete,
+                enabled = count > 0 && canWriteCurrentDir,
+                isDestructive = true,
+                onClick = onDelete,
+                testTag = "bottom_action_delete"
+            )
+        }
+    }
+}
+
+@Composable
+private fun BottomActionItem(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    isDestructive: Boolean = false,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val tint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+        isDestructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
+        Text(
+            text = label,
+            style = TelemetryMonoSmall,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun TransferProgressDialog(
+    state: TransferProgressState,
+    isPaused: Boolean = false,
+    onTogglePause: (() -> Unit)? = null,
+    onMinimizeToQueue: (() -> Unit)? = null,
+    onCancel: () -> Unit
+) {
+    val percent = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
+    AlertDialog(
+        onDismissRequest = { onMinimizeToQueue?.invoke() },
+        title = {
+            Text(
+                text = if (isPaused) "${state.mode.label} • PAUSED ($percent%)" else "${state.mode.label} • $percent%",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = state.currentFileName.ifBlank { "Initializing stream…" },
+                    style = TelemetryMonoSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                LinearProgressIndicator(
+                    progress = { state.progressFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "ITEM ${state.completedFiles.coerceAtMost(state.totalFiles)} / ${state.totalFiles}",
+                        style = TelemetryMonoSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (isPaused) "PAUSED" else String.format(Locale.US, "%.1f MB/s", state.speedMBps),
+                        style = TelemetryMonoMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                if (state.totalBytes > 0L) {
+                    Text(
+                        text = "${FileFormatting.formatFileSize(state.bytesTransferred)} / ${FileFormatting.formatFileSize(state.totalBytes)} (64 KB buffered)",
+                        style = TelemetryMonoSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                val elapsedText = FileFormatting.formatDuration(state.elapsedMs)
+                val etaText = state.estimatedRemainingMs?.let { FileFormatting.formatDuration(it) } ?: "--:--"
+                Text(
+                    text = "ELAPSED $elapsedText • ETA $etaText",
+                    style = TelemetryMonoSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (onTogglePause != null) {
+                    OutlinedButton(
+                        onClick = onTogglePause,
+                        modifier = Modifier.testTag("pause_resume_transfer_dialog_button")
+                    ) {
+                        Text(if (isPaused) "Resume" else "Pause")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("cancel_transfer_dialog_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        },
+        dismissButton = if (onMinimizeToQueue != null) {
+            {
+                TextButton(
+                    onClick = onMinimizeToQueue,
+                    modifier = Modifier.testTag("minimize_transfer_to_queue_button")
+                ) {
+                    Text("Queue")
+                }
+            }
+        } else null
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DestinationFolderSheet(
+    mode: TransferMode,
+    itemCount: Int,
+    savedRoots: List<SavedFolderRoot>,
+    onSelectSavedRoot: (SavedFolderRoot) -> Unit,
+    onPickOtherFolder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val actionTitle = when (mode) {
+        TransferMode.COPY -> "Copy $itemCount item(s) to…"
+        TransferMode.MOVE -> "Move $itemCount item(s) to…"
+        TransferMode.ZIP_EXTRACT -> "Extract ZIP archive to…"
+        TransferMode.ZIP_COMPRESS -> "Save ZIP archive to…"
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(actionTitle, style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "Pick a mounted USB OTG or Local folder, or grant a new destination via Android SAF.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            savedRoots.forEach { root ->
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable {
+                            onDismiss()
+                            onSelectSavedRoot(root)
+                        }
+                        .testTag("dest_saved_root_${root.displayName}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (root.isRemovableUsb) CyberIcons.Usb else CyberIcons.PhoneStorage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(root.displayName, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (root.isRemovableUsb) "USB OTG VOLUME" else "LOCAL SAF FOLDER",
+                                style = TelemetryMonoSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    onDismiss()
+                    onPickOtherFolder()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("pick_other_dest_folder_button")
+            ) {
+                Icon(CyberIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Select Another Folder (SAF)…")
+            }
+        }
+    }
+}
+
+@Composable
+fun CreateFolderOrTextDialog(
+    onCreateFolder: (String) -> Unit,
+    onCreateTextFile: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var createText by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var initialText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (createText) "Create Text File (.txt)" else "Create New Folder",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(false to "Folder", true to ".txt File").forEach { (isTxt, label) ->
+                        val active = createText == isTxt
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { createText = isTxt },
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) MaterialTheme.colorScheme.primary else LocalCyberGlass.current.hairlineBorder
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text(if (createText) "Filename (e.g., notes.txt)" else "Folder name") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_item_name_input")
+                )
+
+                if (createText) {
+                    OutlinedTextField(
+                        value = initialText,
+                        onValueChange = { initialText = it },
+                        minLines = 3,
+                        maxLines = 5,
+                        label = { Text("Initial text (optional)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = name.trim()
+                    if (trimmed.isNotEmpty()) {
+                        if (createText) onCreateTextFile(trimmed, initialText)
+                        else onCreateFolder(trimmed)
+                        onDismiss()
+                    }
+                },
+                enabled = name.isNotBlank(),
+                modifier = Modifier.testTag("confirm_create_item_button")
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun RenameItemDialog(
+    item: FileItem,
+    onRename: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newName by remember(item.uriString) { mutableStateOf(item.name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename Item", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                singleLine = true,
+                label = { Text("New name") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_input")
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (newName.isNotBlank() && newName.trim() != item.name) {
+                        onRename(newName.trim())
+                        onDismiss()
+                    }
+                },
+                enabled = newName.isNotBlank() && newName.trim() != item.name,
+                modifier = Modifier.testTag("confirm_rename_button")
+            ) {
+                Text("Rename")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun BatchRenameDialog(
+    items: List<FileItem>,
+    onConfirm: (prefix: String, suffix: String, appendCounter: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var prefix by remember { mutableStateOf("") }
+    var suffix by remember { mutableStateOf("") }
+    var appendCounter by remember { mutableStateOf(true) }
+
+    val previewSample = items.firstOrNull()?.let { sample ->
+        FileFormatting.applyBatchRenamePattern(
+            originalName = sample.name,
+            isDirectory = sample.isDirectory,
+            prefix = prefix,
+            suffix = suffix,
+            index = 1,
+            appendCounter = appendCounter
+        )
+    }.orEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Batch Rename (${items.size} items)", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = prefix,
+                    onValueChange = { prefix = it },
+                    singleLine = true,
+                    label = { Text("Prefix (e.g., OTG_)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = suffix,
+                    onValueChange = { suffix = it },
+                    singleLine = true,
+                    label = { Text("Suffix before extension") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { appendCounter = !appendCounter },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = appendCounter, onCheckedChange = { appendCounter = it })
+                    Text("Append sequential counter (_001, _002…)", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (previewSample.isNotEmpty()) {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("PREVIEW", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(previewSample, style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(prefix, suffix, appendCounter)
+                    onDismiss()
+                },
+                enabled = prefix.isNotEmpty() || suffix.isNotEmpty() || appendCounter,
+                modifier = Modifier.testTag("confirm_batch_rename_button")
+            ) {
+                Text("Rename All")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun CompressZipDialog(
+    items: List<FileItem>,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val defaultName = if (items.size == 1) {
+        items.first().name.substringBeforeLast('.') + ".zip"
+    } else {
+        "otg_archive.zip"
+    }
+    var archiveName by remember { mutableStateOf(defaultName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Compress to ZIP (${items.size} item(s))", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            OutlinedTextField(
+                value = archiveName,
+                onValueChange = { archiveName = it },
+                singleLine = true,
+                label = { Text("Archive name") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("zip_archive_name_input")
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (archiveName.isNotBlank()) {
+                        onConfirm(archiveName.trim())
+                        onDismiss()
+                    }
+                },
+                enabled = archiveName.isNotBlank(),
+                modifier = Modifier.testTag("confirm_zip_button")
+            ) {
+                Text("Compress")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun DeleteConfirmDialog(
+    items: List<FileItem>,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val label = if (items.size == 1) "\"${items.first().name}\"" else "${items.size} selected items"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete permanently?", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Text(
+                text = "Permanently delete $label from storage? This operation cannot be undone.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_delete_button")
+            ) {
+                Text("Delete")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun StorageAccessExplanationDialog(
+    snapshot: com.example.data.storage.StorageAccessSnapshot,
+    onOpenSettingsOrRequest: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (snapshot.isAllFilesAccessSupported) {
+                    "All Files Access (Android 11+)"
+                } else {
+                    "Storage Permissions (Android 8–10)"
+                },
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = snapshot.osRestrictionAdvisory,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = if (snapshot.isAllFilesAccessSupported) {
+                        "USB OTG drives and user-selected folders already work via Android's zero-permission Storage Access Framework (SAF). Enabling optional All Files Access in System Settings is only needed if you want broader local storage visibility. Protected /Android/data and /Android/obb folders remain restricted by Android 13+."
+                    } else {
+                        "Granting Read & Write Storage permissions lets BLADERUNNER // OTG browse local internal storage on Android 8–10 alongside USB OTG SAF mounts."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onOpenSettingsOrRequest()
+                },
+                modifier = Modifier.testTag("confirm_storage_access_action_button")
+            ) {
+                Text(if (snapshot.isAllFilesAccessSupported) "Open Settings" else "Grant Permission")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Keep SAF Only") }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SavedMountsSheet(
+    otgRoots: List<SavedFolderRoot>,
+    localRoots: List<SavedFolderRoot>,
+    onJumpToRoot: (SavedFolderRoot, WorkspaceTab) -> Unit,
+    onUnmountRoot: (SavedFolderRoot, WorkspaceTab) -> Unit,
+    onMountNewFolder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Saved SAF Mounts", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "Persisted URI permissions survive app restarts without storing data in the cloud.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (otgRoots.isEmpty() && localRoots.isEmpty()) {
+                Text(
+                    text = "No mounted folders yet. Tap below to mount a USB OTG drive or Local folder.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                if (otgRoots.isNotEmpty()) {
+                    Text("OTG USB DRIVES", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
+                    otgRoots.forEach { root ->
+                        SavedMountRow(
+                            root = root,
+                            tab = WorkspaceTab.OTG_DRIVE,
+                            onOpen = {
+                                onDismiss()
+                                onJumpToRoot(root, WorkspaceTab.OTG_DRIVE)
+                            },
+                            onRemove = { onUnmountRoot(root, WorkspaceTab.OTG_DRIVE) }
+                        )
+                    }
+                }
+                if (localRoots.isNotEmpty()) {
+                    Text("LOCAL STORAGE", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.secondary)
+                    localRoots.forEach { root ->
+                        SavedMountRow(
+                            root = root,
+                            tab = WorkspaceTab.LOCAL_STORAGE,
+                            onOpen = {
+                                onDismiss()
+                                onJumpToRoot(root, WorkspaceTab.LOCAL_STORAGE)
+                            },
+                            onRemove = { onUnmountRoot(root, WorkspaceTab.LOCAL_STORAGE) }
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    onDismiss()
+                    onMountNewFolder()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("saved_mounts_add_button")
+            ) {
+                Text("Mount New Folder (SAF)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedMountRow(
+    root: SavedFolderRoot,
+    tab: WorkspaceTab,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit
+) {
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onOpen)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (tab == WorkspaceTab.OTG_DRIVE) CyberIcons.Usb else CyberIcons.PhoneStorage,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(root.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = root.uriString,
+                    style = TelemetryMonoSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = onRemove) {
+                Text("Unmount", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+

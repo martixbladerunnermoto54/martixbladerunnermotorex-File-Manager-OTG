@@ -1,0 +1,6 @@
+{
+  "name": "BladeRunner OTG",
+  "description": "100% offline, ad-free, pure-Kotlin cyber-noir Android File Manager and USB OTG Inspector with dual workspaces, ZIP archiver, MD5/SHA-256 verification, and frosted-glass Material 3 UI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

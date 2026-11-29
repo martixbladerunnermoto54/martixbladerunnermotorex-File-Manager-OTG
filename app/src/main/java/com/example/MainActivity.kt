@@ -1,0 +1,853 @@
+package com.example
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.AppModeCapabilities
+import com.example.data.FileFormatting
+import com.example.data.FileItem
+import com.example.data.TransferMode
+import com.example.data.WorkspaceTab
+import com.example.ui.AppDestination
+import com.example.ui.FileManagerViewModel
+import com.example.ui.archive.ArchiveBrowserSheet
+import com.example.ui.archive.CreateArchiveDialog
+import com.example.ui.browser.FileInspectorDialog
+import com.example.ui.browser.RecentLocationsSheet
+import com.example.ui.browser.SortBottomSheet
+import com.example.ui.components.BatchRenameDialog
+import com.example.ui.components.BuiltInImageViewerDialog
+import com.example.ui.components.BuiltInTextViewerDialog
+import com.example.ui.components.CreateFolderOrTextDialog
+import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.DestinationFolderSheet
+import com.example.ui.components.MultiSelectBottomActionBar
+import com.example.ui.components.RenameItemDialog
+import com.example.ui.components.SavedMountsSheet
+import com.example.ui.components.StorageAccessExplanationDialog
+import com.example.ui.components.TransferProgressDialog
+import com.example.ui.dualpane.DirectoryCompareSyncSheet
+import com.example.ui.dualpane.DualPaneScreen
+import com.example.ui.dualpane.PaneSide
+import com.example.ui.home.HomeDashboardScreen
+import com.example.ui.home.StorageAnalysisSheet
+import com.example.ui.settings.AppearanceSettingsSheet
+import com.example.ui.shell.AppAdaptiveNavigationBar
+import com.example.ui.shell.AppAdaptiveNavigationRail
+import com.example.ui.shell.AppTopAppBar
+import com.example.ui.shell.BrowserWorkspaceSection
+import com.example.ui.theme.BladeRunnerOtgTheme
+import com.example.ui.theme.CyberAmbientBackdrop
+import com.example.ui.transfer.TransferConflictDialog
+import com.example.ui.transfer.TransferQueueSheet
+import com.example.ui.utilities.DuplicateFinderSheet
+import com.example.ui.utilities.FileSplitJoinDialog
+import com.example.ui.utilities.RecursiveSearchSheet
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val viewModel: FileManagerViewModel = viewModel()
+            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+
+            BladeRunnerOtgTheme(
+                themeMode = prefs.themeMode,
+                appearanceMode = prefs.appearanceMode
+            ) {
+                BladeRunnerOtgApp(viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val activeDestination by viewModel.activeDestination.collectAsStateWithLifecycle()
+    val internalStorage by viewModel.internalStorage.collectAsStateWithLifecycle()
+    val externalVolumes by viewModel.externalVolumes.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val recentLocations by viewModel.recentLocations.collectAsStateWithLifecycle()
+    val activeCapabilities by viewModel.activeCapabilities.collectAsStateWithLifecycle()
+    val storageRecoveryBanner by viewModel.storageRecoveryBanner.collectAsStateWithLifecycle()
+    val storageAnalysisState by viewModel.storageAnalysisState.collectAsStateWithLifecycle()
+    val usbDevices by viewModel.usbDevices.collectAsStateWithLifecycle()
+    val storageAccess by viewModel.storageAccess.collectAsStateWithLifecycle()
+    val savedOtgRoots by viewModel.savedOtgRoots.collectAsStateWithLifecycle()
+    val savedLocalRoots by viewModel.savedLocalRoots.collectAsStateWithLifecycle()
+    val browserState by viewModel.browserState.collectAsStateWithLifecycle()
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val transferProgress by viewModel.transferProgress.collectAsStateWithLifecycle()
+    val transferQueueJobs by viewModel.transferQueueJobs.collectAsStateWithLifecycle()
+    val transferHistory by viewModel.transferHistory.collectAsStateWithLifecycle()
+    val pendingConflict by viewModel.pendingConflict.collectAsStateWithLifecycle()
+    val isTransferPaused by viewModel.isTransferPaused.collectAsStateWithLifecycle()
+    val dualPaneState by viewModel.dualPaneState.collectAsStateWithLifecycle()
+    val directoryCompareState by viewModel.directoryCompareState.collectAsStateWithLifecycle()
+    val inspectorState by viewModel.inspectorState.collectAsStateWithLifecycle()
+    val textViewerState by viewModel.textViewerState.collectAsStateWithLifecycle()
+    val imageViewerState by viewModel.imageViewerState.collectAsStateWithLifecycle()
+    val archiveBrowserState by viewModel.archiveBrowserState.collectAsStateWithLifecycle()
+    val recursiveSearchState by viewModel.recursiveSearchState.collectAsStateWithLifecycle()
+    val duplicateFinderState by viewModel.duplicateFinderState.collectAsStateWithLifecycle()
+    val interruptedCheckpoint by viewModel.interruptedTransferCheckpoint.collectAsStateWithLifecycle()
+
+    var showSortSheet by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showAppearanceSettingsSheet by remember { mutableStateOf(false) }
+    var showSavedMountsSheet by remember { mutableStateOf(false) }
+    var showRecentLocationsSheet by remember { mutableStateOf(false) }
+    var showTransferQueueSheet by remember { mutableStateOf(false) }
+    var transferProgressMinimized by remember { mutableStateOf(false) }
+    var requestedNotificationPermOnce by remember { mutableStateOf(false) }
+    var pendingDualPaneMountSide by remember { mutableStateOf<PaneSide?>(null) }
+    var showStorageAccessDialog by remember { mutableStateOf(false) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<FileItem?>(null) }
+    var splitJoinTarget by remember { mutableStateOf<FileItem?>(null) }
+    var batchRenameTargets by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var zipTargets by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var deleteTargets by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var destinationSheetPayload by remember { mutableStateOf<Pair<List<FileItem>, TransferMode>?>(null) }
+
+    val modeCaps = remember(preferences.appMode) { AppModeCapabilities.forMode(preferences.appMode) }
+    val canWriteCurrentDir = activeCapabilities?.canWrite != false
+    val activeQueueCount = remember(transferQueueJobs) { transferQueueJobs.count { !it.status.isTerminal } }
+    val allSavedRoots = remember(savedOtgRoots, savedLocalRoots) { viewModel.allSavedRoots() }
+    val dualPaneRoots = remember(internalStorage, externalVolumes, savedOtgRoots, savedLocalRoots) {
+        viewModel.allDualPaneRoots()
+    }
+
+    // Optional Android 13+ notification permission launcher for foreground transfer progress
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Transfer notification gracefully degrades to in-app progress if declined */ }
+
+    LaunchedEffect(transferProgress.isActive) {
+        if (!transferProgress.isActive) {
+            transferProgressMinimized = false
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !requestedNotificationPermOnce) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestedNotificationPermOnce = true
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Refresh USB devices & storage permissions whenever returning to foreground
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshStorageAccessStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val mountTabTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) viewModel.onTreeUriGrantedForCurrentTab(uri)
+    }
+
+    val transferTargetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) viewModel.onExternalTransferDestinationPicked(uri)
+    }
+
+    val dualPaneMountLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val side = pendingDualPaneMountSide
+        pendingDualPaneMountSide = null
+        if (uri != null && side != null) viewModel.onSafTreePickedForDualPane(side, uri)
+    }
+
+    val legacyStoragePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        viewModel.refreshStorageAccessStatus()
+        val granted = results.values.all { it }
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (granted) "Storage permission granted"
+                else "Permission declined — SAF folder picker still works cleanly"
+            )
+        }
+    }
+
+    BackHandler(
+        enabled = imageViewerState != null ||
+            textViewerState != null ||
+            browserState.isMultiSelectActive ||
+            browserState.isSearchActive ||
+            browserState.breadcrumbs.size > 1 ||
+            activeDestination == AppDestination.BROWSER ||
+            activeDestination == AppDestination.DUAL_PANE
+    ) {
+        viewModel.handleBackNavigation()
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.snackbarEvents.collect { msg -> snackbarHostState.showSnackbar(msg) }
+    }
+
+    fun openExternally(item: FileItem) {
+        try {
+            context.startActivity(viewModel.buildOpenExternalIntent(item))
+        } catch (_: ActivityNotFoundException) {
+            scope.launch { snackbarHostState.showSnackbar("No external app found for \"${item.name}\"") }
+        } catch (e: Exception) {
+            scope.launch { snackbarHostState.showSnackbar("Unable to open file: ${e.message}") }
+        }
+    }
+
+    fun shareExternally(item: FileItem) {
+        try {
+            context.startActivity(viewModel.buildShareExternalIntent(item))
+        } catch (e: Exception) {
+            scope.launch { snackbarHostState.showSnackbar("Unable to share file: ${e.message}") }
+        }
+    }
+
+    fun launchStorageAccessRequest() {
+        if (storageAccess.isAllFilesAccessSupported) {
+            try {
+                context.startActivity(viewModel.buildAllFilesAccessSettingsIntent())
+            } catch (_: Exception) {
+                scope.launch {
+                    snackbarHostState.showSnackbar("Unable to open All Files Access settings; use SAF folder picker.")
+                }
+            }
+        } else {
+            legacyStoragePermLauncher.launch(viewModel.legacyPermissionsToRequest())
+        }
+    }
+
+    fun handlePrimaryFileTap(item: FileItem) {
+        when {
+            item.isDirectory -> viewModel.openSubfolder(item)
+            item.isArchiveContainer -> viewModel.openArchiveBrowser(item)
+            item.isImagePreviewable -> viewModel.openImageViewer(item)
+            item.isTextPreviewable -> viewModel.openTextViewer(item)
+            else -> openExternally(item)
+        }
+    }
+
+    val activeTabSavedRoots = if (browserState.activeTab == WorkspaceTab.OTG_DRIVE) savedOtgRoots else savedLocalRoots
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        val useNavRail = maxWidth >= 840.dp
+        CyberAmbientBackdrop()
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useNavRail && !browserState.isMultiSelectActive) {
+                AppAdaptiveNavigationRail(
+                    activeDestination = activeDestination,
+                    activeTab = browserState.activeTab,
+                    showDualPane = modeCaps.showDualPaneNavigation,
+                    onNavigateHome = viewModel::navigateToHome,
+                    onNavigateBrowser = { viewModel.navigateToBrowser(it) },
+                    onNavigateDualPane = viewModel::navigateToDualPane
+                )
+            }
+
+            Scaffold(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    AppTopAppBar(
+                        activeDestination = activeDestination,
+                        browserState = browserState,
+                        preferences = preferences,
+                        favorites = favorites,
+                        savedRootsCount = allSavedRoots.size,
+                        recentLocationsCount = recentLocations.size,
+                        activeQueueCount = activeQueueCount,
+                        storageAccess = storageAccess,
+                        showOverflowMenu = showOverflowMenu,
+                        onSetShowOverflowMenu = { showOverflowMenu = it },
+                        onClearSelection = viewModel::clearSelection,
+                        onToggleSelectAll = viewModel::toggleSelectAll,
+                        onInvertSelection = viewModel::invertSelection,
+                        onUpdateSearchQuery = viewModel::updateSearchQuery,
+                        onToggleSearch = viewModel::toggleSearch,
+                        onToggleFavoriteFolder = viewModel::toggleFavoriteCurrentFolder,
+                        onToggleViewMode = viewModel::toggleViewMode,
+                        onOpenSortSheet = { showSortSheet = true },
+                        onOpenAppearanceSheet = { showAppearanceSettingsSheet = true },
+                        onToggleShowHiddenFiles = viewModel::toggleShowHiddenFiles,
+                        onOpenSavedMountsSheet = { showSavedMountsSheet = true },
+                        onOpenTransferQueueSheet = { showTransferQueueSheet = true },
+                        onOpenRecursiveSearch = viewModel::openRecursiveSearch,
+                        onOpenDuplicateFinder = viewModel::openDuplicateFinder,
+                        onOpenRecentLocationsSheet = { showRecentLocationsSheet = true },
+                        onOpenStorageAccessDialog = { showStorageAccessDialog = true }
+                    )
+                },
+                floatingActionButton = {
+                    if (activeDestination == AppDestination.BROWSER &&
+                        browserState.activeRoot != null &&
+                        !browserState.isMultiSelectActive &&
+                        canWriteCurrentDir
+                    ) {
+                        FloatingActionButton(
+                            onClick = { showCreateDialog = true },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.testTag("create_item_fab")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Create folder or text file")
+                        }
+                    }
+                },
+                bottomBar = {
+                    if (browserState.isMultiSelectActive && activeDestination == AppDestination.BROWSER) {
+                        AnimatedVisibility(
+                            visible = true,
+                            enter = slideInVertically { it },
+                            exit = slideOutVertically { it }
+                        ) {
+                            val selectedItems = viewModel.getSelectedItems()
+                            MultiSelectBottomActionBar(
+                                activeTab = browserState.activeTab,
+                                selectedItems = selectedItems,
+                                canWriteCurrentDir = canWriteCurrentDir,
+                                onSendToOtherTab = {
+                                    viewModel.sendItemsToOtherTab(
+                                        items = selectedItems,
+                                        mode = TransferMode.COPY,
+                                        onNeedPickOtherTabFolder = { transferTargetLauncher.launch(null) }
+                                    )
+                                },
+                                onCopy = { destinationSheetPayload = selectedItems to TransferMode.COPY },
+                                onMove = { destinationSheetPayload = selectedItems to TransferMode.MOVE },
+                                onCompressZip = { zipTargets = selectedItems },
+                                onExtractZip = { selectedItems.singleOrNull()?.let { viewModel.openArchiveBrowser(it) } },
+                                onRenameOrBatch = {
+                                    if (selectedItems.size == 1) renameTarget = selectedItems.first()
+                                    else if (selectedItems.size > 1) batchRenameTargets = selectedItems
+                                },
+                                onInspect = { selectedItems.singleOrNull()?.let { viewModel.openInspector(it) } },
+                                onDelete = { deleteTargets = selectedItems }
+                            )
+                        }
+                    } else if (!useNavRail) {
+                        AppAdaptiveNavigationBar(
+                            activeDestination = activeDestination,
+                            activeTab = browserState.activeTab,
+                            showDualPane = modeCaps.showDualPaneNavigation,
+                            onNavigateHome = viewModel::navigateToHome,
+                            onNavigateBrowser = { viewModel.navigateToBrowser(it) },
+                            onNavigateDualPane = viewModel::navigateToDualPane
+                        )
+                    }
+                }
+            ) { innerPadding ->
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    val isExpanded = maxWidth >= 840.dp
+
+                    when (activeDestination) {
+                        AppDestination.HOME -> HomeDashboardScreen(
+                            appMode = preferences.appMode,
+                            internalStorage = internalStorage,
+                            externalVolumes = externalVolumes,
+                            usbDevices = usbDevices,
+                            storageAccess = storageAccess,
+                            savedOtgRoots = savedOtgRoots,
+                            savedLocalRoots = savedLocalRoots,
+                            favorites = favorites,
+                            recentLocations = recentLocations,
+                            onSearchClick = viewModel::openRecursiveSearch,
+                            onToggleAppMode = viewModel::setAppMode,
+                            onOpenInternalStorage = {
+                                viewModel.openInternalStorage(onNeedAccessOrSaf = { mountTabTreeLauncher.launch(null) })
+                            },
+                            onOpenExternalVolume = { vol ->
+                                viewModel.openExternalVolume(vol, onNeedSafMount = { mountTabTreeLauncher.launch(null) })
+                            },
+                            onOpenSavedRoot = viewModel::jumpToSavedRoot,
+                            onMountExternalSaf = {
+                                viewModel.selectTab(WorkspaceTab.OTG_DRIVE)
+                                mountTabTreeLauncher.launch(null)
+                            },
+                            onOpenStorageAccessHelper = { showStorageAccessDialog = true },
+                            onOpenDownloads = {
+                                viewModel.openDownloads(onNeedAccessOrSaf = { mountTabTreeLauncher.launch(null) })
+                            },
+                            onOpenRecentFiles = {
+                                viewModel.openRecentFilesFromHome(onNeedMount = { mountTabTreeLauncher.launch(null) })
+                            },
+                            onOpenCategory = { cat ->
+                                viewModel.openCategoryFromHome(cat, onNeedMount = { mountTabTreeLauncher.launch(null) })
+                            },
+                            onOpenFavorite = viewModel::openFavorite,
+                            onOpenRecentLocation = viewModel::openRecentLocation,
+                            onClearRecentLocations = viewModel::clearRecentLocations,
+                            onOpenStorageAnalysis = viewModel::openStorageAnalysis,
+                            onOpenDuplicateFinder = viewModel::openDuplicateFinder,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
+                                .padding(horizontal = 14.dp)
+                        )
+
+                        AppDestination.DUAL_PANE -> DualPaneScreen(
+                            state = dualPaneState,
+                            availableRoots = dualPaneRoots,
+                            onSelectActiveSide = viewModel::setDualPaneActiveSide,
+                            onPickSavedRoot = viewModel::openRootInDualPane,
+                            onMountSafForPane = { side ->
+                                pendingDualPaneMountSide = side
+                                dualPaneMountLauncher.launch(null)
+                            },
+                            onOpenSubfolder = viewModel::openSubfolderInDualPane,
+                            onOpenFile = ::handlePrimaryFileTap,
+                            onNavigateBreadcrumb = viewModel::navigateDualPaneBreadcrumb,
+                            onNavigateUp = viewModel::navigateDualPaneUp,
+                            onRefreshPane = viewModel::refreshDualPane,
+                            onToggleSelect = viewModel::toggleDualPaneSelection,
+                            onSelectAll = viewModel::selectAllInDualPane,
+                            onClearSelection = viewModel::clearDualPaneSelection,
+                            onSwapPanes = viewModel::swapDualPanes,
+                            onTransferSelected = viewModel::transferBetweenDualPanes,
+                            onCompareAndSync = viewModel::openDirectoryCompare,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 1280.dp)
+                                .padding(horizontal = 12.dp)
+                        )
+
+                        AppDestination.BROWSER -> BrowserWorkspaceSection(
+                            browserState = browserState,
+                            viewMode = preferences.viewMode,
+                            usbDevices = usbDevices,
+                            storageAccess = storageAccess,
+                            activeTabSavedRoots = activeTabSavedRoots,
+                            storageRecoveryBanner = storageRecoveryBanner,
+                            activeCapabilities = activeCapabilities,
+                            canWriteCurrentDir = canWriteCurrentDir,
+                            showPowerFileTools = modeCaps.showPowerFileUtilities,
+                            loadThumbnail = viewModel::loadThumbnail,
+                            onSelectTab = viewModel::selectTab,
+                            onMountFolder = { mountTabTreeLauncher.launch(null) },
+                            onRequestUsbPermission = viewModel::requestUsbHardwarePermission,
+                            onOpenStorageAccessHelper = { showStorageAccessDialog = true },
+                            onSelectSavedRoot = { viewModel.openSavedRoot(it, browserState.activeTab) },
+                            onRemoveSavedRoot = { viewModel.removeSavedRoot(it, browserState.activeTab) },
+                            onDismissRecoveryBanner = viewModel::dismissStorageRecoveryBanner,
+                            onSelectCategory = viewModel::selectCategory,
+                            onNavigateUp = { viewModel.handleBackNavigation() },
+                            onBreadcrumbClick = viewModel::navigateToBreadcrumb,
+                            onRetryScan = viewModel::refreshCurrentDirectory,
+                            onItemClick = { item ->
+                                if (browserState.isMultiSelectActive) viewModel.toggleItemSelection(item)
+                                else handlePrimaryFileTap(item)
+                            },
+                            onItemLongClick = viewModel::toggleItemSelection,
+                            onOpenExternal = ::openExternally,
+                            onShareItem = ::shareExternally,
+                            onSendToOtherTab = { item ->
+                                viewModel.sendItemsToOtherTab(
+                                    items = listOf(item),
+                                    mode = TransferMode.COPY,
+                                    onNeedPickOtherTabFolder = { transferTargetLauncher.launch(null) }
+                                )
+                            },
+                            onCopyItem = { destinationSheetPayload = listOf(it) to TransferMode.COPY },
+                            onMoveItem = { destinationSheetPayload = listOf(it) to TransferMode.MOVE },
+                            onCompressItem = { zipTargets = listOf(it) },
+                            onExtractZipItem = { viewModel.openArchiveBrowser(it) },
+                            onSplitOrJoinItem = { splitJoinTarget = it },
+                            onRenameItem = { renameTarget = it },
+                            onInspectItem = { viewModel.openInspector(it) },
+                            onDeleteItem = { deleteTargets = listOf(it) },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
+                                .padding(horizontal = 14.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal Overlays, Sheets & Viewers
+    if (showAppearanceSettingsSheet) {
+        AppearanceSettingsSheet(
+            preferences = preferences,
+            onSelectAppearanceMode = viewModel::setAppearanceMode,
+            onSelectThemeMode = viewModel::setThemeMode,
+            onSelectAppMode = viewModel::setAppMode,
+            onToggleShowHidden = viewModel::toggleShowHiddenFiles,
+            onToggleVerifySha256 = viewModel::setVerifyTransfersSha256,
+            onDismiss = { showAppearanceSettingsSheet = false }
+        )
+    }
+
+    if (showSortSheet) {
+        SortBottomSheet(
+            currentField = preferences.sortField,
+            currentDirection = preferences.sortDirection,
+            foldersFirst = preferences.foldersFirst,
+            onApply = viewModel::updateSort,
+            onDismiss = { showSortSheet = false }
+        )
+    }
+
+    if (showSavedMountsSheet) {
+        SavedMountsSheet(
+            otgRoots = savedOtgRoots,
+            localRoots = savedLocalRoots,
+            onJumpToRoot = viewModel::jumpToSavedRoot,
+            onUnmountRoot = viewModel::removeSavedRoot,
+            onMountNewFolder = { mountTabTreeLauncher.launch(null) },
+            onDismiss = { showSavedMountsSheet = false }
+        )
+    }
+
+    if (showRecentLocationsSheet) {
+        RecentLocationsSheet(
+            locations = recentLocations,
+            onOpenLocation = viewModel::openRecentLocation,
+            onClearHistory = viewModel::clearRecentLocations,
+            onDismiss = { showRecentLocationsSheet = false }
+        )
+    }
+
+    if (showStorageAccessDialog) {
+        StorageAccessExplanationDialog(
+            snapshot = storageAccess,
+            onOpenSettingsOrRequest = ::launchStorageAccessRequest,
+            onDismiss = { showStorageAccessDialog = false }
+        )
+    }
+
+    if (showCreateDialog) {
+        CreateFolderOrTextDialog(
+            onCreateFolder = viewModel::createNewFolder,
+            onCreateTextFile = viewModel::createNewTextFile,
+            onDismiss = { showCreateDialog = false }
+        )
+    }
+
+    renameTarget?.let { target ->
+        RenameItemDialog(
+            item = target,
+            onRename = { newName -> viewModel.renameItem(target, newName) },
+            onDismiss = { renameTarget = null }
+        )
+    }
+
+    if (batchRenameTargets.isNotEmpty()) {
+        BatchRenameDialog(
+            items = batchRenameTargets,
+            onConfirm = { prefix, suffix, counter ->
+                viewModel.batchRenameItems(batchRenameTargets, prefix, suffix, counter)
+            },
+            onDismiss = { batchRenameTargets = emptyList() }
+        )
+    }
+
+    if (zipTargets.isNotEmpty()) {
+        CreateArchiveDialog(
+            items = zipTargets,
+            onConfirm = { archiveName, format, compressionLevel ->
+                viewModel.createArchive(zipTargets, archiveName, format, compressionLevel)
+            },
+            onDismiss = { zipTargets = emptyList() }
+        )
+    }
+
+    if (deleteTargets.isNotEmpty()) {
+        DeleteConfirmDialog(
+            items = deleteTargets,
+            onConfirm = { viewModel.deleteItems(deleteTargets) },
+            onDismiss = { deleteTargets = emptyList() }
+        )
+    }
+
+    destinationSheetPayload?.let { (items, mode) ->
+        DestinationFolderSheet(
+            mode = mode,
+            itemCount = items.size,
+            savedRoots = allSavedRoots,
+            onSelectSavedRoot = { dest -> viewModel.startTransferToUri(items, dest.treeUri, mode) },
+            onPickOtherFolder = {
+                viewModel.stageExternalDestinationPicker(items, mode)
+                transferTargetLauncher.launch(null)
+            },
+            onDismiss = { destinationSheetPayload = null }
+        )
+    }
+
+    inspectorState?.let { state ->
+        FileInspectorDialog(
+            state = state,
+            onCalculateHashes = viewModel::computeInspectorHashes,
+            onCalculateFolderSize = viewModel::calculateInspectorFolderSize,
+            onDismiss = viewModel::closeInspector
+        )
+    }
+
+    imageViewerState?.let { state ->
+        BuiltInImageViewerDialog(
+            state = state,
+            onNavigateSibling = viewModel::navigateImageViewerSibling,
+            onShare = { shareExternally(state.item) },
+            onOpenExternal = { openExternally(state.item) },
+            onDismiss = viewModel::closeImageViewer
+        )
+    }
+
+    textViewerState?.let { state ->
+        BuiltInTextViewerDialog(
+            state = state,
+            canEdit = canWriteCurrentDir && state.item.canWrite,
+            onChangeEncoding = viewModel::changeTextViewerEncoding,
+            onSaveContent = viewModel::saveTextViewerContent,
+            onOpenExternal = { openExternally(state.item) },
+            onDismiss = viewModel::closeTextViewer
+        )
+    }
+
+    splitJoinTarget?.let { target ->
+        FileSplitJoinDialog(
+            target = target,
+            siblingParts = viewModel.findSiblingSplitParts(target),
+            onSplit = { chunkBytes -> viewModel.splitFile(target, chunkBytes) },
+            onJoin = { parts, outName -> viewModel.joinSplitParts(parts, outName) },
+            onDismiss = { splitJoinTarget = null }
+        )
+    }
+
+    recursiveSearchState?.let { searchState ->
+        RecursiveSearchSheet(
+            state = searchState,
+            onRunSearch = viewModel::runRecursiveSearch,
+            onCancelSearch = viewModel::cancelRecursiveSearch,
+            onSelectResult = { item ->
+                if (item.isDirectory) viewModel.openInspector(item)
+                else handlePrimaryFileTap(item)
+            },
+            onDismiss = viewModel::closeRecursiveSearch
+        )
+    }
+
+    duplicateFinderState?.let { dupState ->
+        DuplicateFinderSheet(
+            state = dupState,
+            canWrite = canWriteCurrentDir,
+            onDeleteSelectedDuplicates = viewModel::deleteItems,
+            onInspectFile = viewModel::openInspector,
+            onDismiss = viewModel::closeDuplicateFinder
+        )
+    }
+
+    archiveBrowserState?.let { state ->
+        ArchiveBrowserSheet(
+            state = state,
+            canWriteCurrentDir = canWriteCurrentDir,
+            onToggleEntrySelection = viewModel::toggleArchiveEntrySelection,
+            onClearSelection = viewModel::clearArchiveEntrySelection,
+            onSelectAllEntries = viewModel::selectAllArchiveEntries,
+            onTestIntegrity = viewModel::testOpenArchiveIntegrity,
+            onExtractHere = { selectedOnly ->
+                viewModel.extractFromArchiveBrowser(extractIntoSubfolder = false, selectedOnly = selectedOnly)
+            },
+            onExtractToSubfolder = { selectedOnly ->
+                viewModel.extractFromArchiveBrowser(extractIntoSubfolder = true, selectedOnly = selectedOnly)
+            },
+            onDismiss = viewModel::closeArchiveBrowser
+        )
+    }
+
+    storageAnalysisState?.let { analysis ->
+        StorageAnalysisSheet(
+            state = analysis,
+            onInspectFile = viewModel::openInspector,
+            onDismiss = viewModel::closeStorageAnalysis
+        )
+    }
+
+    directoryCompareState?.let { compareState ->
+        DirectoryCompareSyncSheet(
+            state = compareState,
+            onExecuteSyncPlan = viewModel::executeSafeSyncPlan,
+            onDismiss = viewModel::closeDirectoryCompare
+        )
+    }
+
+    if (showTransferQueueSheet) {
+        TransferQueueSheet(
+            jobs = transferQueueJobs,
+            history = transferHistory,
+            verifySha256Enabled = preferences.verifyTransfersSha256,
+            defaultConflictPolicy = preferences.conflictPolicy,
+            onToggleVerifySha256 = viewModel::setVerifyTransfersSha256,
+            onSelectConflictPolicy = viewModel::setConflictPolicy,
+            onTogglePauseActive = viewModel::togglePauseActiveTransfer,
+            onCancelOrRemoveJob = viewModel::cancelOrRemoveTransferJob,
+            onRetryJob = viewModel::retryTransferJob,
+            onClearFinishedJobs = viewModel::clearFinishedTransferJobs,
+            onClearHistory = viewModel::clearTransferHistory,
+            onDismiss = { showTransferQueueSheet = false }
+        )
+    }
+
+    pendingConflict?.let { prompt ->
+        TransferConflictDialog(
+            prompt = prompt,
+            onResolve = viewModel::resolveTransferConflict
+        )
+    }
+
+    if (transferProgress.isActive && !transferProgressMinimized && pendingConflict == null) {
+        val isQueuedCopyOrMove = transferProgress.mode == TransferMode.COPY || transferProgress.mode == TransferMode.MOVE
+        TransferProgressDialog(
+            state = transferProgress,
+            isPaused = isQueuedCopyOrMove && isTransferPaused,
+            onTogglePause = if (isQueuedCopyOrMove) viewModel::togglePauseActiveTransfer else null,
+            onMinimizeToQueue = if (isQueuedCopyOrMove) {
+                {
+                    transferProgressMinimized = true
+                    showTransferQueueSheet = true
+                }
+            } else null,
+            onCancel = viewModel::cancelActiveTransfer
+        )
+    }
+
+    interruptedCheckpoint?.let { checkpoint ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissInterruptedTransferCheckpoint,
+            modifier = Modifier.testTag("interrupted_transfer_dialog"),
+            title = {
+                Text(
+                    text = "Interrupted ${checkpoint.mode.label}",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Android stopped the previous session while \"${checkpoint.label}\" was writing to \"${checkpoint.destinationLabel}\".",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    val progressSummary = buildString {
+                        append("Recorded checkpoint: ${checkpoint.completedFiles}/${checkpoint.totalFiles} files")
+                        if (checkpoint.totalBytes > 0L) {
+                            append(" (${FileFormatting.formatFileSize(checkpoint.bytesTransferred)} / ${FileFormatting.formatFileSize(checkpoint.totalBytes)})")
+                        }
+                    }
+                    Text(
+                        text = progressSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "BladeRunner OTG never silently restarts interrupted copy or move operations. Inspect the destination folder to verify completed files or remove any leftover temporary .br_tmp files.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::openInterruptedTransferDestination,
+                    modifier = Modifier.testTag("interrupted_transfer_open_dest_button")
+                ) {
+                    Text("Open Destination")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::dismissInterruptedTransferCheckpoint,
+                    modifier = Modifier.testTag("interrupted_transfer_dismiss_button")
+                ) {
+                    Text("Dismiss")
+                }
+            }
+        )
+    }
+}

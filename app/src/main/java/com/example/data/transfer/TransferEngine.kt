@@ -1,0 +1,976 @@
+package com.example.data.transfer
+
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.DocumentsContract
+import android.webkit.MimeTypeMap
+import androidx.documentfile.provider.DocumentFile
+import com.example.data.FileFormatting
+import com.example.data.FileItem
+import com.example.data.TransferMode
+import com.example.data.TransferProgressState
+import com.example.data.storage.OtgVolumeEngine
+import com.example.data.storage.PreflightCheckResult
+import com.example.data.storage.StorageAccessCoordinator
+import com.example.data.storage.TransferPreflightValidator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Parameterized transfer request enqueued into [TransferEngine].
+ */
+data class TransferRequest(
+    val id: String = UUID.randomUUID().toString(),
+    val items: List<FileItem>,
+    val destinationDirUri: Uri,
+    val destinationLabel: String,
+    val mode: TransferMode,
+    val conflictPolicy: ConflictPolicy = ConflictPolicy.ASK_EVERY_TIME,
+    val verifySha256: Boolean = false
+)
+
+/**
+ * Enterprise-grade offline File Transfer Engine supporting:
+ * - Multi-job FIFO queue with live progress, speed, elapsed time, and ETA
+ * - Cooperative pause / resume & safe cancellation between 64 KB buffered chunks
+ * - Interactive & policy-based conflict resolution (Replace / Skip / Keep Both / Ask + Apply to all)
+ * - Optional single-pass source SHA-256 + destination read-back integrity verification
+ * - Atomic temporary-file writes & automatic partial-file cleanup on failure/cancel/unplug
+ * - Strict move safety (source files & folders are never deleted unless write + verification succeed
+ *   and no child items were skipped)
+ * - Explicit user-triggered retry of failed or cancelled jobs (never silent auto-retry)
+ */
+class TransferEngine(
+    private val context: Context,
+    private val volumeEngine: OtgVolumeEngine,
+    private val storageCoordinator: StorageAccessCoordinator,
+    private val scope: CoroutineScope,
+    private val onJobTerminal: (TransferJobSnapshot, TransferHistoryEntry) -> Unit,
+    private val onNotice: (String) -> Unit,
+    private val onCheckpointUpdate: (InterruptedTransferCheckpoint?) -> Unit = {}
+) {
+    private val resolver = context.contentResolver
+    private val queueLock = Any()
+    private val queueMachine = TransferQueueStateMachine()
+    private val requestStore = ConcurrentHashMap<String, TransferRequest>()
+
+    private val _queueJobs = MutableStateFlow<List<TransferJobSnapshot>>(emptyList())
+    val queueJobs: StateFlow<List<TransferJobSnapshot>> = _queueJobs.asStateFlow()
+
+    private val _activeProgress = MutableStateFlow(TransferProgressState())
+    val activeProgress: StateFlow<TransferProgressState> = _activeProgress.asStateFlow()
+
+    private val _pendingConflict = MutableStateFlow<ConflictPrompt?>(null)
+    val pendingConflict: StateFlow<ConflictPrompt?> = _pendingConflict.asStateFlow()
+
+    private val _isPaused = MutableStateFlow(false)
+    val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
+
+    @Volatile
+    private var conflictDeferred: CompletableDeferred<ConflictResolution>? = null
+
+    @Volatile
+    private var activeRunnerJob: Job? = null
+
+    @Volatile
+    private var activeJobId: String? = null
+
+    init {
+        TransferServiceCoordinator.attachCallbacks(
+            onTogglePause = ::togglePauseActive,
+            onCancel = { cancelActive("Cancelled from notification") }
+        )
+    }
+
+    fun hasActiveTransfer(): Boolean = synchronized(queueLock) { activeRunnerJob?.isActive == true }
+
+    fun enqueue(request: TransferRequest): String {
+        if (request.items.isEmpty()) return request.id
+        requestStore[request.id] = request
+
+        val itemSummary = if (request.items.size == 1) {
+            request.items.first().name
+        } else {
+            "${request.items.size} items"
+        }
+        val verb = if (request.mode == TransferMode.MOVE) "Move" else "Copy"
+        val snapshot = TransferJobSnapshot(
+            id = request.id,
+            mode = request.mode,
+            label = "$verb $itemSummary",
+            destinationLabel = request.destinationLabel.ifBlank { "Destination" },
+            itemCount = request.items.size,
+            status = TransferJobStatus.QUEUED,
+            verifySha256 = request.verifySha256,
+            conflictPolicy = request.conflictPolicy,
+            totalFiles = request.items.size
+        )
+
+        val wasBusy: Boolean
+        synchronized(queueLock) {
+            wasBusy = queueMachine.activeJob() != null
+            _queueJobs.value = queueMachine.enqueue(snapshot)
+        }
+        if (wasBusy) {
+            onNotice("Queued: ${snapshot.label} → ${snapshot.destinationLabel}")
+        }
+        pumpNextJobIfIdle()
+        return request.id
+    }
+
+    fun pauseActive() {
+        val jobId = activeJobId ?: return
+        _isPaused.value = true
+        synchronized(queueLock) {
+            _queueJobs.value = queueMachine.markPaused(jobId)
+        }
+        TransferServiceCoordinator.publishProgress(
+            context = context,
+            state = _activeProgress.value,
+            isPaused = true,
+            forceUpdate = true
+        )
+    }
+
+    fun resumeActive() {
+        val jobId = activeJobId ?: return
+        _isPaused.value = false
+        synchronized(queueLock) {
+            _queueJobs.value = queueMachine.markResumed(jobId)
+        }
+        TransferServiceCoordinator.publishProgress(
+            context = context,
+            state = _activeProgress.value,
+            isPaused = false,
+            forceUpdate = true
+        )
+    }
+
+    fun togglePauseActive() {
+        if (_isPaused.value) resumeActive() else pauseActive()
+    }
+
+    fun resolveConflict(resolution: ConflictResolution) {
+        val deferred = conflictDeferred
+        conflictDeferred = null
+        _pendingConflict.value = null
+        deferred?.complete(resolution)
+    }
+
+    fun cancelActive(reason: String = "Cancelled by user") {
+        conflictDeferred?.complete(ConflictResolution(ConflictAction.CANCEL_TRANSFER, applyToAll = false))
+        conflictDeferred = null
+        _pendingConflict.value = null
+        _isPaused.value = false
+        activeRunnerJob?.cancel(CancellationException(reason))
+    }
+
+    fun cancelOrRemoveJob(jobId: String) {
+        if (activeJobId == jobId && activeRunnerJob?.isActive == true) {
+            cancelActive("Cancelled by user")
+            return
+        }
+        val cancelledSnapshot: TransferJobSnapshot?
+        synchronized(queueLock) {
+            val current = queueMachine.snapshot().firstOrNull { it.id == jobId }
+            if (current != null && current.status == TransferJobStatus.QUEUED) {
+                _queueJobs.value = queueMachine.markCancelled(jobId, "Removed from queue")
+                cancelledSnapshot = _queueJobs.value.firstOrNull { it.id == jobId }
+            } else {
+                _queueJobs.value = queueMachine.removeJob(jobId)
+                cancelledSnapshot = null
+            }
+        }
+        if (cancelledSnapshot != null) {
+            onJobTerminal(cancelledSnapshot, TransferRecoveryStore.fromJobSnapshot(cancelledSnapshot))
+        }
+    }
+
+    /**
+     * Explicitly retries a failed or cancelled job on user action.
+     * Never called automatically.
+     */
+    fun retryJob(jobId: String): Boolean {
+        val original = requestStore[jobId] ?: return false
+        val existingSnap = synchronized(queueLock) {
+            queueMachine.snapshot().firstOrNull { it.id == jobId }
+        } ?: return false
+        if (!TransferRecoveryStore.canSafelyRetry(existingSnap.mode, existingSnap.status)) {
+            return false
+        }
+        val freshRequest = original.copy(id = UUID.randomUUID().toString())
+        enqueue(freshRequest)
+        onNotice("Retrying ${existingSnap.label} → ${existingSnap.destinationLabel}")
+        return true
+    }
+
+    fun clearFinishedJobs() {
+        synchronized(queueLock) {
+            _queueJobs.value = queueMachine.clearFinished()
+        }
+    }
+
+    fun shutdown() {
+        cancelActive("Engine shut down")
+        TransferServiceCoordinator.stopIfRunning(context)
+        TransferServiceCoordinator.detachCallbacks()
+    }
+
+    private fun pumpNextJobIfIdle() {
+        val nextId = synchronized(queueLock) {
+            if (activeRunnerJob?.isActive == true) return
+            queueMachine.nextQueuedJobId()
+        } ?: run {
+            TransferServiceCoordinator.stopIfRunning(context)
+            return
+        }
+
+        val request = requestStore[nextId] ?: run {
+            synchronized(queueLock) {
+                _queueJobs.value = queueMachine.markFailed(nextId, "Transfer request payload unavailable.")
+            }
+            pumpNextJobIfIdle()
+            return
+        }
+
+        val startedAtWallMs = System.currentTimeMillis()
+        val initialSnap = synchronized(queueLock) {
+            activeJobId = nextId
+            _isPaused.value = false
+            _queueJobs.value = queueMachine.markRunning(nextId)
+            _queueJobs.value.firstOrNull { it.id == nextId }
+        }
+        if (initialSnap != null) {
+            onCheckpointUpdate(
+                InterruptedTransferCheckpoint(
+                    jobId = request.id,
+                    mode = request.mode,
+                    label = initialSnap.label,
+                    destinationUriString = request.destinationDirUri.toString(),
+                    destinationLabel = request.destinationLabel.ifBlank { "Destination" },
+                    completedFiles = 0,
+                    totalFiles = request.items.size,
+                    bytesTransferred = 0L,
+                    totalBytes = 0L,
+                    startedAtMs = startedAtWallMs,
+                    verifySha256 = request.verifySha256,
+                    conflictPolicy = request.conflictPolicy
+                )
+            )
+        }
+
+        val runner = scope.launch {
+            try {
+                val outcome = executeRequest(request)
+                val finalSnap = synchronized(queueLock) {
+                    _queueJobs.value = queueMachine.markCompleted(
+                        jobId = nextId,
+                        completedFiles = outcome.completedFiles,
+                        skippedFiles = outcome.skippedFiles,
+                        verifiedFiles = outcome.verifiedFiles,
+                        bytesTransferred = outcome.bytesTransferred,
+                        elapsedMs = outcome.elapsedMs
+                    )
+                    _queueJobs.value.firstOrNull { it.id == nextId }
+                }
+                _activeProgress.value = TransferProgressState(isActive = false)
+                if (finalSnap != null) {
+                    val verb = if (request.mode == TransferMode.MOVE) "Moved" else "Copied"
+                    val verifiedSuffix = if (request.verifySha256 && outcome.verifiedFiles > 0) {
+                        " • ${outcome.verifiedFiles} SHA-256 verified"
+                    } else ""
+                    val skippedSuffix = if (outcome.skippedFiles > 0) {
+                        " • ${outcome.skippedFiles} skipped"
+                    } else ""
+                    onNotice("$verb ${outcome.completedFiles} file(s)$verifiedSuffix$skippedSuffix")
+                    onJobTerminal(finalSnap, TransferRecoveryStore.fromJobSnapshot(finalSnap))
+                }
+            } catch (ce: CancellationException) {
+                val reason = ce.message?.takeIf { it.isNotBlank() } ?: "Cancelled by user"
+                val finalSnap = synchronized(queueLock) {
+                    _queueJobs.value = queueMachine.markCancelled(nextId, reason)
+                    _queueJobs.value.firstOrNull { it.id == nextId }
+                }
+                _activeProgress.value = TransferProgressState(isActive = false)
+                _pendingConflict.value = null
+                conflictDeferred = null
+                onNotice("Transfer cancelled — partial files removed safely")
+                if (finalSnap != null) {
+                    onJobTerminal(finalSnap, TransferRecoveryStore.fromJobSnapshot(finalSnap))
+                }
+            } catch (t: Throwable) {
+                val explained = storageCoordinator.explainStorageError(t, request.destinationDirUri.toString())
+                val finalSnap = synchronized(queueLock) {
+                    _queueJobs.value = queueMachine.markFailed(nextId, explained)
+                    _queueJobs.value.firstOrNull { it.id == nextId }
+                }
+                _activeProgress.value = TransferProgressState(isActive = false)
+                _pendingConflict.value = null
+                conflictDeferred = null
+                onNotice("Transfer failed: $explained")
+                if (finalSnap != null) {
+                    onJobTerminal(finalSnap, TransferRecoveryStore.fromJobSnapshot(finalSnap))
+                }
+            } finally {
+                onCheckpointUpdate(null)
+                synchronized(queueLock) {
+                    _isPaused.value = false
+                    activeJobId = null
+                    activeRunnerJob = null
+                }
+                pumpNextJobIfIdle()
+            }
+        }
+        synchronized(queueLock) {
+            activeRunnerJob = runner
+        }
+    }
+
+    private data class ExecutionOutcome(
+        val completedFiles: Int,
+        val skippedFiles: Int,
+        val verifiedFiles: Int,
+        val bytesTransferred: Long,
+        val elapsedMs: Long
+    )
+
+    private suspend fun executeRequest(request: TransferRequest): ExecutionOutcome = withContext(Dispatchers.IO) {
+        val destCaps = volumeEngine.detectCapabilities(request.destinationDirUri)
+        if (!destCaps.canWrite) {
+            throw IOException("Destination is read-only (${destCaps.providerName}).")
+        }
+
+        // 1. Recursive scan to compute exact totals and enforce FAT32 single-file ceiling on every file
+        val individualFilesForPreflight = mutableListOf<Pair<String, Long>>()
+        var totalFilesCount = 0
+        var totalBytesCount = 0L
+
+        suspend fun scanRecursive(entry: FileItem) {
+            coroutineContext.ensureActive()
+            if (entry.isDirectory) {
+                val children = volumeEngine.listFiles(entry.uri).getOrDefault(emptyList())
+                for (child in children) scanRecursive(child)
+            } else {
+                totalFilesCount++
+                val sz = entry.sizeBytes.coerceAtLeast(0L)
+                totalBytesCount += sz
+                individualFilesForPreflight.add(entry.name to sz)
+            }
+        }
+        for (item in request.items) scanRecursive(item)
+
+        val destAvail = volumeEngine.queryStorageUsage(request.destinationDirUri, "")?.availableBytes
+        if (individualFilesForPreflight.isNotEmpty()) {
+            when (
+                val check = TransferPreflightValidator.validate(
+                    files = individualFilesForPreflight,
+                    destinationCapabilities = destCaps,
+                    destinationAvailableBytes = destAvail
+                )
+            ) {
+                is PreflightCheckResult.Failed -> throw IOException("${check.title}: ${check.message}")
+                is PreflightCheckResult.Passed -> check.warningMessage?.let { onNotice(it) }
+            }
+        }
+
+        val totalFiles = totalFilesCount.coerceAtLeast(1)
+        val totalBytes = totalBytesCount
+        val conflictSession = ConflictSession(request.conflictPolicy)
+        val startMs = SystemClock.elapsedRealtime()
+
+        var completedFiles = 0
+        var skippedFiles = 0
+        var verifiedFiles = 0
+        var bytesTransferred = 0L
+
+        fun emitProgress(currentName: String, forceStatusRunning: Boolean = false) {
+            val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+            val bytesPerSec = bytesTransferred / (elapsedMs / 1000.0)
+            val mbps = if (_isPaused.value) 0.0 else bytesPerSec / (1024.0 * 1024.0)
+            val etaMs = if (!_isPaused.value && totalBytes > bytesTransferred && bytesPerSec > 1024.0) {
+                (((totalBytes - bytesTransferred) / bytesPerSec) * 1000.0).toLong()
+            } else null
+
+            val progressState = TransferProgressState(
+                isActive = true,
+                mode = request.mode,
+                currentFileName = currentName,
+                completedFiles = completedFiles,
+                totalFiles = totalFiles,
+                bytesTransferred = bytesTransferred,
+                totalBytes = totalBytes,
+                speedMBps = mbps,
+                elapsedMs = elapsedMs,
+                estimatedRemainingMs = etaMs
+            )
+            _activeProgress.value = progressState
+            TransferServiceCoordinator.publishProgress(
+                context = context,
+                state = progressState,
+                isPaused = _isPaused.value,
+                forceUpdate = forceStatusRunning
+            )
+
+            synchronized(queueLock) {
+                if (forceStatusRunning && !_isPaused.value) {
+                    queueMachine.markRunning(request.id)
+                }
+                _queueJobs.value = queueMachine.updateProgress(
+                    jobId = request.id,
+                    currentFileName = currentName,
+                    completedFiles = completedFiles,
+                    skippedFiles = skippedFiles,
+                    verifiedFiles = verifiedFiles,
+                    totalFiles = totalFiles,
+                    bytesTransferred = bytesTransferred,
+                    totalBytes = totalBytes,
+                    speedMBps = mbps,
+                    elapsedMs = elapsedMs,
+                    estimatedRemainingMs = etaMs
+                )
+            }
+        }
+
+        suspend fun awaitIfPaused() {
+            coroutineContext.ensureActive()
+            if (_isPaused.value) {
+                _isPaused.first { !it }
+                coroutineContext.ensureActive()
+            }
+        }
+
+        suspend fun askConflict(prompt: ConflictPrompt): ConflictResolution {
+            val deferred = CompletableDeferred<ConflictResolution>()
+            conflictDeferred = deferred
+            _pendingConflict.value = prompt
+            synchronized(queueLock) {
+                _queueJobs.value = queueMachine.markWaitingConflict(request.id, prompt.sourceName)
+            }
+            val decision = try {
+                deferred.await()
+            } finally {
+                conflictDeferred = null
+                _pendingConflict.value = null
+            }
+            synchronized(queueLock) {
+                if (!_isPaused.value) {
+                    _queueJobs.value = queueMachine.markRunning(request.id)
+                }
+            }
+            return decision
+        }
+
+        /**
+         * Returns true if the entire subtree was transferred without skips (safe to delete source on MOVE).
+         */
+        suspend fun transferEntry(item: FileItem, targetDirUri: Uri): Boolean {
+            awaitIfPaused()
+            val safeName = FileFormatting.sanitizeName(item.name)
+
+            // Guard against copying/moving a directory into itself or its own descendant
+            if (item.isDirectory && isSameOrDescendantDirectory(item.uri, targetDirUri)) {
+                throw IOException("Cannot transfer folder \"$safeName\" into itself.")
+            }
+
+            if (item.isDirectory) {
+                val childDestUri = ensureChildDirectory(targetDirUri, safeName)
+                val children = volumeEngine.listFiles(item.uri).getOrThrow()
+                var allChildrenTransferred = true
+                for (child in children) {
+                    val movedOk = transferEntry(child, childDestUri)
+                    if (!movedOk) allChildrenTransferred = false
+                }
+                if (request.mode == TransferMode.MOVE && allChildrenTransferred) {
+                    val remaining = volumeEngine.listFiles(item.uri).getOrDefault(emptyList())
+                    if (remaining.isEmpty()) {
+                        val deleted = volumeEngine.delete(listOf(item)).getOrDefault(0)
+                        if (deleted <= 0) {
+                            onNotice("Moved contents of \"$safeName\", but source folder could not be removed.")
+                            return false
+                        }
+                    } else {
+                        return false
+                    }
+                }
+                return allChildrenTransferred
+            }
+
+            emitProgress(safeName, forceStatusRunning = true)
+
+            if (targetDirUri.scheme == "file") {
+                return transferSingleToLocalFile(
+                    item = item,
+                    safeName = safeName,
+                    targetDirUri = targetDirUri,
+                    request = request,
+                    conflictSession = conflictSession,
+                    askConflict = ::askConflict,
+                    awaitIfPaused = ::awaitIfPaused,
+                    onBytesRead = { delta ->
+                        bytesTransferred += delta
+                    },
+                    onProgressTick = { name -> emitProgress(name) },
+                    onVerifying = { name ->
+                        synchronized(queueLock) {
+                            _queueJobs.value = queueMachine.markVerifying(request.id, name)
+                        }
+                    },
+                    onFileCompleted = { verified ->
+                        completedFiles++
+                        if (verified) verifiedFiles++
+                        emitProgress(safeName, forceStatusRunning = true)
+                    },
+                    onFileSkipped = {
+                        skippedFiles++
+                        emitProgress(safeName, forceStatusRunning = true)
+                    }
+                )
+            } else {
+                return transferSingleToSaf(
+                    item = item,
+                    safeName = safeName,
+                    targetDirUri = targetDirUri,
+                    request = request,
+                    conflictSession = conflictSession,
+                    askConflict = ::askConflict,
+                    awaitIfPaused = ::awaitIfPaused,
+                    onBytesRead = { delta ->
+                        bytesTransferred += delta
+                    },
+                    onProgressTick = { name -> emitProgress(name) },
+                    onVerifying = { name ->
+                        synchronized(queueLock) {
+                            _queueJobs.value = queueMachine.markVerifying(request.id, name)
+                        }
+                    },
+                    onFileCompleted = { verified ->
+                        completedFiles++
+                        if (verified) verifiedFiles++
+                        emitProgress(safeName, forceStatusRunning = true)
+                    },
+                    onFileSkipped = {
+                        skippedFiles++
+                        emitProgress(safeName, forceStatusRunning = true)
+                    }
+                )
+            }
+        }
+
+        emitProgress(request.items.first().name, forceStatusRunning = true)
+        for (item in request.items) {
+            transferEntry(item, request.destinationDirUri)
+        }
+
+        ExecutionOutcome(
+            completedFiles = completedFiles,
+            skippedFiles = skippedFiles,
+            verifiedFiles = verifiedFiles,
+            bytesTransferred = bytesTransferred,
+            elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+        )
+    }
+
+    private suspend fun transferSingleToLocalFile(
+        item: FileItem,
+        safeName: String,
+        targetDirUri: Uri,
+        request: TransferRequest,
+        conflictSession: ConflictSession,
+        askConflict: suspend (ConflictPrompt) -> ConflictResolution,
+        awaitIfPaused: suspend () -> Unit,
+        onBytesRead: (Int) -> Unit,
+        onProgressTick: (String) -> Unit,
+        onVerifying: (String) -> Unit,
+        onFileCompleted: (verified: Boolean) -> Unit,
+        onFileSkipped: () -> Unit
+    ): Boolean {
+        val parentDir = uriToFile(targetDirUri)
+            ?: throw IOException("Local destination folder unavailable.")
+        if (!parentDir.exists() || !parentDir.isDirectory) {
+            throw IOException("Local destination folder does not exist.")
+        }
+
+        var targetFile = File(parentDir, safeName)
+        var replaceExisting = false
+
+        if (targetFile.exists()) {
+            // Prevent replacing a file with itself on same-folder copy/move
+            val srcFile = uriToFile(item.uri)
+            val isSameFile = srcFile != null && runCatching {
+                srcFile.canonicalPath == targetFile.canonicalPath
+            }.getOrDefault(false)
+
+            val action = if (isSameFile && request.mode == TransferMode.COPY) {
+                ConflictAction.KEEP_BOTH
+            } else if (isSameFile && request.mode == TransferMode.MOVE) {
+                onFileSkipped()
+                return false
+            } else {
+                conflictSession.resolve(
+                    prompt = ConflictPrompt(
+                        jobId = request.id,
+                        sourceName = safeName,
+                        sourceSizeBytes = item.sizeBytes,
+                        sourceModifiedMs = item.lastModifiedMs,
+                        existingSizeBytes = targetFile.length(),
+                        existingModifiedMs = targetFile.lastModified(),
+                        destinationLabel = request.destinationLabel
+                    ),
+                    askUser = askConflict
+                )
+            }
+
+            when (action) {
+                ConflictAction.SKIP -> {
+                    onFileSkipped()
+                    return false
+                }
+                ConflictAction.CANCEL_TRANSFER -> {
+                    throw CancellationException("Cancelled at conflict prompt")
+                }
+                ConflictAction.KEEP_BOTH -> {
+                    val existingNames = parentDir.list()?.toSet().orEmpty()
+                    val unique = ConflictNameGenerator.generateUniqueName(safeName, existingNames)
+                    targetFile = File(parentDir, unique)
+                }
+                ConflictAction.REPLACE -> {
+                    replaceExisting = true
+                }
+            }
+        }
+
+        val tempFile = File(parentDir, ".${targetFile.name}.${System.nanoTime()}.bladerunner_tmp")
+        val sourceDigest = if (request.verifySha256) TransferVerifier.newSha256Digest() else null
+        val buffer = ByteArray(TransferVerifier.STREAM_BUFFER_BYTES)
+        var lastEmitMs = 0L
+
+        try {
+            openSourceStream(item).use { sourceStream ->
+                BufferedInputStream(sourceStream, buffer.size).use { bis ->
+                    BufferedOutputStream(FileOutputStream(tempFile), buffer.size).use { bos ->
+                        while (true) {
+                            awaitIfPaused()
+                            val read = bis.read(buffer)
+                            if (read <= 0) break
+                            bos.write(buffer, 0, read)
+                            sourceDigest?.update(buffer, 0, read)
+                            onBytesRead(read)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                                lastEmitMs = now
+                                onProgressTick(targetFile.name)
+                            }
+                        }
+                        bos.flush()
+                    }
+                }
+            }
+
+            var verified = false
+            if (sourceDigest != null) {
+                awaitIfPaused()
+                onVerifying(targetFile.name)
+                val expectedSha = TransferVerifier.digestToHex(sourceDigest)
+                val check = TransferVerifier.verifyDestinationStream(expectedSha, FileInputStream(tempFile))
+                if (!check.verified) {
+                    throw IOException("SHA-256 verification failed for \"${targetFile.name}\": ${check.errorMessage}")
+                }
+                verified = true
+            }
+
+            var replacedOldDeleted = false
+            try {
+                if (replaceExisting && targetFile.exists()) {
+                    // Only remove the existing file after the temporary copy (+ optional SHA-256 verification) succeeded
+                    if (!targetFile.delete()) {
+                        throw IOException("Unable to replace existing \"${targetFile.name}\".")
+                    }
+                    replacedOldDeleted = true
+                }
+                if (!tempFile.renameTo(targetFile)) {
+                    throw IOException(
+                        if (replacedOldDeleted) {
+                            "Replaced old file, but rename failed; new data preserved safely as \"${tempFile.name}\"."
+                        } else {
+                            "Failed to finalize \"${targetFile.name}\"."
+                        }
+                    )
+                }
+            } catch (swapErr: Throwable) {
+                if (!replacedOldDeleted) {
+                    runCatching { tempFile.delete() }
+                }
+                throw swapErr
+            }
+
+            onFileCompleted(verified)
+            if (request.mode == TransferMode.MOVE) {
+                val deleted = volumeEngine.delete(listOf(item)).getOrDefault(0)
+                if (deleted <= 0) {
+                    onNotice("Copied \"${targetFile.name}\", but source could not be deleted (read-only?).")
+                    return false
+                }
+            }
+            return true
+        } catch (ce: CancellationException) {
+            runCatching { tempFile.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            // Only delete tempFile if swap did not already delete the original target
+            if (tempFile.exists() && (!replaceExisting || targetFile.exists())) {
+                runCatching { tempFile.delete() }
+            }
+            throw t
+        }
+    }
+
+    private suspend fun transferSingleToSaf(
+        item: FileItem,
+        safeName: String,
+        targetDirUri: Uri,
+        request: TransferRequest,
+        conflictSession: ConflictSession,
+        askConflict: suspend (ConflictPrompt) -> ConflictResolution,
+        awaitIfPaused: suspend () -> Unit,
+        onBytesRead: (Int) -> Unit,
+        onProgressTick: (String) -> Unit,
+        onVerifying: (String) -> Unit,
+        onFileCompleted: (verified: Boolean) -> Unit,
+        onFileSkipped: () -> Unit
+    ): Boolean {
+        val parentDoc = DocumentFile.fromTreeUri(context, targetDirUri)
+            ?: throw IOException("SAF destination folder unavailable.")
+        if (!parentDoc.exists() || !parentDoc.isDirectory || !parentDoc.canWrite()) {
+            throw IOException("SAF destination folder is read-only or unavailable.")
+        }
+
+        val existingDoc = parentDoc.findFile(safeName)
+        var targetName = safeName
+        var replaceExistingDoc: DocumentFile? = null
+
+        if (existingDoc != null) {
+            val isSameUri = existingDoc.uri == item.uri
+            val action = if (isSameUri && request.mode == TransferMode.COPY) {
+                ConflictAction.KEEP_BOTH
+            } else if (isSameUri && request.mode == TransferMode.MOVE) {
+                onFileSkipped()
+                return false
+            } else {
+                conflictSession.resolve(
+                    prompt = ConflictPrompt(
+                        jobId = request.id,
+                        sourceName = safeName,
+                        sourceSizeBytes = item.sizeBytes,
+                        sourceModifiedMs = item.lastModifiedMs,
+                        existingSizeBytes = existingDoc.length().coerceAtLeast(0L),
+                        existingModifiedMs = existingDoc.lastModified(),
+                        destinationLabel = request.destinationLabel
+                    ),
+                    askUser = askConflict
+                )
+            }
+
+            when (action) {
+                ConflictAction.SKIP -> {
+                    onFileSkipped()
+                    return false
+                }
+                ConflictAction.CANCEL_TRANSFER -> {
+                    throw CancellationException("Cancelled at conflict prompt")
+                }
+                ConflictAction.KEEP_BOTH -> {
+                    val existingNames = parentDoc.listFiles().mapNotNull { it.name }.toSet()
+                    targetName = ConflictNameGenerator.generateUniqueName(safeName, existingNames)
+                }
+                ConflictAction.REPLACE -> {
+                    replaceExistingDoc = existingDoc
+                }
+            }
+        }
+
+        val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" } ?: guessMime(targetName)
+        // If replacing on SAF, stage into a temporary sibling file so existing data is preserved on failure/cancel
+        val stagedName = if (replaceExistingDoc != null) {
+            ".${targetName}.${System.nanoTime() and 0xFFFF}.br_tmp"
+        } else {
+            targetName
+        }
+
+        val writtenDoc = parentDoc.createFile(mime, stagedName)
+            ?: throw IOException("Unable to create \"$targetName\" on SAF volume.")
+
+        val sourceDigest = if (request.verifySha256) TransferVerifier.newSha256Digest() else null
+        val buffer = ByteArray(TransferVerifier.STREAM_BUFFER_BYTES)
+        var lastEmitMs = 0L
+
+        var replacedOldDeleted = false
+        try {
+            openSourceStream(item).use { sourceStream ->
+                val outStream = resolver.openOutputStream(writtenDoc.uri, "wt")
+                    ?: throw IOException("Cannot open write stream for \"$targetName\".")
+
+                BufferedInputStream(sourceStream, buffer.size).use { bis ->
+                    BufferedOutputStream(outStream, buffer.size).use { bos ->
+                        while (true) {
+                            awaitIfPaused()
+                            val read = bis.read(buffer)
+                            if (read <= 0) break
+                            bos.write(buffer, 0, read)
+                            sourceDigest?.update(buffer, 0, read)
+                            onBytesRead(read)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                                lastEmitMs = now
+                                onProgressTick(targetName)
+                            }
+                        }
+                        bos.flush()
+                    }
+                }
+            }
+
+            var verified = false
+            if (sourceDigest != null) {
+                awaitIfPaused()
+                onVerifying(targetName)
+                val expectedSha = TransferVerifier.digestToHex(sourceDigest)
+                val verifyStream = resolver.openInputStream(writtenDoc.uri)
+                    ?: throw IOException("Cannot open \"$targetName\" on SAF volume for SHA-256 verification.")
+                val check = TransferVerifier.verifyDestinationStream(expectedSha, verifyStream)
+                if (!check.verified) {
+                    throw IOException("SHA-256 verification failed for \"$targetName\": ${check.errorMessage}")
+                }
+                verified = true
+            }
+
+            if (replaceExistingDoc != null) {
+                // Swap staged file into targetName now that write + optional SHA-256 verification succeeded
+                val deletedOld = replaceExistingDoc.delete()
+                if (!deletedOld) {
+                    throw IOException("Unable to replace existing \"$targetName\" on SAF volume.")
+                }
+                replacedOldDeleted = true
+                if (!writtenDoc.renameTo(targetName)) {
+                    throw IOException(
+                        "Copied replacement data, but SAF provider failed to rename temporary file; data preserved safely as \"$stagedName\"."
+                    )
+                }
+            }
+
+            onFileCompleted(verified)
+            if (request.mode == TransferMode.MOVE) {
+                val deleted = volumeEngine.delete(listOf(item)).getOrDefault(0)
+                if (deleted <= 0) {
+                    onNotice("Copied \"$targetName\", but source could not be deleted (read-only?).")
+                    return false
+                }
+            }
+            return true
+        } catch (ce: CancellationException) {
+            if (!replacedOldDeleted) {
+                runCatching { writtenDoc.delete() }
+            }
+            throw ce
+        } catch (t: Throwable) {
+            // Preserve staged replacement if original file was already deleted so zero bytes are lost
+            if (!replacedOldDeleted) {
+                runCatching { writtenDoc.delete() }
+            }
+            throw t
+        }
+    }
+
+    private fun openSourceStream(item: FileItem): InputStream {
+        return if (item.uri.scheme == "file") {
+            val f = uriToFile(item.uri) ?: throw IOException("Source file missing: \"${item.name}\".")
+            FileInputStream(f)
+        } else {
+            resolver.openInputStream(item.uri)
+                ?: throw IOException("Source stream unavailable for \"${item.name}\" (drive unplugged?).")
+        }
+    }
+
+    private fun ensureChildDirectory(parentUri: Uri, folderName: String): Uri {
+        return if (parentUri.scheme == "file") {
+            val parent = uriToFile(parentUri) ?: throw IOException("Local destination folder unavailable.")
+            val child = File(parent, folderName)
+            if (!child.exists() && !child.mkdirs()) {
+                throw IOException("Unable to create subfolder \"$folderName\".")
+            }
+            Uri.fromFile(child)
+        } else {
+            val parentDoc = DocumentFile.fromTreeUri(context, parentUri)
+                ?: throw IOException("SAF destination folder unavailable.")
+            val childDoc = parentDoc.findFile(folderName)?.takeIf { it.isDirectory }
+                ?: parentDoc.createDirectory(folderName)
+                ?: throw IOException("Unable to create subfolder \"$folderName\" on SAF volume.")
+            childDoc.uri
+        }
+    }
+
+    private fun isSameOrDescendantDirectory(sourceDirUri: Uri, destDirUri: Uri): Boolean {
+        if (sourceDirUri == destDirUri) return true
+        if (sourceDirUri.scheme == "file" && destDirUri.scheme == "file") {
+            val src = uriToFile(sourceDirUri) ?: return false
+            val dst = uriToFile(destDirUri) ?: return false
+            return runCatching {
+                val srcCanon = src.canonicalPath
+                val dstCanon = dst.canonicalPath
+                dstCanon == srcCanon || dstCanon.startsWith(srcCanon + File.separator)
+            }.getOrDefault(false)
+        }
+        if (sourceDirUri.scheme == "content" && destDirUri.scheme == "content" &&
+            sourceDirUri.authority == destDirUri.authority
+        ) {
+            val srcId = extractSafDocumentId(sourceDirUri) ?: return false
+            val dstId = extractSafDocumentId(destDirUri) ?: return false
+            return TransferPathSafety.isSameOrDescendantSafDocId(srcId, dstId)
+        }
+        return false
+    }
+
+    private fun extractSafDocumentId(uri: Uri): String? = runCatching {
+        if (DocumentsContract.isDocumentUri(context, uri)) {
+            DocumentsContract.getDocumentId(uri)
+        } else {
+            DocumentsContract.getTreeDocumentId(uri)
+        }
+    }.getOrNull()
+
+    private fun uriToFile(uri: Uri): File? {
+        if (uri.scheme != "file") return null
+        val path = uri.path ?: return null
+        return File(path)
+    }
+
+    private fun guessMime(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    companion object {
+        private const val PROGRESS_THROTTLE_MS = 150L
+    }
+}

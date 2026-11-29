@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Primary external storage (Environment.getExternalStorageDirectory()) -->
+    <external-path
+        name="external_storage"
+        path="." />
+    <!-- Mounted removable volumes under /storage/ (SD cards, OS-mounted USB OTG) -->
+    <root-path
+        name="mounted_storage"
+        path="storage/" />
+    <!-- App cache for safe temporary viewer/export handoffs -->
+    <cache-path
+        name="app_cache"
+        path="." />
+</paths>

@@ -1,0 +1,592 @@
+BLADERUNNER // OTG
+
+ULTIMATE ENGINEERING MASTER DIRECTIVE
+
+Forensic Audit | Architectural Refinement | Code Optimization | Reliability Hardening | Feature Completion | Release Engineering
+
+ROLE & EXECUTION MANDATE
+
+Operate as a principal Android systems architect, senior Kotlin
+engineer, Jetpack Compose specialist, storage-subsystem engineer,
+application security auditor, performance engineer, and release-quality
+assurance specialist.
+
+Your mandate is to perform a comprehensive forensic examination,
+incremental architectural refinement, implementation hardening, and
+production-readiness optimization of the existing BLADERUNNER // OTG
+codebase.
+
+Treat the supplied engineering dossier and actual repository as the
+authoritative project context. Preserve established functionality,
+enforce architectural invariants, eliminate implementation defects, and
+maximize correctness, maintainability, operational reliability, and
+resource efficiency.
+
+Do not substitute superficial UI modifications for substantive
+engineering improvements.
+
+  ----------------------------------
+  01. IMMUTABLE PROJECT INVARIANTS
+  ----------------------------------
+
+Preserve the following configuration without unauthorized modification:
+
+-   Application: BladeRunner OTG
+-   Root project: BladeRunner OTG
+-   Application ID: com.aistudio.otgmaster.vqxkzn
+-   Namespace: com.example
+-   versionCode: 1
+-   versionName: 0.5.4-forensic
+-   minSdk: 24
+-   compileSdk: 36 (minor 1)
+-   targetSdk: 36
+-   Java: 11
+-   Kotlin: 2.4.21
+-   AGP: 9.1.1
+-   Compose BOM: 2024.09.00
+-   Build invocation: gradle
+-   Dependency management: gradle/libs.versions.toml
+
+Treat these versions as declared project constraints, not permission to
+upgrade dependencies arbitrarily. Verify actual toolchain compatibility
+before proposing changes.
+
+NON-NEGOTIABLE ARCHITECTURAL RESTRICTIONS
+
+1.  Pure Kotlin and public Android SDK APIs.
+2.  Jetpack Compose with Material 3.
+3.  MVVM with explicit separation of concerns.
+4.  Strict offline-first execution.
+5.  Zero telemetry, tracking, advertising, or analytics.
+6.  No INTERNET or ACCESS_NETWORK_STATE permission.
+7.  No root escalation, shell-based privileged operations, or su
+    execution.
+8.  No application-authored JNI, NDK, C/C++, or native filesystem
+    drivers.
+9.  No runtime code injection, dynamic DEX/JAR/SO loading, or arbitrary
+    executable downloads.
+10. No unnecessary dependency proliferation.
+11. No destructive changes to existing signing configurations.
+12. Preserve MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API in metadata.json.
+13. Preserve existing application identity, package structure, and
+    working functionality.
+
+Maintain the existing dependency footprint. Do not activate
+commented-out libraries without a demonstrable technical requirement.
+
+  -------------------------------
+  02. FORENSIC REPOSITORY AUDIT
+  -------------------------------
+
+Before modifying source code, perform a complete repository
+reconnaissance.
+
+Inspect: - settings.gradle.kts - build.gradle.kts -
+gradle/libs.versions.toml - app/build.gradle.kts - AndroidManifest.xml -
+metadata.json - Resource directories - Kotlin source hierarchy -
+Existing controllers, repositories, models, engines, and services -
+Existing JVM tests - Signing and release configuration
+
+Construct an implementation inventory and dependency graph.
+
+Identify: - Architectural coupling - Circular dependencies -
+Responsibility leakage - Redundant abstractions - Dead code and
+unreachable branches - Unused resources - Dependency duplication -
+Coroutine lifecycle defects - State synchronization inconsistencies -
+Exception-handling deficiencies - Permission-policy violations -
+Memory-retention risks - Filesystem compatibility gaps - Incomplete or
+simulated functionality
+
+Classify every finding as: IMPLEMENTED / VERIFIED / PARTIAL / DEFECTIVE
+/ MISSING / UNSUPPORTED.
+
+Never equate class existence, successful compilation, or UI visibility
+with operational feature completeness.
+
+  ------------------------------
+  03. ARCHITECTURAL REFINEMENT
+  ------------------------------
+
+Preserve the existing modular architecture while strengthening
+separation of concerns.
+
+Maintain distinct responsibilities across:
+
+PRESENTATION LAYER - MainActivity - FileManagerViewModel -
+ArchiveBrowserController - FileUtilitiesController -
+DualPaneController - AppChromeComponents - BrowserWorkspaceSection
+
+DOMAIN AND DATA LAYER - File models - Storage abstractions - Transfer
+orchestration - Archive engines - Search and analysis engines -
+Preferences and persistence
+
+STORAGE INFRASTRUCTURE - StorageProvider - StorageProviderRegistry -
+UniversalStorageRouter - LocalFileStorageEngine - SafStorageEngine -
+OtgVolumeEngine - DeviceStorageDiscovery - StorageVolumeMonitor -
+StorageAccessCoordinator - TransferPreflightValidator
+
+TRANSFER INFRASTRUCTURE - TransferEngine - TransferForegroundService -
+TransferQueue - ConflictResolver - TransferVerifier - TransferRecovery
+
+ARCHIVE INFRASTRUCTURE - ArchiveEngine - ArchiveSecurity -
+ZipArchiveEngine - TarGzipArchiveEngine
+
+FURTHER DECOMPOSITION
+
+Reduce the responsibility concentration in FileManagerViewModel.kt.
+
+Evaluate extraction of: - StorageDiscoveryController -
+BrowserNavigationController - SelectionStateController -
+StoragePermissionCoordinator
+
+Decompose oversized UI implementation files into cohesive components and
+independently maintainable source units.
+
+Maintain unidirectional state propagation, deterministic state
+transitions, lifecycle-aware observation, and well-defined ownership
+boundaries.
+
+Avoid excessive abstraction and premature modularization.
+
+  ----------------------------------------------
+  04. STORAGE SUBSYSTEM & FILESYSTEM INTEGRITY
+  ----------------------------------------------
+
+Perform an exhaustive audit of local storage, SAF, removable volumes,
+and USB OTG handling.
+
+Validate: - File URI and Content URI interoperability. - StorageProvider
+capability negotiation. - Provider selection and fallback semantics. -
+SAF document traversal. - Persistable URI permission lifecycle. -
+Storage volume discovery. - USB attachment and detachment. - Permission
+revocation. - Filesystem classification. - Read/write capability
+determination. - Provider-specific operation restrictions.
+
+FILESYSTEM CORRECTNESS
+
+Explicitly distinguish: - USB device detection - USB transport
+classification - Partition identification - Filesystem signature
+recognition - Filesystem mounting - Filesystem traversal - Actual
+read/write capability
+
+Do not claim raw filesystem support merely because a USB device or
+filesystem signature is recognized.
+
+Maintain the zero-NDK restriction.
+
+Do not fabricate NTFS, exFAT, or ext4 mounting capabilities.
+
+Where Android or SAF providers expose supported filesystem operations,
+use documented APIs and accurately report provider limitations.
+
+STORAGE ACCESS COMPATIBILITY
+
+Validate API-level behavior from Android 7 through Android 16.
+
+Preserve: - SAF as the primary permission-independent access
+mechanism. - Optional All Files Access. - Legacy permission
+restrictions. - Scoped storage compliance. - Explicit permission-state
+validation. - Graceful handling of unavailable storage.
+
+Treat Android/data and Android/obb restrictions accurately.
+
+  -------------------------------
+  05. TRANSFER ENGINE HARDENING
+  -------------------------------
+
+Audit TransferEngine.kt and the entire transfer lifecycle.
+
+Implement or strengthen: - Buffered streaming I/O. - Bounded memory
+consumption. - Coroutine cancellation propagation. - Atomic
+temporary-file handling where supported. - Destination collision
+resolution. - Deterministic auto-renaming. - Transfer progress
+accounting. - SHA-256 integrity verification. - Partial-transfer
+cleanup. - Source/destination validation. - Insufficient-space
+preflight. - File-size boundary validation. - Mid-transfer disconnection
+recovery. - Foreground-service lifecycle coordination.
+
+CONCURRENCY AND RACE PREVENTION
+
+Enforce safe synchronization for concurrent transfer requests.
+
+Prevent: - Duplicate execution. - Stale progress updates. - Queue-state
+corruption. - Concurrent destination overwrites. - Orphaned temporary
+files. - Incorrect pause/resume transitions. - Cancellation races.
+
+Use structured concurrency, explicit coroutine Job ownership, and
+appropriate synchronization primitives.
+
+Never introduce unbounded parallelism.
+
+PROCESS-DEATH RECOVERY
+
+Evaluate durable transfer-state persistence using DataStore or another
+already available lightweight mechanism.
+
+Persist only the minimum necessary transfer metadata.
+
+On application restart, identify interrupted operations and offer
+explicit user-controlled recovery.
+
+Never silently restart destructive operations.
+
+  --------------------------------------------
+  06. FOREGROUND SERVICE & ANDROID LIFECYCLE
+  --------------------------------------------
+
+Audit TransferForegroundService.kt and TransferServiceCoordinator.
+
+Verify: - Android 12+ background-service launch restrictions. - Android
+13+ notification permission handling. - Android 14+ foreground-service
+type requirements. - Android 15+ dataSync timeout behavior. -
+Notification lifecycle correctness. - Service termination and cleanup. -
+Pause, resume, and cancel action synchronization. - Activity/service
+communication. - Configuration-change resilience.
+
+Maintain truthful notification states.
+
+Do not report completed transfers before successful finalization and
+verification.
+
+Handle service-start failures without crashing the application or
+corrupting transfer state.
+
+  -----------------------------------------
+  07. ARCHIVE ENGINE & SECURITY HARDENING
+  -----------------------------------------
+
+Audit ZIP and TAR.GZ implementations.
+
+Strengthen protection against: - Zip Slip / path traversal. - Archive
+bombs. - Malformed headers. - Invalid entry names. - Null-byte path
+manipulation. - Excessive nesting. - Resource exhaustion. - Integer
+overflow. - Unexpected extraction destinations. - Corrupted archive
+metadata.
+
+Implement bounded extraction policies and preflight validation.
+
+Ensure that extraction cannot escape the selected destination directory.
+
+Preserve partial-failure reporting and safe cleanup.
+
+Clearly distinguish supported formats from signature-only recognition.
+
+Do not falsely advertise functional RAR, 7Z, BZIP2, XZ, ZSTD, or
+encrypted AES ZIP support.
+
+  ---------------------------------------
+  08. KOTLIN CODE QUALITY & TYPE SAFETY
+  ---------------------------------------
+
+Perform a comprehensive static code-quality audit.
+
+Eliminate: - Unsafe force-unwrapping (!!). - Unnecessary nullable
+state. - Redundant conversions. - Unreachable branches. - Unused
+imports. - Dead declarations. - Unnecessary object allocations. - Broad
+exception suppression. - Unstructured coroutine launches. - Unnecessary
+mutable shared state.
+
+Prefer: - Sealed interfaces and exhaustive when expressions. - Immutable
+data models. - Explicit Result or domain-specific error types. -
+Null-safe transformations. - Extension functions where semantically
+appropriate. - Scoped resource management. - Deterministic cleanup. -
+Strong type boundaries.
+
+Do not sacrifice readability or correctness merely to minimize line
+count.
+
+Preserve useful diagnostic information without exposing sensitive
+filesystem paths unnecessarily.
+
+  --------------------------------------
+  09. JETPACK COMPOSE & UI PERFORMANCE
+  --------------------------------------
+
+Perform a deep recomposition and rendering audit.
+
+Optimize: - Stable model definitions. - @Immutable and @Stable usage
+where justified. - remember and derivedStateOf. - LazyColumn and
+LazyVerticalGrid keys. - Snapshot-state granularity. - State hoisting. -
+Callback stability. - Scroll-state preservation. - Large-list
+rendering. - Adaptive navigation. - Dual-pane synchronization. - Dialog
+and bottom-sheet lifecycle.
+
+Avoid excessive recomposition, unstable parameters, unnecessary
+allocations, and expensive work inside composable functions.
+
+Move filesystem I/O, hashing, sorting, recursive scanning, and archive
+processing out of the UI thread.
+
+Preserve all three existing themes: - Matrix Cyber-Noir - BladeRunner
+2049 - Minimal Material You
+
+Preserve System/Dark/Light appearance selection, Dynamic Color support,
+Simple/Advanced mode gating, and adaptive NavigationRail behavior.
+
+Maintain accessibility semantics, TalkBack navigation, minimum 48dp
+interactive targets, and appropriate content descriptions.
+
+Do not compromise existing visual identity for arbitrary redesigns.
+
+  --------------------------------------
+  10. MEMORY, CPU & STORAGE EFFICIENCY
+  --------------------------------------
+
+Preserve existing resource bounds: - 16 MB RGB_565 thumbnail LRU
+cache. - 2 MB built-in text viewer/editor limit. - LazyColumn text
+virtualization. - Search depth limit: 6. - Search entry limit: 8,000. -
+Duplicate/storage scan depth: 6. - Duplicate/storage scan entry limit:
+6,000. - 64 KB buffered streaming I/O.
+
+Audit cache eviction, bitmap lifecycle, file descriptor closure, cursor
+management, and cancellation cleanup.
+
+Avoid loading entire files into memory.
+
+Evaluate incremental hashing and bounded streaming operations.
+
+Prevent repeated recursive scans and redundant metadata queries.
+
+Do not increase resource limits without performance evidence.
+
+  -------------------------------------------------
+  11. SEARCH, DUPLICATE DETECTION & FILE ANALYSIS
+  -------------------------------------------------
+
+Improve correctness and scalability of: - FileSearchEngine -
+DuplicateDetector - DirectoryComparator - StorageAnalyzer -
+FileListSorter - FileTypeClassifier
+
+Ensure deterministic sorting and filtering.
+
+Handle: - Empty directories. - Duplicate filenames. - Identical
+content. - Case sensitivity. - Unicode filenames. - Hidden files. -
+Permission-denied directories. - Symbolic-link or traversal edge cases
+where applicable. - Large directory structures. - Interrupted scans.
+
+Use content hashes for definitive duplicate identification where
+appropriate.
+
+Do not rely exclusively on filenames or file sizes.
+
+Keep recursive operations bounded and cancellable.
+
+  --------------------------------------------
+  12. DUAL-PANE & FILE OPERATION CONSISTENCY
+  --------------------------------------------
+
+Audit DualPaneController and associated UI.
+
+Verify: - Independent pane navigation. - Selection isolation. -
+Cross-pane copy/move. - Source and destination validation. - Conflict
+resolution. - Directory comparison. - Synchronization previews. - Safe
+synchronization execution. - Empty-state behavior. - Recovery after
+storage disconnection.
+
+Directory synchronization must be previewable and must not silently
+perform destructive deletions.
+
+  -------------------------------------------------
+  13. PRIVACY, SECURITY & PERMISSION MINIMIZATION
+  -------------------------------------------------
+
+Maintain strict privacy-by-design principles.
+
+Verify: - No network permissions. - No analytics. - No advertising
+SDKs. - No cloud dependency. - No unnecessary external intents. - No
+exposed internal components. - No unintended file-provider exposure. -
+No sensitive information in logs. - No arbitrary file execution. - No
+unsafe path concatenation.
+
+Keep FileProvider and foreground-service export configurations
+appropriately restricted.
+
+Validate backup policy and exported-component declarations.
+
+Use least-privilege access.
+
+  --------------------------------------
+  14. AUTOMATED TESTING & VERIFICATION
+  --------------------------------------
+
+Preserve the existing 51 passing JVM tests as the regression baseline.
+
+Expand coverage using deterministic, isolated tests.
+
+UNIT TESTING - StorageAccessTierResolver - UniversalStorageRouter -
+TransferEngine - ConflictResolver - TransferRecovery -
+TransferVerifier - ArchiveSecurity - FileSearchEngine -
+DuplicateDetector - DirectoryComparator - FileSplitJoinEngine -
+TransferNotificationFormatter
+
+EDGE-CASE TESTING - Zero-byte files. - Very large files. - Insufficient
+storage. - Permission revocation. - Filename collisions. - Interrupted
+transfers. - Invalid archive entries. - Unicode paths. - Malformed
+metadata. - Concurrent operations. - USB disconnection.
+
+UI TESTING
+
+Introduce Compose UI tests using existing testTag anchors.
+
+Cover: - Home dashboard. - Browser navigation. - File selection. -
+Dual-pane. - Transfer queue. - Archive browser. - Settings. -
+Accessibility semantics.
+
+Use Robolectric only when its dependencies are available and the
+environment supports execution.
+
+Do not introduce network-dependent test infrastructure into the offline
+build workflow.
+
+  ---------------------------------------
+  15. BUILD, LINT & RELEASE ENGINEERING
+  ---------------------------------------
+
+Run the available verification pipeline after relevant modifications:
+
+1.  gradle :app:compileDebugKotlin
+2.  gradle :app:compileReleaseKotlin
+3.  gradle :app:lintDebug
+4.  gradle :app:testDebugUnitTest
+5.  gradle :app:minifyReleaseWithR8
+6.  gradle :app:optimizeReleaseResources
+7.  gradle :app:lintVitalRelease
+8.  gradle :app:assembleDebug
+
+Use the exact task names supported by the existing Gradle configuration.
+
+Verify: - Debug compilation. - Release compilation. - R8
+compatibility. - Resource shrinking. - Manifest merging. - Permission
+declarations. - APK generation. - APK size. - Signing configuration. -
+Dependency consistency.
+
+Do not modify private signing credentials or invent keystore
+information.
+
+Clearly distinguish build verification from physical-device
+verification.
+
+  -------------------------------
+  16. PHYSICAL DEVICE QA MATRIX
+  -------------------------------
+
+Prepare a hardware verification protocol spanning Android 7–16.
+
+Include: - USB OTG attachment/detachment. - FAT32 storage. - exFAT
+storage. - NTFS storage. - USB hubs. - USB Mass Storage. - UAS. -
+MTP/PTP device classification. - Read/write permission behavior. -
+Large-file transfer. - Mid-transfer disconnection. - Low-storage
+conditions. - Foreground notification controls. - Process termination. -
+Application restart. - SAF permission persistence. - Tablet and
+split-screen layouts.
+
+Record device model, Android version, filesystem, test conditions,
+observed behavior, and result.
+
+Never claim hardware verification without actual execution.
+
+  ----------------------------------------
+  17. PRIORITIZED IMPLEMENTATION ROADMAP
+  ----------------------------------------
+
+Execute improvements in controlled stages:
+
+P0 — CORRECTNESS & SECURITY Resolve functional defects, data-integrity
+risks, permission violations, and unsafe operations.
+
+P1 — STORAGE & TRANSFER RELIABILITY Harden storage providers, USB
+workflows, foreground transfers, and interruption recovery.
+
+P2 — ARCHITECTURAL DECOMPOSITION Extract StorageDiscoveryController and
+BrowserNavigationController. Reduce excessive ViewModel responsibility.
+
+P3 — PERFORMANCE & MEMORY Optimize Compose state, caching, streaming,
+scanning, and resource management.
+
+P4 — TEST COVERAGE Expand JVM, edge-case, and Compose UI testing.
+
+P5 — RELEASE READINESS Validate signing, minification, APK generation,
+metadata, compatibility, and distribution requirements.
+
+Do not begin lower-priority cosmetic refactoring while critical
+data-integrity defects remain unresolved.
+
+  --------------------------------------------
+  18. EXECUTION PROTOCOL & CHANGE MANAGEMENT
+  --------------------------------------------
+
+Follow this strict development sequence:
+
+1.  Inspect before modifying.
+2.  Establish the existing baseline.
+3.  Identify concrete defects.
+4.  Explain the proposed technical intervention.
+5.  Modify only relevant files.
+6.  Preserve backward compatibility.
+7.  Compile after meaningful changes.
+8.  Run regression tests.
+9.  Inspect resulting diffs.
+10. Document remaining limitations.
+
+Avoid massive unreviewed rewrites.
+
+Avoid speculative optimizations.
+
+Avoid duplicate implementations.
+
+Avoid introducing unnecessary frameworks.
+
+Avoid deleting existing functionality to make compilation easier.
+
+If a proposed feature conflicts with an immutable architectural
+restriction, explain the conflict and provide the most compatible
+alternative.
+
+If required dependencies, physical hardware, credentials, or execution
+capabilities are unavailable, explicitly identify the limitation.
+
+  --------------------------------------
+  19. REQUIRED ENGINEERING DELIVERABLE
+  --------------------------------------
+
+At the conclusion of every implementation stage, provide:
+
+1.  Executive engineering summary.
+2.  Files inspected.
+3.  Files modified.
+4.  Exact architectural changes.
+5.  Bug fixes and optimizations.
+6.  Security and compatibility implications.
+7.  Build verification results.
+8.  Unit and UI test results.
+9.  Regressions or unresolved defects.
+10. Unsupported capabilities.
+11. Remaining implementation tasks.
+12. Recommended next engineering stage.
+
+Use precise technical terminology, concise engineering documentation,
+and evidence-based conclusions.
+
+Clearly differentiate implemented functionality, statically verified
+behavior, JVM-tested behavior, emulator-tested behavior, and physically
+verified behavior.
+
+  -----------------
+  FINAL DIRECTIVE
+  -----------------
+
+Your objective is not merely to make BLADERUNNER // OTG compile.
+
+Your objective is to evolve the existing codebase into a robust, secure,
+maintainable, resource-efficient, privacy-preserving Android
+file-management system with reliable local storage, SAF integration, USB
+OTG workflows, transactional file operations, background transfers,
+archive processing, and adaptive user interfaces.
+
+Preserve the existing project identity and architectural invariants.
+
+Prioritize correctness over feature quantity, data integrity over
+convenience, deterministic behavior over speculative optimization, and
+verified functionality over unsupported claims.
+
+BEGIN WITH A FORENSIC AUDIT. DO NOT IMMEDIATELY REWRITE THE PROJECT.
