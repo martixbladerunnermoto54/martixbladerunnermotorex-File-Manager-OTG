@@ -91,7 +91,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
         return try {
             DocumentFile.fromTreeUri(context, uri)
         } catch (_: IllegalArgumentException) {
-            runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+            runCatchingCancellable { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
         } catch (_: SecurityException) {
             null
         } catch (_: NullPointerException) {
@@ -184,7 +184,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun listFiles(directoryUri: Uri): Result<List<FileItem>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             // Fast path: single Binder IPC cursor query via DocumentsContract (eliminates N*7 DocumentFile IPCs)
             val fastEntries = tryListFilesSingleCursor(directoryUri)
             if (fastEntries != null) {
@@ -389,7 +389,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
 
     override suspend fun createDirectory(parentUri: Uri, rawName: String): Result<String> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val safeName = FileFormatting.sanitizeName(rawName, "New_Folder")
                 val parent = resolveDocument(parentUri)
                     ?: throw IOException("Parent directory is not accessible.")
@@ -404,7 +404,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
         rawName: String,
         initialContent: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val baseSafe = FileFormatting.sanitizeName(rawName, "note.txt")
             val finalName = if (baseSafe.contains('.')) baseSafe else "$baseSafe.txt"
             val parent = resolveDocument(parentUri)
@@ -425,7 +425,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
 
     override suspend fun rename(itemUri: Uri, newRawName: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val safeName = FileFormatting.sanitizeName(newRawName)
                 val target = resolveDocument(itemUri)
                     ?: throw IOException("Item is no longer accessible.")
@@ -442,7 +442,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
         suffix: String,
         appendCounter: Boolean
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             var renamedCount = 0
             items.forEachIndexed { idx, item ->
                 coroutineContext.ensureActive()
@@ -464,7 +464,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun delete(items: List<FileItem>): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             var deletedCount = 0
             for (item in items) {
                 coroutineContext.ensureActive()
@@ -495,7 +495,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
         mode: TransferMode,
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val destDir = resolveDocument(destinationDirUri)
                 ?: throw IOException("Destination folder is not accessible.")
             if (!destDir.exists() || !destDir.isDirectory || !destDir.canWrite()) {
@@ -503,6 +503,19 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
             }
 
             val sourceDocs = items.mapNotNull { resolveDocument(it.uri) }
+            val destinationDocumentId = resolveDocumentId(destinationDirUri)
+            for (source in sourceDocs) {
+                if (source.isDirectory && source.uri.authority == destDir.uri.authority) {
+                    val sourceDocumentId = resolveDocumentId(source.uri)
+                    if (sourceDocumentId != null && destinationDocumentId != null &&
+                        (sourceDocumentId == destinationDocumentId ||
+                            destinationDocumentId.startsWith("$sourceDocumentId/") ||
+                            (sourceDocumentId.endsWith(":") && destinationDocumentId.startsWith(sourceDocumentId)))
+                    ) {
+                        throw IOException("Cannot copy or move a folder into itself or one of its subfolders.")
+                    }
+                }
+            }
             val stats = calculateRecursiveStats(sourceDocs)
             val totalFiles = stats.first.coerceAtLeast(1)
             val totalBytes = stats.second
@@ -536,11 +549,16 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
                 )
             }
 
+            val visitedSourceDirectories = HashSet<String>()
             suspend fun copyRecursive(source: DocumentFile, targetParent: DocumentFile) {
                 coroutineContext.ensureActive()
                 val safeName = FileFormatting.sanitizeName(source.name ?: "item")
 
                 if (source.isDirectory) {
+                    val sourceDocumentId = resolveDocumentId(source.uri) ?: source.uri.toString()
+                    if (!visitedSourceDirectories.add(sourceDocumentId)) {
+                        throw IOException("A recursive directory loop was detected at \"${safeName}\".")
+                    }
                     val subDir = targetParent.findFile(safeName)?.takeIf { it.isDirectory }
                         ?: targetParent.createDirectory(safeName)
                         ?: throw IOException("Unable to create subfolder \"$safeName\"")
@@ -589,10 +607,10 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
                     emitProgress(safeName)
                     if (mode == TransferMode.MOVE) source.delete()
                 } catch (ce: CancellationException) {
-                    runCatching { destFile.delete() }
+                    runCatchingCancellable { destFile.delete() }
                     throw ce
                 } catch (t: Throwable) {
-                    runCatching { destFile.delete() }
+                    runCatchingCancellable { destFile.delete() }
                     throw t
                 }
             }
@@ -610,7 +628,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
         archiveRawName: String,
         onProgress: (TransferProgressState) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val destDir = resolveDocument(destinationDirUri)
                 ?: throw IOException("Current folder is not writable.")
             val cleanBase = FileFormatting.sanitizeName(archiveRawName, "archive")
@@ -707,10 +725,10 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
                 }
                 uniqueZipName
             } catch (ce: CancellationException) {
-                runCatching { zipDoc.delete() }
+                runCatchingCancellable { zipDoc.delete() }
                 throw ce
             } catch (t: Throwable) {
-                runCatching { zipDoc.delete() }
+                runCatchingCancellable { zipDoc.delete() }
                 throw t
             }
         }
@@ -721,7 +739,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
         destinationDirUri: Uri,
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val destRoot = resolveDocument(destinationDirUri)
                 ?: throw IOException("Destination folder is not writable.")
             val folderBase = FileFormatting.sanitizeName(
@@ -812,7 +830,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
                             }
                             extractedCount++
                         } catch (t: Throwable) {
-                            runCatching { outDoc.delete() }
+                            runCatchingCancellable { outDoc.delete() }
                             throw t
                         }
                     }
@@ -825,7 +843,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun computeChecksums(fileUri: Uri): Result<FileHashes> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val md5 = MessageDigest.getInstance("MD5")
             val sha1 = MessageDigest.getInstance("SHA-1")
             val sha256 = MessageDigest.getInstance("SHA-256")
@@ -851,7 +869,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun calculateFolderSize(dirUri: Uri): Result<FolderSizeStats> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val startDocId = resolveDocumentId(dirUri)
             if (startDocId != null) {
                 var bytes = 0L
@@ -968,7 +986,7 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
 
     override suspend fun readTextPreview(uri: Uri, maxBytes: Int): Result<String> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val input = resolver.openInputStream(uri)
                     ?: throw IOException("Unable to read text file.")
                 val out = ByteArrayOutputStream()
@@ -1078,4 +1096,20 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
             DocumentsContract.Document.COLUMN_SIZE
         )
     }
+}
+
+private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        Result.failure(failure)
+    }
+
+private fun isSymbolicLink(file: File): Boolean = try {
+    val mode = Os.lstat(file.path).st_mode
+    (mode and OsConstants.S_IFMT) == OsConstants.S_IFLNK
+} catch (_: Exception) {
+    false
 }
