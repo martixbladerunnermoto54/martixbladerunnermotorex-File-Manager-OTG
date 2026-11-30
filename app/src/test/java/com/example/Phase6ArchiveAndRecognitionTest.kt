@@ -23,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -209,6 +210,60 @@ class Phase6ArchiveAndRecognitionTest {
         assertEquals(1, safeRes.extractedFiles)
         assertEquals(1, safeRes.skippedUnsafeEntries)
         assertEquals(setOf("good.txt"), safeExtracted.keys)
+    }
+
+
+    @Test
+    fun tarSelectiveExtraction_countsOnlyBytesActuallyWritten() = runBlocking {
+        val skippedPayload = "skip-this-payload".toByteArray()
+        val selectedPayload = "keep".toByteArray()
+        val tarOut = ByteArrayOutputStream()
+        TarGzipArchiveEngine.createTar(
+            sources = listOf(
+                ArchiveSourceItem("skip.bin", false, skippedPayload.size.toLong(), 0L) {
+                    ByteArrayInputStream(skippedPayload)
+                },
+                ArchiveSourceItem("keep.bin", false, selectedPayload.size.toLong(), 0L) {
+                    ByteArrayInputStream(selectedPayload)
+                }
+            ),
+            output = tarOut,
+            gzip = false
+        )
+
+        val result = TarGzipArchiveEngine.extractTar(
+            input = ByteArrayInputStream(tarOut.toByteArray()),
+            isGzipped = false,
+            selectedPaths = setOf("keep.bin"),
+            ensureDirectory = {},
+            writeFileEntry = { _, body -> body(ByteArrayOutputStream()) }
+        )
+
+        assertEquals(1, result.extractedFiles)
+        assertEquals(selectedPayload.size.toLong(), result.extractedBytes)
+    }
+
+    @Test
+    fun tarListing_rejectsTruncatedEntryPayloadInsteadOfAcceptingIt() = runBlocking {
+        val payload = ByteArray(128) { it.toByte() }
+        val tarOut = ByteArrayOutputStream()
+        TarGzipArchiveEngine.createTar(
+            sources = listOf(
+                ArchiveSourceItem("truncated.bin", false, payload.size.toLong(), 0L) {
+                    ByteArrayInputStream(payload)
+                }
+            ),
+            output = tarOut,
+            gzip = false
+        )
+        val truncated = tarOut.toByteArray().copyOf(512 + 32)
+
+        try {
+            TarGzipArchiveEngine.listTarEntries(ByteArrayInputStream(truncated), isGzipped = false)
+            fail("Expected truncated TAR payload to be rejected.")
+        } catch (_: EOFException) {
+            // Expected: the parser must not silently desynchronize after a short payload.
+        }
     }
 
     @Test
