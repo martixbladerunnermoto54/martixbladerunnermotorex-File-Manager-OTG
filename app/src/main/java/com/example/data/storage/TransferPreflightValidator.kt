@@ -77,7 +77,12 @@ object TransferPreflightValidator {
             }
         }
 
-        val totalRequiredBytes = files.sumOf { it.second.coerceAtLeast(0L) } + additionalDirectoryBytes.coerceAtLeast(0L)
+        // Saturate instead of allowing Long overflow to wrap negative and bypass the free-space guard.
+        val totalRequiredBytes = files.fold(0L) { total, file ->
+            saturatingAdd(total, file.second.coerceAtLeast(0L))
+        }.let { total ->
+            saturatingAdd(total, additionalDirectoryBytes.coerceAtLeast(0L))
+        }
         if (destinationAvailableBytes != null && totalRequiredBytes > destinationAvailableBytes) {
             return PreflightCheckResult.Failed(
                 code = PreflightErrorCode.INSUFFICIENT_FREE_SPACE,
@@ -98,6 +103,9 @@ object TransferPreflightValidator {
 
         return PreflightCheckResult.Passed(warningMessage = warning)
     }
+
+    private fun saturatingAdd(left: Long, right: Long): Long =
+        if (right > Long.MAX_VALUE - left) Long.MAX_VALUE else left + right
 
     /**
      * Maps a raw Linux/Android mount filesystem type token (e.g., `vfat`, `exfat`, `ntfs3`, `ext4`, `f2fs`)
