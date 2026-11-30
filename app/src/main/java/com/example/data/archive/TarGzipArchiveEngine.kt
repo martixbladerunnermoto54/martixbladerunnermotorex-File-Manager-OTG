@@ -60,12 +60,12 @@ object TarGzipArchiveEngine {
 
                 when (parsed.typeFlag.toInt().toChar()) {
                     'L' -> {
-                        pendingLongName = readMetaPayloadString(stream, parsed.sizeBytes, guard)
-                        skipPadding(stream, parsed.sizeBytes, guard)
+                        pendingLongName = readMetaPayloadString(stream, parsed.sizeBytes)
+                        skipPadding(stream, parsed.sizeBytes)
                     }
                     'x', 'g' -> {
-                        val pax = readMetaPayloadString(stream, parsed.sizeBytes, guard)
-                        skipPadding(stream, parsed.sizeBytes, guard)
+                        val pax = readMetaPayloadString(stream, parsed.sizeBytes)
+                        skipPadding(stream, parsed.sizeBytes)
                         parsePaxPath(pax)?.let { pendingLongName = it }
                     }
                     else -> {
@@ -82,8 +82,8 @@ object TarGzipArchiveEngine {
                                 isSymlink = parsed.isSymlinkOrHardlink
                             )
                         )
-                        skipBytesExact(stream, parsed.sizeBytes, guard)
-                        skipPadding(stream, parsed.sizeBytes, guard)
+                        skipBytesExact(stream, parsed.sizeBytes)
+                        skipPadding(stream, parsed.sizeBytes)
                     }
                 }
             }
@@ -121,12 +121,12 @@ object TarGzipArchiveEngine {
 
                     when (parsed.typeFlag.toInt().toChar()) {
                         'L' -> {
-                            pendingLongName = readMetaPayloadString(stream, parsed.sizeBytes, guard)
-                            skipPadding(stream, parsed.sizeBytes, guard)
+                            pendingLongName = readMetaPayloadString(stream, parsed.sizeBytes)
+                            skipPadding(stream, parsed.sizeBytes)
                         }
                         'x', 'g' -> {
-                            val pax = readMetaPayloadString(stream, parsed.sizeBytes, guard)
-                            skipPadding(stream, parsed.sizeBytes, guard)
+                            val pax = readMetaPayloadString(stream, parsed.sizeBytes)
+                            skipPadding(stream, parsed.sizeBytes)
                             parsePaxPath(pax)?.let { pendingLongName = it }
                         }
                         else -> {
@@ -147,7 +147,7 @@ object TarGzipArchiveEngine {
                                 totalUncompressed += n
                                 guard.recordBytesWritten(n, entryRead, -1L)
                             }
-                            skipPadding(stream, parsed.sizeBytes, guard)
+                            skipPadding(stream, parsed.sizeBytes)
                             entriesChecked++
                         }
                     }
@@ -205,12 +205,12 @@ object TarGzipArchiveEngine {
 
                 when (parsed.typeFlag.toInt().toChar()) {
                     'L' -> {
-                        pendingLongName = readMetaPayloadString(stream, parsed.sizeBytes, guard)
-                        skipPadding(stream, parsed.sizeBytes, guard)
+                        pendingLongName = readMetaPayloadString(stream, parsed.sizeBytes)
+                        skipPadding(stream, parsed.sizeBytes)
                     }
                     'x', 'g' -> {
-                        val pax = readMetaPayloadString(stream, parsed.sizeBytes, guard)
-                        skipPadding(stream, parsed.sizeBytes, guard)
+                        val pax = readMetaPayloadString(stream, parsed.sizeBytes)
+                        skipPadding(stream, parsed.sizeBytes)
                         parsePaxPath(pax)?.let { pendingLongName = it }
                     }
                     else -> {
@@ -227,7 +227,7 @@ object TarGzipArchiveEngine {
                         if (validation is EntryValidationResult.Safe && validation.segments.isNotEmpty()) {
                             if (parsed.isDirectory) {
                                 ensureDirectory(validation.segments)
-                                skipBytesExact(stream, parsed.sizeBytes, guard)
+                                skipBytesExact(stream, parsed.sizeBytes)
                             } else {
                                 val fileName = validation.segments.last()
                                 onProgress(fileName, extractedFiles, guard.totalExtractedBytes)
@@ -253,9 +253,9 @@ object TarGzipArchiveEngine {
                                 onProgress(fileName, extractedFiles, guard.totalExtractedBytes)
                             }
                         } else {
-                            skipBytesExact(stream, parsed.sizeBytes, guard)
+                            skipBytesExact(stream, parsed.sizeBytes)
                         }
-                        skipPadding(stream, parsed.sizeBytes, guard)
+                        skipPadding(stream, parsed.sizeBytes)
                     }
                 }
             }
@@ -491,16 +491,15 @@ object TarGzipArchiveEngine {
 
     private suspend fun readMetaPayloadString(
         stream: InputStream,
-        size: Long,
-        guard: ArchiveExtractionGuard? = null
+        size: Long
     ): String {
         if (size <= 0L) return ""
-        val capped = size.coerceIn(0L, 64 * 1024L).toInt()
+        val capped = size.coerceAtMost(64 * 1024L).toInt()
         val bytes = ByteArray(capped)
         val read = readFullyOrEof(stream, bytes)
-        if (read > 0) guard?.recordBytesWritten(read, read.toLong(), -1L)
-        if (size > capped) skipBytesExact(stream, size - capped, guard)
-        return String(bytes, 0, read, Charsets.UTF_8).trimEnd('\u0000')
+        if (read != capped) throw EOFException("Truncated TAR metadata payload.")
+        if (size > capped) skipBytesExact(stream, size - capped)
+        return String(bytes, Charsets.UTF_8).trimEnd('\u0000')
     }
 
     private fun parsePaxPath(paxText: String): String? {
@@ -564,26 +563,27 @@ object TarGzipArchiveEngine {
         }
     }
 
-    private suspend fun skipPadding(stream: InputStream, payloadSize: Long, guard: ArchiveExtractionGuard? = null) {
+    private suspend fun skipPadding(stream: InputStream, payloadSize: Long) {
         if (payloadSize <= 0L) return
-        val rem = (payloadSize % TAR_BLOCK_SIZE)
+        val rem = payloadSize % TAR_BLOCK_SIZE
         if (rem != 0L) {
-            skipBytesExact(stream, TAR_BLOCK_SIZE - rem, guard)
+            skipBytesExact(stream, TAR_BLOCK_SIZE - rem)
         }
     }
 
-    private suspend fun skipBytesExact(stream: InputStream, count: Long, guard: ArchiveExtractionGuard? = null) {
+    /**
+     * Consumes archive bytes without counting them as extracted output. Truncation is fatal:
+     * silently accepting a short payload can desynchronize TAR parsing and hide corruption.
+     */
+    private suspend fun skipBytesExact(stream: InputStream, count: Long) {
         var remaining = count.coerceAtLeast(0L)
         val discard = ByteArray(8192)
-        var skippedTotal = 0L
         while (remaining > 0L) {
             coroutineContext.ensureActive()
             val toRead = minOf(discard.size.toLong(), remaining).toInt()
             val n = stream.read(discard, 0, toRead)
-            if (n <= 0) break
+            if (n <= 0) throw EOFException("Unexpected end of TAR archive while skipping payload.")
             remaining -= n
-            skippedTotal += n
-            guard?.recordBytesWritten(n, skippedTotal, -1L)
         }
     }
 
