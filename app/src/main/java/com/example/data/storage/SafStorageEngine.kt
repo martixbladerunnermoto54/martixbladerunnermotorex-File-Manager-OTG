@@ -151,8 +151,9 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
                         val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
                         val canCreate = isDir && (flags and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0
                         val canWrite = canCreate || (flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
-                        val canRename = canWrite || (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME) != 0
-                        val canDelete = canWrite || (flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0
+                        // Content-write permission does not imply rename/delete support.
+                        val canRename = (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME) != 0
+                        val canDelete = (flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0
                         return@withContext StorageCapabilities(
                             providerName = "Android SAF Provider",
                             canRead = true,
@@ -176,9 +177,11 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
             providerName = "Android SAF Provider",
             canRead = readable,
             canWrite = writable,
-            canCreate = writable,
-            canRename = writable,
-            canDelete = writable,
+            canCreate = writable && doc?.isDirectory == true,
+            // DocumentFile.canWrite() does not expose rename/delete capability flags.
+            // Stay conservative rather than advertising operations the provider may reject.
+            canRename = false,
+            canDelete = false,
             supportsCapacityQuery = readable
         )
     }
