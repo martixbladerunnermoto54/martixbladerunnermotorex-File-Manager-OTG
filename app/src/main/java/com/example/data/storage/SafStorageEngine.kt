@@ -1109,10 +1109,3 @@ private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
     } catch (failure: Throwable) {
         Result.failure(failure)
     }
-
-private fun isSymbolicLink(file: File): Boolean = try {
-    val mode = Os.lstat(file.path).st_mode
-    (mode and OsConstants.S_IFMT) == OsConstants.S_IFLNK
-} catch (_: Exception) {
-    false
-}
