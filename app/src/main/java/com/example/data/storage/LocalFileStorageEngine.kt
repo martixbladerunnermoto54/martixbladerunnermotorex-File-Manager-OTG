@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import android.util.LruCache
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -63,7 +65,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     override suspend fun resolveSavedRoot(treeUri: Uri): SavedFolderRoot? = withContext(Dispatchers.IO) {
         val file = uriToFile(treeUri) ?: return@withContext null
         if (!file.exists() || !file.isDirectory || !file.canRead()) return@withContext null
-        val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        val extRoot = runCatchingCancellable { Environment.getExternalStorageDirectory() }.getOrNull()
         val isPrimary = extRoot != null && file.canonicalPath.startsWith(extRoot.canonicalPath)
         val label = when {
             extRoot != null && file.canonicalPath == extRoot.canonicalPath -> "Internal Storage"
@@ -96,7 +98,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun listFiles(directoryUri: Uri): Result<List<FileItem>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val dir = uriToFile(directoryUri)
                 ?: throw IOException("Invalid local storage directory.")
             if (!dir.exists() || !dir.isDirectory) {
@@ -148,7 +150,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
 
     override suspend fun createDirectory(parentUri: Uri, rawName: String): Result<String> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val parent = uriToFile(parentUri) ?: throw IOException("Parent folder unavailable.")
                 val safeName = FileFormatting.sanitizeName(rawName, "New_Folder")
                 val target = File(parent, safeName)
@@ -163,7 +165,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         rawName: String,
         initialContent: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val parent = uriToFile(parentUri) ?: throw IOException("Parent folder unavailable.")
             val baseSafe = FileFormatting.sanitizeName(rawName, "note.txt")
             val finalName = if (baseSafe.contains('.')) baseSafe else "$baseSafe.txt"
@@ -181,7 +183,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
 
     override suspend fun rename(itemUri: Uri, newRawName: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val source = uriToFile(itemUri) ?: throw IOException("Item unavailable.")
                 val parent = source.parentFile ?: throw IOException("Parent directory unavailable.")
                 val safeName = FileFormatting.sanitizeName(newRawName)
@@ -198,7 +200,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         suffix: String,
         appendCounter: Boolean
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             var count = 0
             items.forEachIndexed { idx, item ->
                 coroutineContext.ensureActive()
@@ -222,7 +224,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun delete(items: List<FileItem>): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             var deleted = 0
             for (item in items) {
                 coroutineContext.ensureActive()
@@ -251,7 +253,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         mode: TransferMode,
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val destDir = uriToFile(destinationDirUri)
                 ?: throw IOException("Destination folder unavailable.")
             if (!destDir.exists() || !destDir.isDirectory || !destDir.canWrite()) {
@@ -259,6 +261,20 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
             }
 
             val sources = items.mapNotNull { uriToFile(it.uri) }
+            val destinationCanonicalPath = destDir.canonicalPath
+            for (source in sources) {
+                if (isSymbolicLink(source)) {
+                    throw IOException("Symbolic links are not followed during file transfers: \"${source.name}\".")
+                }
+                if (source.isDirectory) {
+                    val sourcePath = source.canonicalPath
+                    if (destinationCanonicalPath == sourcePath ||
+                        destinationCanonicalPath.startsWith(sourcePath + File.separator)
+                    ) {
+                        throw IOException("Cannot copy or move a folder into itself or one of its subfolders.")
+                    }
+                }
+            }
             val (totalFilesRaw, totalBytes) = calculateRecursiveStats(sources)
             val totalFiles = totalFilesRaw.coerceAtLeast(1)
 
@@ -290,10 +306,18 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                 )
             }
 
+            val visitedSourceDirectories = HashSet<String>()
             suspend fun transferRecursive(src: File, targetParent: File) {
                 coroutineContext.ensureActive()
+                if (isSymbolicLink(src)) {
+                    throw IOException("Symbolic links are not followed during file transfers: \"${src.name}\".")
+                }
                 val safeName = FileFormatting.sanitizeName(src.name)
                 if (src.isDirectory) {
+                    val canonicalPath = src.canonicalPath
+                    if (!visitedSourceDirectories.add(canonicalPath)) {
+                        throw IOException("A recursive directory or symbolic-link loop was detected at \"${src.name}\".")
+                    }
                     val subDir = File(targetParent, safeName)
                     if (!subDir.exists() && !subDir.mkdirs()) {
                         throw IOException("Unable to create subfolder \"$safeName\".")
@@ -336,10 +360,10 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                     // Never delete source until destination write + finalize succeeded
                     if (mode == TransferMode.MOVE) src.delete()
                 } catch (ce: CancellationException) {
-                    runCatching { tempDest.delete() }
+                    runCatchingCancellable { tempDest.delete() }
                     throw ce
                 } catch (t: Throwable) {
-                    runCatching { tempDest.delete() }
+                    runCatchingCancellable { tempDest.delete() }
                     throw t
                 }
             }
@@ -357,7 +381,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         archiveRawName: String,
         onProgress: (TransferProgressState) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val destDir = uriToFile(destinationDirUri) ?: throw IOException("Destination folder unavailable.")
             val cleanBase = FileFormatting.sanitizeName(archiveRawName, "archive")
             val zipFileName = if (cleanBase.endsWith(".zip", ignoreCase = true)) cleanBase else "$cleanBase.zip"
@@ -438,7 +462,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                 }
                 zipFile.name
             } catch (t: Throwable) {
-                runCatching { zipFile.delete() }
+                runCatchingCancellable { zipFile.delete() }
                 throw t
             }
         }
@@ -449,7 +473,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         destinationDirUri: Uri,
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val zipFile = uriToFile(zipItem.uri) ?: throw IOException("ZIP file unavailable.")
             val destRoot = uriToFile(destinationDirUri) ?: throw IOException("Destination folder unavailable.")
             val folderBase = FileFormatting.sanitizeName(zipItem.name.substringBeforeLast('.'), "extracted_archive")
@@ -533,7 +557,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                             }
                             extractedCount++
                         } catch (t: Throwable) {
-                            runCatching { uniqueOut.delete() }
+                            runCatchingCancellable { uniqueOut.delete() }
                             throw t
                         }
                     }
@@ -546,7 +570,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun calculateFolderSize(dirUri: Uri): Result<FolderSizeStats> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val root = uriToFile(dirUri) ?: throw IOException("Folder unavailable.")
             var bytes = 0L
             var files = 0
@@ -554,7 +578,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
             val visitedDirs = HashSet<String>()
             suspend fun walk(dir: File) {
                 coroutineContext.ensureActive()
-                val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+                val canonical = runCatchingCancellable { dir.canonicalPath }.getOrDefault(dir.absolutePath)
                 if (!visitedDirs.add(canonical)) return
                 dir.listFiles()?.forEach { child ->
                     if (child.isDirectory) {
@@ -572,7 +596,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun computeChecksums(fileUri: Uri): Result<FileHashes> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val file = uriToFile(fileUri) ?: throw IOException("File unavailable.")
             val md5 = MessageDigest.getInstance("MD5")
             val sha1 = MessageDigest.getInstance("SHA-1")
@@ -624,7 +648,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         }
 
     override suspend fun readTextPreview(uri: Uri, maxBytes: Int): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val file = uriToFile(uri) ?: throw IOException("File unavailable.")
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
@@ -690,7 +714,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         val visitedDirs = HashSet<String>()
         fun walk(f: File) {
             if (f.isDirectory) {
-                val canonical = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                val canonical = runCatchingCancellable { f.canonicalPath }.getOrDefault(f.absolutePath)
                 if (!visitedDirs.add(canonical)) return
                 f.listFiles()?.forEach { walk(it) }
             } else {
@@ -727,4 +751,20 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         private const val BUFFER_SIZE_BYTES = 65536
         private const val MAX_THUMBNAIL_CACHE_KB = 16 * 1024
     }
+}
+
+private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        Result.failure(failure)
+    }
+
+private fun isSymbolicLink(file: File): Boolean = try {
+    val mode = Os.lstat(file.path).st_mode
+    (mode and OsConstants.S_IFMT) == OsConstants.S_IFLNK
+} catch (_: Exception) {
+    false
 }
