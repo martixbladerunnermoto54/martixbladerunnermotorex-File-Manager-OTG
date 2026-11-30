@@ -222,7 +222,7 @@ class Phase3UsbAndStorageTest {
                 canWrite = true,
                 filesystemHint = "exFAT"
             ),
-            destinationAvailableBytes = Long.MAX_VALUE
+            destinationAvailableBytes = Long.MAX_VALUE - 1L
         )
 
         assertTrue(result is PreflightCheckResult.Failed)
