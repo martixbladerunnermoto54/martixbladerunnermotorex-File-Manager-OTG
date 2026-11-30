@@ -209,6 +209,29 @@ class Phase3UsbAndStorageTest {
         assertEquals(PreflightErrorCode.DESTINATION_READ_ONLY, (readOnly as PreflightCheckResult.Failed).code)
     }
 
+
+    @Test
+    fun preflightValidator_saturatesOverflowingAggregateSizeBeforeFreeSpaceCheck() {
+        val result = TransferPreflightValidator.validate(
+            files = listOf(
+                "first.bin" to Long.MAX_VALUE,
+                "second.bin" to 1L
+            ),
+            destinationCapabilities = StorageCapabilities(
+                providerName = "USB SSD",
+                canWrite = true,
+                filesystemHint = "exFAT"
+            ),
+            destinationAvailableBytes = Long.MAX_VALUE
+        )
+
+        assertTrue(result is PreflightCheckResult.Failed)
+        assertEquals(
+            PreflightErrorCode.INSUFFICIENT_FREE_SPACE,
+            (result as PreflightCheckResult.Failed).code
+        )
+    }
+
     @Test
     fun mountTableParser_resolvesLongestPrefixAndFilesystemLimits() {
         val sampleMounts = sequenceOf(
