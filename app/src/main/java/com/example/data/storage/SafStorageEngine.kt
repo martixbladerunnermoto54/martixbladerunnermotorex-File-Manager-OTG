@@ -559,7 +559,8 @@ class SafStorageEngine(private val context: Context) : OtgVolumeEngine {
 
                 if (source.isDirectory) {
                     val sourceDocumentId = resolveDocumentId(source.uri) ?: source.uri.toString()
-                    if (!visitedSourceDirectories.add(sourceDocumentId)) {
+                    val sourceDirectoryKey = "${source.uri.authority.orEmpty()}:$sourceDocumentId"
+                    if (!visitedSourceDirectories.add(sourceDirectoryKey)) {
                         throw IOException("A recursive directory loop was detected at \"${safeName}\".")
                     }
                     val subDir = targetParent.findFile(safeName)?.takeIf { it.isDirectory }
