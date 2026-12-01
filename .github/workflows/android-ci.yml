@@ -10,7 +10,7 @@ on:
 
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build-test-lint-release:
@@ -27,36 +27,59 @@ jobs:
       - name: 2. Verify Privacy, Zero-NDK & Static Invariants
         run: python3 scripts/verify_invariants.py
 
-      - name: 3. Set up JDK 17 (Temurin)
+      - name: 3. Set up JDK 21 (Temurin — required by AGP 9.1.1 & Gradle 9.3.1)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: 4. Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: 5. Set up Gradle 9.3.1
+      - name: 5. Accept Android SDK Licenses & Install API 36.1 Packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platforms;android-36.1" "build-tools;36.0.0" "platform-tools"
+
+      - name: 6. Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: 6. Compile Debug & Release Kotlin
-        run: gradle :app:compileDebugKotlin :app:compileReleaseKotlin --stacktrace
+      - name: 7. Prepare Debug Keystore
+        run: |
+          if [ -f debug.keystore ]; then
+            echo "Existing debug.keystore found."
+          elif [ -f debug.keystore.base64 ]; then
+            echo "Decoding repository debug.keystore.base64..."
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+          else
+            echo "Generating fallback temporary debug.keystore..."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
-      - name: 7. Run Full Pure-JVM & Online Robolectric Test Suite
-        run: gradle :app:testDebugUnitTest --stacktrace
+      - name: 8. Compile Debug & Release Kotlin
+        run: gradle --no-daemon :app:compileDebugKotlin :app:compileReleaseKotlin --stacktrace
 
-      - name: 8. Run Android Lint (Debug & Release Vital)
-        run: gradle :app:lintDebug :app:lintVitalRelease --stacktrace
+      - name: 9. Run Full Pure-JVM & Online Robolectric Test Suite
+        run: gradle --no-daemon :app:testDebugUnitTest --stacktrace
 
-      - name: 9. Verify Release R8 Minification & Resource Shrinking
-        run: gradle :app:minifyReleaseWithR8 :app:optimizeReleaseResources --stacktrace
+      - name: 10. Run Android Lint (Debug & Release Vital)
+        run: gradle --no-daemon :app:lintDebug :app:lintVitalRelease --stacktrace
 
-      - name: 10. Assemble Debug APK
-        run: gradle :app:assembleDebug --stacktrace
+      - name: 11. Verify Release R8 Minification & Resource Shrinking
+        run: gradle --no-daemon :app:minifyReleaseWithR8 :app:optimizeReleaseResources --stacktrace
 
-      - name: 11. Build Signed Release APK & AAB (When Secrets Configured)
+      - name: 12. Assemble Debug APK
+        run: gradle --no-daemon :app:assembleDebug --stacktrace
+
+      - name: 13. Build Signed Release APK & AAB (When Secrets Configured)
         id: signed_release
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -66,23 +89,24 @@ jobs:
           if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Signing secrets detected — decoding temporary upload keystore..."
             KEYSTORE_FILE="$RUNNER_TEMP/bladerunner-upload-key.jks"
-            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
             KEYSTORE_PATH="$KEYSTORE_FILE" \
             STORE_PASSWORD="$KEYSTORE_PASSWORD" \
             KEY_PASSWORD="$KEY_PASSWORD" \
-            gradle :app:assembleRelease :app:bundleRelease --stacktrace
+            gradle --no-daemon :app:assembleRelease :app:bundleRelease --stacktrace
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "Signing secrets not configured — skipping signed release packaging (Debug APK still built)."
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 12. Clean Up Temporary Keystore
+      - name: 14. Clean Up Temporary Keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/bladerunner-upload-key.jks"
 
-      - name: 13. Prepare Release Artifacts & SHA256SUMS.txt
+      - name: 15. Prepare Release Artifacts & SHA256SUMS.txt
         run: |
+          rm -rf release-dist
           mkdir -p release-dist
           cp app/build/outputs/apk/debug/app-debug.apk release-dist/BladeRunner-OTG-debug.apk
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
@@ -91,10 +115,10 @@ jobs:
           if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
             cp app/build/outputs/bundle/release/app-release.aab release-dist/BladeRunner-OTG-release.aab
           fi
-          (cd release-dist && sha256sum * > SHA256SUMS.txt)
+          (cd release-dist && sha256sum *.apk $(ls *.aab 2>/dev/null || true) > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
 
-      - name: 14. Upload Unit & Robolectric Test Reports
+      - name: 16. Upload Unit & Robolectric Test Reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -102,7 +126,7 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
 
-      - name: 15. Upload Android Lint Report
+      - name: 17. Upload Android Lint Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -110,13 +134,15 @@ jobs:
           path: app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
 
-      - name: 16. Upload Debug & Release Artifacts
+      - name: 18. Upload Debug & Release Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: bladerunner-otg-artifacts
           path: release-dist/
+          if-no-files-found: error
+          retention-days: 30
 
-      - name: 17. Publish GitHub Release on Version Tags (v*)
+      - name: 19. Publish GitHub Release on Version Tags (v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
