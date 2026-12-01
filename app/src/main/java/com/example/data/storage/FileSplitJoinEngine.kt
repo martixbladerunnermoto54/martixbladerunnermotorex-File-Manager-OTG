@@ -43,7 +43,10 @@ object FileSplitJoinCore {
 
     fun calculatePartCount(fileSizeBytes: Long, chunkSizeBytes: Long): Int {
         if (fileSizeBytes <= 0L || chunkSizeBytes <= 0L) return 0
-        return ((fileSizeBytes + chunkSizeBytes - 1L) / chunkSizeBytes).toInt()
+        val quotient = fileSizeBytes / chunkSizeBytes
+        val remainder = fileSizeBytes % chunkSizeBytes
+        val totalParts = quotient + if (remainder > 0L) 1L else 0L
+        return totalParts.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     fun partFileName(originalName: String, partNumber1Based: Int): String =
@@ -145,13 +148,15 @@ class FileSplitJoinEngine(
     ): Result<Int> = withContext(Dispatchers.IO) {
         val createdCleanups = mutableListOf<() -> Unit>()
         try {
+            val existingNamesCache = loadExistingNames(destinationDirUri).toMutableSet()
             val parts = openInput(source.uri).use { input ->
                 FileSplitJoinCore.splitStream(
                     input = input,
                     chunkSizeBytes = chunkSizeBytes,
                     openPartOutput = { partIndex ->
                         val partName = FileSplitJoinCore.partFileName(source.name, partIndex)
-                        val handle = createOutputFile(destinationDirUri, partName)
+                        val handle = createOutputFile(destinationDirUri, partName, existingNamesCache)
+                        existingNamesCache.add(handle.finalName)
                         createdCleanups.add(handle.delete)
                         handle.openOutput()
                     },
@@ -210,11 +215,27 @@ class FileSplitJoinEngine(
         val delete: () -> Unit
     )
 
-    private fun createOutputFile(destinationDirUri: Uri, desiredName: String): OutputHandle {
+    private fun loadExistingNames(destinationDirUri: Uri): Set<String> {
+        return if (destinationDirUri.scheme == "file") {
+            val dir = File(destinationDirUri.path ?: return emptySet())
+            dir.list()?.toSet().orEmpty()
+        } else {
+            val dir = DocumentFile.fromTreeUri(context, destinationDirUri)
+                ?: DocumentFile.fromSingleUri(context, destinationDirUri)
+                ?: return emptySet()
+            dir.listFiles().mapNotNull { it.name }.toSet()
+        }
+    }
+
+    private fun createOutputFile(
+        destinationDirUri: Uri,
+        desiredName: String,
+        cachedExistingNames: Set<String>? = null
+    ): OutputHandle {
         return if (destinationDirUri.scheme == "file") {
             val dir = File(destinationDirUri.path ?: throw IOException("Invalid destination path."))
             if (!dir.exists() && !dir.mkdirs()) throw IOException("Destination folder is not writable.")
-            val existing = dir.list()?.toSet().orEmpty()
+            val existing = cachedExistingNames ?: dir.list()?.toSet().orEmpty()
             val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
             val file = File(dir, unique)
             OutputHandle(
@@ -226,7 +247,7 @@ class FileSplitJoinEngine(
             val dir = DocumentFile.fromTreeUri(context, destinationDirUri)
                 ?: DocumentFile.fromSingleUri(context, destinationDirUri)
                 ?: throw IOException("Unable to access SAF destination folder.")
-            val existing = dir.listFiles().mapNotNull { it.name }.toSet()
+            val existing = cachedExistingNames ?: dir.listFiles().mapNotNull { it.name }.toSet()
             val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
             val created = dir.createFile("application/octet-stream", unique)
                 ?: throw IOException("Unable to create \"$unique\" on SAF storage.")

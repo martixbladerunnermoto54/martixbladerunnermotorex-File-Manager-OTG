@@ -132,6 +132,8 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     val storageRecoveryBanner by viewModel.storageRecoveryBanner.collectAsStateWithLifecycle()
     val storageAnalysisState by viewModel.storageAnalysisState.collectAsStateWithLifecycle()
     val usbDevices by viewModel.usbDevices.collectAsStateWithLifecycle()
+    val mountedUsbPartitions by viewModel.mountedUsbPartitions.collectAsStateWithLifecycle()
+    val isVirtualSandboxEnabled by viewModel.isVirtualSandboxEnabled.collectAsStateWithLifecycle()
     val storageAccess by viewModel.storageAccess.collectAsStateWithLifecycle()
     val savedOtgRoots by viewModel.savedOtgRoots.collectAsStateWithLifecycle()
     val savedLocalRoots by viewModel.savedLocalRoots.collectAsStateWithLifecycle()
@@ -174,7 +176,7 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     val canWriteCurrentDir = activeCapabilities?.canWrite != false
     val activeQueueCount = remember(transferQueueJobs) { transferQueueJobs.count { !it.status.isTerminal } }
     val allSavedRoots = remember(savedOtgRoots, savedLocalRoots) { viewModel.allSavedRoots() }
-    val dualPaneRoots = remember(internalStorage, externalVolumes, savedOtgRoots, savedLocalRoots) {
+    val dualPaneRoots = remember(internalStorage, externalVolumes, mountedUsbPartitions, savedOtgRoots, savedLocalRoots) {
         viewModel.allDualPaneRoots()
     }
 
@@ -432,6 +434,8 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                             internalStorage = internalStorage,
                             externalVolumes = externalVolumes,
                             usbDevices = usbDevices,
+                            mountedUsbPartitions = mountedUsbPartitions,
+                            isVirtualSandboxEnabled = isVirtualSandboxEnabled,
                             storageAccess = storageAccess,
                             savedOtgRoots = savedOtgRoots,
                             savedLocalRoots = savedLocalRoots,
@@ -445,6 +449,10 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                             onOpenExternalVolume = { vol ->
                                 viewModel.openExternalVolume(vol, onNeedSafMount = { mountTabTreeLauncher.launch(null) })
                             },
+                            onMountDirectUsb = viewModel::mountDirectUsbDevice,
+                            onOpenMountedUsbPartition = viewModel::openMountedUsbPartition,
+                            onSafelyEjectUsb = viewModel::safelyEjectUsbDevice,
+                            onToggleVirtualSandbox = viewModel::toggleVirtualOtgSandbox,
                             onOpenSavedRoot = viewModel::jumpToSavedRoot,
                             onMountExternalSaf = {
                                 viewModel.selectTab(WorkspaceTab.OTG_DRIVE)
@@ -501,6 +509,7 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                             browserState = browserState,
                             viewMode = preferences.viewMode,
                             usbDevices = usbDevices,
+                            mountedUsbPartitions = mountedUsbPartitions,
                             storageAccess = storageAccess,
                             activeTabSavedRoots = activeTabSavedRoots,
                             storageRecoveryBanner = storageRecoveryBanner,
@@ -510,6 +519,8 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                             loadThumbnail = viewModel::loadThumbnail,
                             onSelectTab = viewModel::selectTab,
                             onMountFolder = { mountTabTreeLauncher.launch(null) },
+                            onMountDirectUsb = viewModel::mountDirectUsbDevice,
+                            onSafelyEjectUsb = viewModel::safelyEjectUsbDevice,
                             onRequestUsbPermission = viewModel::requestUsbHardwarePermission,
                             onOpenStorageAccessHelper = { showStorageAccessDialog = true },
                             onSelectSavedRoot = { viewModel.openSavedRoot(it, browserState.activeTab) },
@@ -561,6 +572,7 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
             onSelectAppMode = viewModel::setAppMode,
             onToggleShowHidden = viewModel::toggleShowHiddenFiles,
             onToggleVerifySha256 = viewModel::setVerifyTransfersSha256,
+            onExportDiagnosticReport = viewModel::exportDeviceDiagnosticReport,
             onDismiss = { showAppearanceSettingsSheet = false }
         )
     }
@@ -622,8 +634,9 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     if (batchRenameTargets.isNotEmpty()) {
         BatchRenameDialog(
             items = batchRenameTargets,
-            onConfirm = { prefix, suffix, counter ->
-                viewModel.batchRenameItems(batchRenameTargets, prefix, suffix, counter)
+            existingSiblingNames = browserState.items.map { it.name }.toSet(),
+            onConfirmRule = { rule ->
+                viewModel.batchRenameWithRule(batchRenameTargets, rule)
             },
             onDismiss = { batchRenameTargets = emptyList() }
         )
@@ -664,8 +677,12 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     inspectorState?.let { state ->
         FileInspectorDialog(
             state = state,
+            canWriteCurrentDir = canWriteCurrentDir,
             onCalculateHashes = viewModel::computeInspectorHashes,
             onCalculateFolderSize = viewModel::calculateInspectorFolderSize,
+            onLoadPdfPage = viewModel::loadInspectorPdfPage,
+            onStripExifMetadata = viewModel::stripInspectorExifMetadata,
+            onExportChecksumSidecar = viewModel::exportInspectorChecksumSidecar,
             onDismiss = viewModel::closeInspector
         )
     }
@@ -732,11 +749,19 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
             onClearSelection = viewModel::clearArchiveEntrySelection,
             onSelectAllEntries = viewModel::selectAllArchiveEntries,
             onTestIntegrity = viewModel::testOpenArchiveIntegrity,
-            onExtractHere = { selectedOnly ->
-                viewModel.extractFromArchiveBrowser(extractIntoSubfolder = false, selectedOnly = selectedOnly)
+            onExtractHere = { selectedOnly, password ->
+                viewModel.extractFromArchiveBrowser(
+                    extractIntoSubfolder = false,
+                    selectedOnly = selectedOnly,
+                    password = password
+                )
             },
-            onExtractToSubfolder = { selectedOnly ->
-                viewModel.extractFromArchiveBrowser(extractIntoSubfolder = true, selectedOnly = selectedOnly)
+            onExtractToSubfolder = { selectedOnly, password ->
+                viewModel.extractFromArchiveBrowser(
+                    extractIntoSubfolder = true,
+                    selectedOnly = selectedOnly,
+                    password = password
+                )
             },
             onDismiss = viewModel::closeArchiveBrowser
         )
@@ -833,11 +858,19 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = viewModel::openInterruptedTransferDestination,
-                    modifier = Modifier.testTag("interrupted_transfer_open_dest_button")
-                ) {
-                    Text("Open Destination")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = viewModel::cleanupInterruptedTransferTempFiles,
+                        modifier = Modifier.testTag("interrupted_transfer_cleanup_button")
+                    ) {
+                        Text("Clean Up Temp Files")
+                    }
+                    Button(
+                        onClick = viewModel::openInterruptedTransferDestination,
+                        modifier = Modifier.testTag("interrupted_transfer_open_dest_button")
+                    ) {
+                        Text("Inspect Destination")
+                    }
                 }
             },
             dismissButton = {

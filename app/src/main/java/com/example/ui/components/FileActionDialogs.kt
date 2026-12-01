@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
@@ -512,43 +513,104 @@ fun RenameItemDialog(
 @Composable
 fun BatchRenameDialog(
     items: List<FileItem>,
-    onConfirm: (prefix: String, suffix: String, appendCounter: Boolean) -> Unit,
+    existingSiblingNames: Set<String> = emptySet(),
+    onConfirmRule: (com.example.data.BatchRenameRule) -> Unit,
     onDismiss: () -> Unit
 ) {
     var prefix by remember { mutableStateOf("") }
     var suffix by remember { mutableStateOf("") }
-    var appendCounter by remember { mutableStateOf(true) }
+    var findText by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
+    var useRegex by remember { mutableStateOf(false) }
+    var ignoreCase by remember { mutableStateOf(true) }
+    var appendCounter by remember { mutableStateOf(false) }
 
-    val previewSample = items.firstOrNull()?.let { sample ->
-        FileFormatting.applyBatchRenamePattern(
-            originalName = sample.name,
-            isDirectory = sample.isDirectory,
-            prefix = prefix,
-            suffix = suffix,
-            index = 1,
-            appendCounter = appendCounter
+    val rule = com.example.data.BatchRenameRule(
+        prefix = prefix,
+        suffix = suffix,
+        findText = findText,
+        replaceText = replaceText,
+        useRegex = useRegex,
+        ignoreCase = ignoreCase,
+        appendCounter = appendCounter
+    )
+
+    val plan = remember(items, rule, existingSiblingNames) {
+        com.example.data.BatchRenamePlanner.buildPlan(
+            inputs = items.map { com.example.data.BatchRenameEntryInput(it.uriString, it.name, it.isDirectory) },
+            rule = rule,
+            existingSiblingNames = existingSiblingNames
         )
-    }.orEmpty()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Batch Rename (${items.size} items)", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
-                    value = prefix,
-                    onValueChange = { prefix = it },
+                    value = findText,
+                    onValueChange = { findText = it },
                     singleLine = true,
-                    label = { Text("Prefix (e.g., OTG_)") },
-                    modifier = Modifier.fillMaxWidth()
+                    label = { Text(if (useRegex) "Find pattern (Regex)" else "Find text") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("batch_rename_find_input")
                 )
                 OutlinedTextField(
-                    value = suffix,
-                    onValueChange = { suffix = it },
+                    value = replaceText,
+                    onValueChange = { replaceText = it },
                     singleLine = true,
-                    label = { Text("Suffix before extension") },
-                    modifier = Modifier.fillMaxWidth()
+                    label = { Text("Replace with") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("batch_rename_replace_input")
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { useRegex = !useRegex },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = useRegex, onCheckedChange = { useRegex = it })
+                        Text("Regex", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { ignoreCase = !ignoreCase },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = ignoreCase, onCheckedChange = { ignoreCase = it })
+                        Text("Ignore case", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = prefix,
+                        onValueChange = { prefix = it },
+                        singleLine = true,
+                        label = { Text("Prefix") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = suffix,
+                        onValueChange = { suffix = it },
+                        singleLine = true,
+                        label = { Text("Suffix") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -556,13 +618,51 @@ fun BatchRenameDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(checked = appendCounter, onCheckedChange = { appendCounter = it })
-                    Text("Append sequential counter (_001, _002…)", style = MaterialTheme.typography.bodyMedium)
+                    Text("Append counter (_001, _002…)", style = MaterialTheme.typography.bodySmall)
                 }
-                if (previewSample.isNotEmpty()) {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text("PREVIEW", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(previewSample, style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
+
+                plan.regexError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (plan.collisionNames.isNotEmpty()) {
+                    Text(
+                        text = "⚠ Name collision detected: ${plan.collisionNames.take(2).joinToString(", ")}. Enable counter or adjust pattern.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "LIVE PREVIEW (${plan.items.count { it.changed }}/${plan.items.size} CHANGED)",
+                            style = TelemetryMonoSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        plan.items.take(4).forEach { preview ->
+                            Text(
+                                text = "${preview.originalName} → ${preview.targetName}",
+                                style = TelemetryMonoSmall,
+                                color = if (preview.hasCollision) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (plan.items.size > 4) {
+                            Text(
+                                text = "… +${plan.items.size - 4} more item(s)",
+                                style = TelemetryMonoSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -571,10 +671,10 @@ fun BatchRenameDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onConfirm(prefix, suffix, appendCounter)
+                    onConfirmRule(rule)
                     onDismiss()
                 },
-                enabled = prefix.isNotEmpty() || suffix.isNotEmpty() || appendCounter,
+                enabled = plan.canApply,
                 modifier = Modifier.testTag("confirm_batch_rename_button")
             ) {
                 Text("Rename All")

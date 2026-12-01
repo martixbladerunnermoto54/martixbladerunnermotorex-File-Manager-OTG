@@ -29,6 +29,7 @@ import com.example.data.WorkspaceTab
 import com.example.data.analysis.StorageAnalysisReport
 import com.example.data.storage.DiscoveredExternalVolume
 import com.example.data.storage.InternalDeviceStorageSummary
+import com.example.data.storage.MountedUsbPartitionSummary
 import com.example.data.storage.OtgVolumeEngine
 import com.example.data.storage.StorageAccessCoordinator
 import com.example.data.storage.StorageAccessSnapshot
@@ -44,16 +45,28 @@ import com.example.data.transfer.TransferJobSnapshot
 import com.example.data.transfer.TransferRecoveryStore
 import com.example.data.transfer.TransferRequest
 import com.example.data.analysis.SafeSyncPlan
+import com.example.data.BatchRenameEntryInput
+import com.example.data.BatchRenamePlanner
+import com.example.data.BatchRenameRule
 import com.example.data.FileTypeClassification
 import com.example.data.TextDocumentIO
 import com.example.data.TextEncoding
+import com.example.data.analysis.ApkPackageReport
+import com.example.data.analysis.ChecksumSidecarFormat
 import com.example.data.analysis.DuplicateDetector
+import com.example.data.analysis.ExifMetadataReport
+import com.example.data.analysis.ExifPrivacyInspector
+import com.example.data.analysis.MediaCodecInspector
+import com.example.data.analysis.MediaCodecReport
+import com.example.data.analysis.PdfAndApkInspector
+import com.example.data.analysis.PdfPreviewReport
 import com.example.data.archive.ArchiveEngine
 import com.example.data.archive.ArchiveFormat
 import com.example.data.archive.CompressionLevel
 import com.example.data.search.FileSearchEngine
 import com.example.data.search.SearchQuerySpec
 import com.example.data.storage.FileSplitJoinEngine
+import com.example.data.usb.DeviceDiagnosticExporter
 import com.example.data.usb.UsbHardwareTelemetry
 import com.example.ui.archive.ArchiveBrowserController
 import com.example.ui.archive.ArchiveBrowserUiState
@@ -121,8 +134,18 @@ data class InspectorUiState(
     val classification: FileTypeClassification? = null,
     val isCalculatingHashes: Boolean = false,
     val hashes: FileHashes? = null,
+    val isWritingSidecar: Boolean = false,
     val isCalculatingFolderSize: Boolean = false,
     val folderSizeStats: FolderSizeStats? = null,
+    val isLoadingMedia: Boolean = false,
+    val mediaReport: MediaCodecReport? = null,
+    val isLoadingExif: Boolean = false,
+    val exifReport: ExifMetadataReport? = null,
+    val isStrippingExif: Boolean = false,
+    val isLoadingPdf: Boolean = false,
+    val pdfReport: PdfPreviewReport? = null,
+    val isLoadingApk: Boolean = false,
+    val apkReport: ApkPackageReport? = null,
     val error: String? = null
 )
 
@@ -181,6 +204,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val duplicateDetector = DuplicateDetector(appContext, volumeEngine)
     private val splitJoinEngine = FileSplitJoinEngine(appContext)
     private val textDocumentIO = TextDocumentIO(appContext)
+    private val mediaCodecInspector = MediaCodecInspector(appContext, storageRegistry.router::openInputStream)
+    private val exifPrivacyInspector = ExifPrivacyInspector(appContext, storageRegistry.router::openInputStream)
+    private val pdfAndApkInspector = PdfAndApkInspector(appContext, storageRegistry.router::openInputStream)
 
     private val transferEngine: TransferEngine = TransferEngine(
         context = appContext,
@@ -210,6 +236,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val storageDiscoveryController: StorageDiscoveryController = StorageDiscoveryController(
         context = appContext,
         volumeEngine = volumeEngine,
+        usbBlockEngine = storageRegistry.router.usbEngine,
         storageCoordinator = storageCoordinator,
         scope = viewModelScope,
         onUsbDetachedCancelTransfers = {
@@ -226,6 +253,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         },
         isViewingOtgTab = { _activeTab.value == WorkspaceTab.OTG_DRIVE },
         onRefreshActiveDirectory = { refreshCurrentDirectory() },
+        onMountedUsbPartitionReady = { summary -> openMountedUsbPartition(summary) },
         onNotice = { msg -> emitMessage(msg) }
     )
 
@@ -235,6 +263,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val isUsbHostSupported: Boolean = storageDiscoveryController.isUsbHostSupported
     val internalStorage: StateFlow<InternalDeviceStorageSummary?> = storageDiscoveryController.internalStorage
     val externalVolumes: StateFlow<List<DiscoveredExternalVolume>> = storageDiscoveryController.externalVolumes
+    val mountedUsbPartitions: StateFlow<List<MountedUsbPartitionSummary>> =
+        storageDiscoveryController.mountedUsbPartitions
+    val isVirtualSandboxEnabled: StateFlow<Boolean> =
+        storageDiscoveryController.isVirtualSandboxEnabled
     val storageAccess: StateFlow<StorageAccessSnapshot> = storageDiscoveryController.storageAccess
     val storageAnalysisState: StateFlow<StorageAnalysisUiState?> =
         storageDiscoveryController.storageAnalysisState
@@ -431,6 +463,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         duplicateDetector = duplicateDetector,
         splitJoinEngine = splitJoinEngine,
         textDocumentIO = textDocumentIO,
+        mediaCodecInspector = mediaCodecInspector,
+        exifPrivacyInspector = exifPrivacyInspector,
+        pdfAndApkInspector = pdfAndApkInspector,
         scope = viewModelScope,
         progressSink = _zipTransferProgress,
         ensureCurrentDirWritable = ::ensureCurrentDirWritable,
@@ -456,6 +491,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var otgLoadJob: Job? = null
     private var localLoadJob: Job? = null
+    private var capabilitiesJob: Job? = null
 
     init {
         storageDiscoveryController.start()
@@ -476,6 +512,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
+        capabilitiesJob?.cancel()
+        otgLoadJob?.cancel()
+        localLoadJob?.cancel()
         storageDiscoveryController.stop()
         transferEngine.shutdown()
         dualPaneController.cancelJobs()
@@ -507,6 +546,60 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _activeDestination.value = AppDestination.BROWSER
     }
 
+    fun cleanupInterruptedTransferTempFiles() {
+        val cp = _interruptedTransferCheckpoint.value ?: return
+        dismissInterruptedTransferCheckpoint()
+        val uri = runCatching { cp.destinationUriString.toUri() }.getOrNull()
+        if (uri == null) {
+            emitMessage("Interrupted destination is no longer accessible.")
+            return
+        }
+        viewModelScope.launch {
+            val entries = volumeEngine.listFiles(uri).getOrElse { emptyList() }
+            val tempItems = entries.filter { item ->
+                !item.isDirectory && (
+                    item.name.endsWith(".br_tmp", ignoreCase = true) ||
+                        item.name.endsWith(".bladerunner_tmp", ignoreCase = true) ||
+                        item.name.endsWith(".br_arc_tmp", ignoreCase = true)
+                    )
+            }
+            if (tempItems.isEmpty()) {
+                emitMessage("No partial temporary files found in \"${cp.destinationLabel}\".")
+            } else {
+                volumeEngine.delete(tempItems).fold(
+                    onSuccess = { count ->
+                        emitMessage("Cleaned up $count partial temporary file(s) in \"${cp.destinationLabel}\".")
+                        refreshCurrentDirectory()
+                    },
+                    onFailure = { err ->
+                        emitMessage("Cleanup failed: ${storageCoordinator.explainStorageError(err)}")
+                    }
+                )
+            }
+        }
+    }
+
+    fun exportDeviceDiagnosticReport() {
+        viewModelScope.launch {
+            DeviceDiagnosticExporter.exportToLocalFile(
+                context = appContext,
+                storageAccess = storageAccess.value,
+                internalStorage = internalStorage.value,
+                externalVolumes = externalVolumes.value,
+                usbDevices = usbDevices.value,
+                mountedUsbPartitions = mountedUsbPartitions.value,
+                virtualSandboxEnabled = isVirtualSandboxEnabled.value
+            ).fold(
+                onSuccess = { file ->
+                    emitMessage("Exported offline diagnostic report: ${file.name}")
+                },
+                onFailure = { err ->
+                    emitMessage("Diagnostic export failed: ${storageCoordinator.explainStorageError(err)}")
+                }
+            )
+        }
+    }
+
     fun refreshStorageAccessStatus() = storageDiscoveryController.refreshAll()
 
     fun legacyPermissionsToRequest(): Array<String> = storageDiscoveryController.legacyPermissionsToRequest()
@@ -514,6 +607,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun buildAllFilesAccessSettingsIntent(): Intent = storageDiscoveryController.buildAllFilesAccessSettingsIntent()
 
     fun requestUsbHardwarePermission(deviceId: Int) = storageDiscoveryController.requestUsbHardwarePermission(deviceId)
+    fun mountDirectUsbDevice(deviceId: Int) = storageDiscoveryController.mountDirectUsbDevice(deviceId)
+    fun safelyEjectUsbDevice(deviceId: Int) = storageDiscoveryController.safelyEjectUsbDevice(deviceId)
+    fun toggleVirtualOtgSandbox(enabled: Boolean) = storageDiscoveryController.toggleVirtualOtgSandbox(enabled)
+
+    fun openMountedUsbPartition(summary: MountedUsbPartitionSummary) {
+        val root = SavedFolderRoot(
+            treeUri = summary.rootUri,
+            uriString = summary.rootUri.toString(),
+            displayName = if (summary.isVirtualSandbox) "${summary.displayName} (Sandbox)" else "${summary.displayName} (${summary.fsType.label})",
+            isRemovableUsb = true
+        )
+        _activeDestination.value = AppDestination.BROWSER
+        openSavedRoot(root, WorkspaceTab.OTG_DRIVE)
+    }
 
     fun navigateToHome() {
         clearSelection()
@@ -622,6 +729,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 )
             }
+        }
+        mountedUsbPartitions.value.forEach { part ->
+            list.add(
+                SavedFolderRoot(
+                    treeUri = part.rootUri,
+                    uriString = part.rootUri.toString(),
+                    displayName = if (part.isVirtualSandbox) "${part.displayName} (${part.fsType.label} Sim)" else "${part.displayName} (${part.fsType.label})",
+                    isRemovableUsb = true
+                )
+            )
         }
         list.addAll(_savedOtgRoots.value)
         list.addAll(_savedLocalRoots.value)
@@ -1060,8 +1177,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun refreshCapabilitiesFor(dirUri: Uri) {
-        viewModelScope.launch {
-            _activeCapabilities.value = runCatching { volumeEngine.detectCapabilities(dirUri) }.getOrNull()
+        capabilitiesJob?.cancel()
+        capabilitiesJob = viewModelScope.launch {
+            val caps = runCatching { volumeEngine.detectCapabilities(dirUri) }.getOrNull()
+            if (currentTabState().breadcrumbs.lastOrNull()?.uri == dirUri) {
+                _activeCapabilities.value = caps
+            }
         }
     }
 
@@ -1166,16 +1287,48 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun batchRenameItems(items: List<FileItem>, prefix: String, suffix: String, appendCounter: Boolean) {
-        if (!ensureCurrentDirWritable()) return
-        viewModelScope.launch {
-            volumeEngine.batchRename(items, prefix, suffix, appendCounter).fold(
-                onSuccess = { count ->
-                    emitMessage("Batch renamed $count item(s)")
-                    clearSelection()
-                    refreshCurrentDirectory()
-                },
-                onFailure = { emitMessage(storageCoordinator.explainStorageError(it)) }
+        batchRenameWithRule(
+            items = items,
+            rule = BatchRenameRule(
+                prefix = prefix,
+                suffix = suffix,
+                appendCounter = appendCounter
             )
+        )
+    }
+
+    fun batchRenameWithRule(items: List<FileItem>, rule: BatchRenameRule) {
+        if (!ensureCurrentDirWritable()) return
+        val existingSiblings = browserState.value.items.map { it.name }.toSet()
+        val plan = BatchRenamePlanner.buildPlan(
+            inputs = items.map { BatchRenameEntryInput(it.uriString, it.name, it.isDirectory) },
+            rule = rule,
+            existingSiblingNames = existingSiblings
+        )
+        if (plan.regexError != null) {
+            emitMessage(plan.regexError)
+            return
+        }
+        if (plan.collisionNames.isNotEmpty()) {
+            emitMessage("Blocked rename: duplicate target name (${plan.collisionNames.first()})")
+            return
+        }
+        val byId = items.associateBy { it.uriString }
+        viewModelScope.launch {
+            var renamed = 0
+            var failed = 0
+            for (entry in plan.items) {
+                if (!entry.changed) continue
+                val fileItem = byId[entry.id] ?: continue
+                val ok = volumeEngine.rename(fileItem.uri, entry.targetName).getOrDefault(false)
+                if (ok) renamed++ else failed++
+            }
+            emitMessage(
+                if (failed > 0) "Batch renamed $renamed item(s) ($failed failed)"
+                else "Batch renamed $renamed item(s)"
+            )
+            clearSelection()
+            refreshCurrentDirectory()
         }
     }
 
@@ -1309,8 +1462,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun selectAllArchiveEntries() = archiveController.selectAllEntries()
     fun clearArchiveEntrySelection() = archiveController.clearEntrySelection()
     fun testOpenArchiveIntegrity() = archiveController.testOpenArchiveIntegrity()
-    fun extractFromArchiveBrowser(extractIntoSubfolder: Boolean, selectedOnly: Boolean) =
-        archiveController.extractFromArchiveBrowser(extractIntoSubfolder, selectedOnly)
+    fun extractFromArchiveBrowser(
+        extractIntoSubfolder: Boolean,
+        selectedOnly: Boolean,
+        password: CharArray? = null
+    ) = archiveController.extractFromArchiveBrowser(extractIntoSubfolder, selectedOnly, password)
 
     fun createArchive(
         items: List<FileItem>,
@@ -1348,6 +1504,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun closeInspector() = utilitiesController.closeInspector()
     fun computeInspectorHashes() = utilitiesController.computeInspectorHashes()
     fun calculateInspectorFolderSize() = utilitiesController.calculateInspectorFolderSize()
+    fun loadInspectorPdfPage(pageIndex: Int) = utilitiesController.loadInspectorPdfPage(pageIndex)
+    fun stripInspectorExifMetadata() = utilitiesController.stripInspectorExifMetadata()
+    fun exportInspectorChecksumSidecar(format: ChecksumSidecarFormat) =
+        utilitiesController.exportInspectorChecksumSidecar(format)
 
     fun openTextViewer(item: FileItem, encoding: TextEncoding = TextEncoding.UTF_8) =
         utilitiesController.openTextViewer(item, encoding)

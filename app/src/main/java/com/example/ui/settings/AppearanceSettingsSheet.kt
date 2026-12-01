@@ -17,10 +17,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +55,7 @@ fun AppearanceSettingsSheet(
     onSelectAppMode: (AppMode) -> Unit,
     onToggleShowHidden: () -> Unit,
     onToggleVerifySha256: (Boolean) -> Unit,
+    onExportDiagnosticReport: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -65,6 +69,7 @@ fun AppearanceSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -180,6 +185,15 @@ fun AppearanceSettingsSheet(
                     onCheckedChange = onToggleVerifySha256,
                     modifier = Modifier.testTag("settings_verify_sha256_switch")
                 )
+            }
+
+            OutlinedButton(
+                onClick = onExportDiagnosticReport,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_export_diagnostics_button")
+            ) {
+                Text("Export Device & OTG Diagnostic Report (.txt)")
             }
 
             GlassCard(modifier = Modifier.fillMaxWidth()) {

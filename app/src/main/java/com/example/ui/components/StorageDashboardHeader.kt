@@ -49,7 +49,9 @@ import com.example.data.FileFormatting
 import com.example.data.SavedFolderRoot
 import com.example.data.StorageUsageInfo
 import com.example.data.WorkspaceTab
+import com.example.data.storage.MountedUsbPartitionSummary
 import com.example.data.storage.StorageAccessSnapshot
+import com.example.data.storage.UsbBlockStorageEngine
 import com.example.data.usb.UsbHardwareTelemetry
 import com.example.ui.icons.CyberIcons
 import com.example.ui.theme.GlassCard
@@ -132,11 +134,14 @@ fun DualWorkspaceTabBar(
 fun StorageDashboardHeader(
     activeTab: WorkspaceTab,
     usbDevices: List<UsbHardwareTelemetry>,
+    mountedUsbPartitions: List<MountedUsbPartitionSummary>,
     storageAccess: StorageAccessSnapshot,
     savedRoots: List<SavedFolderRoot>,
     activeRoot: SavedFolderRoot?,
     storageUsage: StorageUsageInfo?,
     onMountFolder: () -> Unit,
+    onMountDirectUsb: (Int) -> Unit,
+    onSafelyEjectUsb: (Int) -> Unit,
     onRequestUsbPermission: (Int) -> Unit,
     onOpenStorageAccessHelper: () -> Unit,
     onSelectSavedRoot: (SavedFolderRoot) -> Unit,
@@ -145,7 +150,15 @@ fun StorageDashboardHeader(
 ) {
     val glass = LocalCyberGlass.current
     val primaryUsb = usbDevices.firstOrNull { it.isMassStorage } ?: usbDevices.firstOrNull()
-    val isConnected = primaryUsb != null
+    val activeUsbPartition = activeRoot?.let { root ->
+        if (root.treeUri.scheme == UsbBlockStorageEngine.USB_SCHEME) {
+            val parsed = UsbBlockStorageEngine.parseUsbUri(root.treeUri)
+            mountedUsbPartitions.firstOrNull {
+                parsed != null && it.deviceId == parsed.deviceId && it.partitionIndex == parsed.partitionIndex
+            }
+        } else null
+    }
+    val isConnected = primaryUsb != null || activeUsbPartition != null
     var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -281,25 +294,58 @@ fun StorageDashboardHeader(
                         StorageCapacityBar(storageUsage = storageUsage)
                     }
 
-                    // Primary CTA: MOUNT / OPEN OTG DRIVE
-                    Button(
-                        onClick = onMountFolder,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("mount_folder_primary_button")
+                    // Primary CTA: MOUNT / OPEN OTG DRIVE + Direct USB / Safely Eject controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = CyberIcons.Usb,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (activeRoot == null) "MOUNT / OPEN OTG DRIVE" else "OPEN ANOTHER OTG DRIVE",
-                            style = TelemetryMonoSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Button(
+                            onClick = onMountFolder,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("mount_folder_primary_button")
+                        ) {
+                            Icon(
+                                imageVector = CyberIcons.Usb,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (activeRoot == null) "MOUNT OTG (SAF)" else "SWITCH OTG (SAF)",
+                                style = TelemetryMonoSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (activeUsbPartition != null) {
+                            OutlinedButton(
+                                onClick = { onSafelyEjectUsb(activeUsbPartition.deviceId) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("header_safe_eject_otg_button")
+                            ) {
+                                Text(
+                                    text = "SAFELY EJECT OTG",
+                                    style = TelemetryMonoSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        } else if (primaryUsb != null && primaryUsb.isMassStorage) {
+                            OutlinedButton(
+                                onClick = { onMountDirectUsb(primaryUsb.deviceId) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("header_mount_direct_usb_button")
+                            ) {
+                                Text(
+                                    text = "DIRECT USB",
+                                    style = TelemetryMonoSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
 
                     // Expandable USB Hardware & Filesystem Diagnostics Drawer

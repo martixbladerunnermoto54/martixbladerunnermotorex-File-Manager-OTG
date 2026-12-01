@@ -4,12 +4,10 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 
 /**
- * Clean, zero-NDK extension boundary for future raw USB Mass Storage block drivers
- * (such as `libaums` Bulk-Only Transport or an external `ntfs-3g` / exFAT module).
+ * Zero-NDK, pure-Kotlin extension boundary for raw USB Mass Storage block drivers.
  *
  * UI screens and ViewModels never depend on any native or block-layer symbols directly;
- * external block providers can implement this interface and register into the repository
- * without altering any Compose screen.
+ * Tier-3 userspace drivers implement this interface and register into the storage router.
  */
 interface RawBlockBridge {
     val bridgeName: String
@@ -35,16 +33,60 @@ data class RawBlockProbeResult(
 interface RawBlockSession : AutoCloseable {
     val sectorSizeBytes: Int
     val totalSectors: Long
+    val isReadOnly: Boolean get() = true
+    val vendorProductLabel: String get() = "USB Mass Storage"
 
     /**
      * Reads [sectorCount] logical blocks starting at [lba] into a preallocated [destination] buffer.
      */
     fun readSectors(lba: Long, sectorCount: Int, destination: ByteArray): Int
+
+    /**
+     * Writes [sectorCount] logical blocks starting at [lba] from [source].
+     */
+    fun writeSectors(lba: Long, sectorCount: Int, source: ByteArray): Int {
+        throw UnsupportedOperationException("Block session is read-only.")
+    }
+
+    /**
+     * Flushes volatile device write caches via SCSI SYNCHRONIZE CACHE (10).
+     */
+    fun syncCache(): Boolean = true
 }
 
 /**
- * Default 100% pure-Kotlin SAF-first bridge shipped in the ultra-lightweight build.
- * Preserves the raw-block architecture contract while keeping APK size minimal and NDK-free.
+ * Pure-Kotlin Tier-3 USB Host BOT/SCSI block bridge using Android's standard `UsbManager`
+ * and `UsbDeviceConnection` APIs (zero NDK, zero JNI, zero root).
+ */
+class PureKotlinUsbBlockBridge : RawBlockBridge {
+    override val bridgeName: String = "BladeRunner Pure-Kotlin USB BOT/SCSI Bridge"
+    override val isAvailable: Boolean = true
+
+    override fun probeRawDevice(device: UsbDevice): RawBlockProbeResult {
+        val bot = UsbBulkBlockSession.findBotInterface(device)
+        return if (bot != null) {
+            RawBlockProbeResult(
+                supported = true,
+                transportLabel = "Tier-3 Pure-Kotlin USB BOT/SCSI Ready",
+                notes = "Supports direct MBR/GPT discovery, FAT12/16/32 Read/Write, and exFAT/NTFS/ext4 Read-Only without OS kernel mounting."
+            )
+        } else {
+            RawBlockProbeResult(
+                supported = false,
+                transportLabel = "SAF / OS Kernel Mode Only",
+                notes = "Device does not expose a SCSI Bulk-Only Transport (0x08/0x06/0x50) interface; use Android SAF mount instead."
+            )
+        }
+    }
+
+    override fun openBlockDevice(
+        device: UsbDevice,
+        connection: UsbDeviceConnection
+    ): Result<RawBlockSession> = UsbBulkBlockSession.open(device, connection)
+}
+
+/**
+ * Retained fallback SAF-only bridge for tests or configurations where Tier-3 raw USB is disabled.
  */
 class SafDefaultRawBlockBridge : RawBlockBridge {
     override val bridgeName: String = "Android OS SAF Storage Bridge (Pure Kotlin)"
@@ -54,7 +96,7 @@ class SafDefaultRawBlockBridge : RawBlockBridge {
         return RawBlockProbeResult(
             supported = false,
             transportLabel = "SAF Kernel Mount Mode",
-            notes = "OS kernel handles FAT32/exFAT/NTFS mounting via Storage Access Framework. Plug in libaums/raw-block module here if custom user-space filesystem access is needed."
+            notes = "OS kernel handles FAT32/exFAT/NTFS mounting via Storage Access Framework."
         )
     }
 
@@ -63,7 +105,7 @@ class SafDefaultRawBlockBridge : RawBlockBridge {
         connection: UsbDeviceConnection
     ): Result<RawBlockSession> {
         return Result.failure(
-            UnsupportedOperationException("Raw user-space block driver not bundled in pure-Kotlin SAF build.")
+            UnsupportedOperationException("Raw user-space block driver disabled in SAF-only bridge.")
         )
     }
 }

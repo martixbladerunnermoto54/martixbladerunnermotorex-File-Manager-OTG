@@ -207,7 +207,11 @@ fun FileItemsBrowser(
             contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            items(items, key = { it.uriString }) { item ->
+            items(
+                items = items,
+                key = { it.uriString },
+                contentType = { if (it.isDirectory) "dir" else it.category.name }
+            ) { item ->
                 FileListRow(
                     item = item,
                     otherTabLabel = otherTabLabel,
@@ -240,7 +244,11 @@ fun FileItemsBrowser(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(items, key = { it.uriString }) { item ->
+            items(
+                items = items,
+                key = { it.uriString },
+                contentType = { if (it.isDirectory) "dir" else it.category.name }
+            ) { item ->
                 FileGridCard(
                     item = item,
                     otherTabLabel = otherTabLabel,
@@ -298,6 +306,7 @@ private fun FileListRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
+            .tvFocusOutline(shape = MaterialTheme.shapes.medium)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .testTag("file_row_${item.name}"),
         highlighted = isSelected,
@@ -417,6 +426,7 @@ private fun FileGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
+            .tvFocusOutline(shape = MaterialTheme.shapes.medium)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .testTag("file_grid_${item.name}"),
         highlighted = isSelected,

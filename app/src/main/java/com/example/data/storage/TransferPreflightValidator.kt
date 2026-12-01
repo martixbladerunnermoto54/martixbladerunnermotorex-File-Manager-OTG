@@ -77,7 +77,10 @@ object TransferPreflightValidator {
             }
         }
 
-        val totalRequiredBytes = files.sumOf { it.second.coerceAtLeast(0L) } + additionalDirectoryBytes.coerceAtLeast(0L)
+        var totalRequiredBytes = additionalDirectoryBytes.coerceAtLeast(0L)
+        for ((_, size) in files) {
+            totalRequiredBytes = saturatedAdd(totalRequiredBytes, size.coerceAtLeast(0L))
+        }
         if (destinationAvailableBytes != null && totalRequiredBytes > destinationAvailableBytes) {
             return PreflightCheckResult.Failed(
                 code = PreflightErrorCode.INSUFFICIENT_FREE_SPACE,
@@ -177,5 +180,11 @@ object TransferPreflightValidator {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    internal fun saturatedAdd(a: Long, b: Long): Long {
+        val left = a.coerceAtLeast(0L)
+        val right = b.coerceAtLeast(0L)
+        return if (Long.MAX_VALUE - left < right) Long.MAX_VALUE else left + right
     }
 }

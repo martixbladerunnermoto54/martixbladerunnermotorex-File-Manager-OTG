@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class UsbEndpointTelemetry(
     val addressHex: String,
@@ -81,7 +82,7 @@ data class UsbHardwareTelemetry(
  */
 class RawUsbHardwareInspector(
     private val context: Context,
-    val rawBlockBridge: RawBlockBridge = SafDefaultRawBlockBridge(),
+    val rawBlockBridge: RawBlockBridge = PureKotlinUsbBlockBridge(),
     private val onUsbAttached: (UsbHardwareTelemetry) -> Unit,
     private val onUsbDetached: (String) -> Unit,
     private val onUsbPermissionResult: (deviceName: String, granted: Boolean) -> Unit = { _, _ -> }
@@ -95,7 +96,8 @@ class RawUsbHardwareInspector(
     private val _connectedDevices = MutableStateFlow<List<UsbHardwareTelemetry>>(emptyList())
     val connectedDevices: StateFlow<List<UsbHardwareTelemetry>> = _connectedDevices.asStateFlow()
 
-    private var isRegistered = false
+    private val usbPermissionAction: String = "${context.packageName}.USB_PERMISSION"
+    private val isRegistered = AtomicBoolean(false)
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -115,7 +117,7 @@ class RawUsbHardwareInspector(
                     onUsbDetached(label)
                 }
 
-                ACTION_USB_PERMISSION -> {
+                usbPermissionAction -> {
                     val device = extractUsbDevice(intent)
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     refreshDevices()
@@ -130,29 +132,31 @@ class RawUsbHardwareInspector(
 
     fun startMonitoring() {
         refreshDevices()
-        if (isRegistered) return
+        if (!isRegistered.compareAndSet(false, true)) return
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-            addAction(ACTION_USB_PERMISSION)
+            addAction(usbPermissionAction)
         }
-        ContextCompat.registerReceiver(
-            context,
-            usbReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-        isRegistered = true
+        try {
+            ContextCompat.registerReceiver(
+                context,
+                usbReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        } catch (_: Exception) {
+            isRegistered.set(false)
+        }
     }
 
     fun stopMonitoring() {
-        if (!isRegistered) return
+        if (!isRegistered.compareAndSet(true, false)) return
         try {
             context.unregisterReceiver(usbReceiver)
         } catch (_: IllegalArgumentException) {
             // Already unregistered
         }
-        isRegistered = false
     }
 
     fun refreshDevices() {
@@ -186,12 +190,28 @@ class RawUsbHardwareInspector(
             } else {
                 PendingIntent.FLAG_UPDATE_CURRENT
             }
-            val permIntent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
+            val permIntent = Intent(usbPermissionAction).setPackage(context.packageName)
             val pendingIntent = PendingIntent.getBroadcast(context, deviceId, permIntent, flags)
             manager.requestPermission(device, pendingIntent)
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    /**
+     * Opens an authorized [android.hardware.usb.UsbDeviceConnection] for Tier-3 BOT/SCSI mounting.
+     * Returns null if device is detached or permission is not yet granted.
+     */
+    fun openAuthorizedUsbDevice(deviceId: Int): Pair<UsbDevice, android.hardware.usb.UsbDeviceConnection>? {
+        val manager = usbManager ?: return null
+        return try {
+            val device = manager.deviceList.values.firstOrNull { it.deviceId == deviceId } ?: return null
+            if (!manager.hasPermission(device)) return null
+            val conn = manager.openDevice(device) ?: return null
+            device to conn
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -382,9 +402,4 @@ class RawUsbHardwareInspector(
         )
     }
 
-    companion object {
-        const val ACTION_USB_PERMISSION = "com.example.bladerunnerotg.USB_PERMISSION"
-        private const val SUBCLASS_SCSI_TRANSPARENT = 0x06
-        private const val PROTOCOL_BULK_ONLY_TRANSPORT = 0x50
-    }
 }

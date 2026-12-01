@@ -112,6 +112,9 @@ class StorageAccessCoordinator(private val context: Context) {
     )
 
     fun buildAllFilesAccessSettingsIntent(): Intent {
+        val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = "package:${context.packageName}".toUri()
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val appSpecific = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
                 data = "package:${context.packageName}".toUri()
@@ -119,12 +122,15 @@ class StorageAccessCoordinator(private val context: Context) {
             if (appSpecific.resolveActivity(context.packageManager) != null) {
                 appSpecific
             } else {
-                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                val allApps = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                if (allApps.resolveActivity(context.packageManager) != null) {
+                    allApps
+                } else {
+                    appDetails
+                }
             }
         } else {
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = "package:${context.packageName}".toUri()
-            }
+            appDetails
         }
     }
 

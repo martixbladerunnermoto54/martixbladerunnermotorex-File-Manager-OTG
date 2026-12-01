@@ -48,6 +48,7 @@ import com.example.data.storage.StorageAccessSnapshot
 import com.example.ui.AppDestination
 import com.example.ui.BrowserUiState
 import com.example.ui.FavoriteFolder
+import com.example.ui.components.tvFocusOutline
 import com.example.ui.icons.CyberIcons
 import com.example.ui.theme.CategoryArchiveTint
 import com.example.ui.theme.LocalCyberGlass
@@ -344,21 +345,27 @@ fun AppAdaptiveNavigationRail(
             onClick = onNavigateHome,
             icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Home", modifier = Modifier.size(21.dp)) },
             label = { Text("Home", style = MaterialTheme.typography.labelMedium) },
-            modifier = Modifier.testTag("rail_tab_home")
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_home")
         )
         NavigationRailItem(
             selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.LOCAL_STORAGE,
             onClick = { onNavigateBrowser(WorkspaceTab.LOCAL_STORAGE) },
             icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Internal & Local", modifier = Modifier.size(21.dp)) },
             label = { Text("Local", style = MaterialTheme.typography.labelMedium) },
-            modifier = Modifier.testTag("rail_tab_local")
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_local")
         )
         NavigationRailItem(
             selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.OTG_DRIVE,
             onClick = { onNavigateBrowser(WorkspaceTab.OTG_DRIVE) },
             icon = { Icon(CyberIcons.Usb, contentDescription = "USB OTG", modifier = Modifier.size(21.dp)) },
             label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
-            modifier = Modifier.testTag("rail_tab_otg")
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_otg")
         )
         if (showDualPane) {
             NavigationRailItem(
@@ -366,7 +373,9 @@ fun AppAdaptiveNavigationRail(
                 onClick = onNavigateDualPane,
                 icon = { Icon(CyberIcons.SplitPane, contentDescription = "Dual-Pane", modifier = Modifier.size(21.dp)) },
                 label = { Text("Dual", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier.testTag("rail_tab_dual")
+                modifier = Modifier
+                    .tvFocusOutline()
+                    .testTag("rail_tab_dual")
             )
         }
     }

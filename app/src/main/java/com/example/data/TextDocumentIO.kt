@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -12,6 +13,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.Charset
+import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
 enum class TextEncoding(val label: String, val charset: Charset) {
@@ -49,7 +51,7 @@ class TextDocumentIO(
         encoding: TextEncoding = TextEncoding.UTF_8,
         maxBytes: Int = 2 * 1024 * 1024
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val stream = if (uri.scheme == "file") {
                 FileInputStream(File(uri.path ?: throw IOException("Invalid file path.")))
             } else {
@@ -69,13 +71,19 @@ class TextDocumentIO(
                     total += read
                 }
             }
-            String(out.toByteArray(), encoding.charset)
+            Result.success(String(out.toByteArray(), encoding.charset))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
     /**
      * Atomically writes edited text back to disk:
-     * - For `file://`: writes to a sibling `.otg_edit_tmp` file, flushes/fsyncs, then replaces target.
+     * - For `file://`: writes & fsyncs to a unique sibling `.otg_edit_tmp` file, attempts atomic
+     *   rename-over-target first, and never deletes the staged temp file if replacement fails
+     *   after deleting the original.
      * - For `content://` (SAF): opens `"wt"` truncate stream and flushes safely.
      */
     suspend fun saveText(
@@ -83,36 +91,12 @@ class TextDocumentIO(
         content: String,
         encoding: TextEncoding = TextEncoding.UTF_8
     ): Result<Long> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
+            coroutineContext.ensureActive()
             val bytes = content.toByteArray(encoding.charset)
             if (uri.scheme == "file") {
                 val target = File(uri.path ?: throw IOException("Invalid file path."))
-                val parent = target.parentFile ?: throw IOException("Parent folder unavailable.")
-                val temp = File(parent, ".${target.name}.otg_edit_tmp")
-                try {
-                    FileOutputStream(temp).use { fos ->
-                        fos.write(bytes)
-                        fos.flush()
-                        runCatching { fos.fd.sync() }
-                    }
-                    if (target.exists() && !target.delete()) {
-                        // Fallback overwrite directly if atomic delete failed on FAT32/FUSE
-                        FileOutputStream(target).use { fos ->
-                            fos.write(bytes)
-                            fos.flush()
-                        }
-                        temp.delete()
-                    } else if (!temp.renameTo(target)) {
-                        FileOutputStream(target).use { fos ->
-                            fos.write(bytes)
-                            fos.flush()
-                        }
-                        temp.delete()
-                    }
-                } catch (t: Throwable) {
-                    runCatching { temp.delete() }
-                    throw t
-                }
+                saveLocalFileAtomically(target, bytes)
             } else {
                 val out = context.contentResolver.openOutputStream(uri, "wt")
                     ?: throw IOException("File is read-only or SAF write permission is unavailable.")
@@ -121,7 +105,70 @@ class TextDocumentIO(
                     it.flush()
                 }
             }
-            bytes.size.toLong()
+            Result.success(bytes.size.toLong())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    companion object {
+        /**
+         * Pure-JVM crash-safe local file replacement helper.
+         * Writes and fsyncs to a unique sibling temporary file first, attempts atomic POSIX
+         * `renameTo` directly over [target], and only falls back to delete-then-rename on
+         * non-POSIX filesystems (e.g., FAT32/FUSE) while preserving the staged file if the
+         * final rename fails after removing the original.
+         */
+        internal fun saveLocalFileAtomically(target: File, bytes: ByteArray) {
+            val parent = target.parentFile ?: throw IOException("Parent folder unavailable.")
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw IOException("Parent folder is not writable.")
+            }
+            val token = UUID.randomUUID().toString().take(8)
+            val temp = File(parent, ".${target.name}.$token.otg_edit_tmp")
+            var originalDeleted = false
+            try {
+                FileOutputStream(temp).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
+                }
+
+                // Prefer direct POSIX atomic replace without deleting original first
+                if (temp.renameTo(target)) return
+
+                // Fallback for FAT32/FUSE mounts where renameTo refuses to overwrite an existing file
+                if (target.exists()) {
+                    if (target.delete()) {
+                        originalDeleted = true
+                        if (temp.renameTo(target)) return
+                    } else {
+                        // Original is still intact; try in-place overwrite and remove temp only if successful
+                        FileOutputStream(target).use { fos ->
+                            fos.write(bytes)
+                            fos.flush()
+                            runCatching { fos.fd.sync() }
+                        }
+                        runCatching { temp.delete() }
+                        return
+                    }
+                }
+
+                // If original was deleted and renameTo still failed, attempt direct write while keeping temp intact on failure
+                FileOutputStream(target).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
+                }
+                runCatching { temp.delete() }
+            } catch (t: Throwable) {
+                if (!originalDeleted) {
+                    runCatching { temp.delete() }
+                }
+                throw t
+            }
         }
     }
 }

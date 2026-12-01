@@ -1,0 +1,125 @@
+name: BladeRunner OTG Android CI & Releases
+
+on:
+  push:
+    branches: [ main, master, develop ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master, develop ]
+  workflow_dispatch:
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-lint-release:
+    name: Audit, Build, Test, Lint & Release Packaging
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Verify Privacy, Zero-NDK & Static Invariants
+        run: python3 scripts/verify_invariants.py
+
+      - name: 3. Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 4. Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 5. Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: 6. Compile Debug & Release Kotlin
+        run: gradle :app:compileDebugKotlin :app:compileReleaseKotlin --stacktrace
+
+      - name: 7. Run Full Pure-JVM & Online Robolectric Test Suite
+        run: gradle :app:testDebugUnitTest --stacktrace
+
+      - name: 8. Run Android Lint (Debug & Release Vital)
+        run: gradle :app:lintDebug :app:lintVitalRelease --stacktrace
+
+      - name: 9. Verify Release R8 Minification & Resource Shrinking
+        run: gradle :app:minifyReleaseWithR8 :app:optimizeReleaseResources --stacktrace
+
+      - name: 10. Assemble Debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: 11. Build Signed Release APK & AAB (When Secrets Configured)
+        id: signed_release
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Signing secrets detected — decoding temporary upload keystore..."
+            KEYSTORE_FILE="$RUNNER_TEMP/bladerunner-upload-key.jks"
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            KEYSTORE_PATH="$KEYSTORE_FILE" \
+            STORE_PASSWORD="$KEYSTORE_PASSWORD" \
+            KEY_PASSWORD="$KEY_PASSWORD" \
+            gradle :app:assembleRelease :app:bundleRelease --stacktrace
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Signing secrets not configured — skipping signed release packaging (Debug APK still built)."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 12. Clean Up Temporary Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/bladerunner-upload-key.jks"
+
+      - name: 13. Prepare Release Artifacts & SHA256SUMS.txt
+        run: |
+          mkdir -p release-dist
+          cp app/build/outputs/apk/debug/app-debug.apk release-dist/BladeRunner-OTG-debug.apk
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk release-dist/BladeRunner-OTG-release.apk
+          fi
+          if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+            cp app/build/outputs/bundle/release/app-release.aab release-dist/BladeRunner-OTG-release.aab
+          fi
+          (cd release-dist && sha256sum * > SHA256SUMS.txt)
+          cat release-dist/SHA256SUMS.txt
+
+      - name: 14. Upload Unit & Robolectric Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: 15. Upload Android Lint Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-report
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+
+      - name: 16. Upload Debug & Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bladerunner-otg-artifacts
+          path: release-dist/
+
+      - name: 17. Publish GitHub Release on Version Tags (v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-dist/*

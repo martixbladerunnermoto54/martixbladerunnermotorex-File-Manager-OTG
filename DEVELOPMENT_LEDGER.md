@@ -10,129 +10,114 @@ Status taxonomy (strict):
 
 ---
 
-## Post-Phase-9 Refinement & 100% Quality Audit Checkpoint
+## Version 7.1 Final Remix (`0.7.1-universal-remix`) Engineering Checkpoint
 - **App Name / App ID / Namespace:** `BladeRunner OTG` (`com.aistudio.otgmaster.vqxkzn` / `com.example`)
-- **Version:** `versionCode = 1`, `versionName = "0.5.4-forensic"`
-- **SDK:** `minSdk = 24` (Android 7.0), `compileSdk = 36` (minor 1), `targetSdk = 36`, Java 11, Kotlin `2.4.21`, AGP `9.1.1`, Compose BOM `2024.09.00`
-- **Architecture:** 100% pure Kotlin + Jetpack Compose (Material 3) + standard public Android SDK APIs; modularized into focused controllers (`ArchiveBrowserController`, `FileUtilitiesController`, `DualPaneController`) and UI shell modules (`AppChromeComponents`, `BrowserWorkspaceSection`), with `@Immutable` UI/data models and zero `!!` force-unwraps across `app/src/main`.
-- **Compliance Verified:** Zero `INTERNET` permission, zero ads/analytics/tracking, zero Firebase/cloud runtime SDKs, zero app-authored NDK/C/C++/JNI code, zero root `su` / shell execution, zero dynamic code loading (`.dex`/`.jar`/`.so`), zero `material-icons-extended`. Play-compliant `dataSync` foreground service (`TransferForegroundService`) with optional Android 13+ `POST_NOTIFICATIONS` and Android 15+ `onTimeout` handling.
-- **Testing Environment Disclosure:** This cloud build environment has no Android Emulator, no ADB, and no physical USB OTG hardware. Debug/Release compilation (0 Kotlin warnings), full Android Lint (`lintDebug`: 0 errors, 0 source/resource/manifest warnings), R8 minification, resource shrinking, `lintVitalRelease`, and **51 / 51** pure-JVM unit tests are verified locally; all hardware-, SAF-, and UI-runtime-dependent features remain honestly classified as `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`.
+- **Version:** `versionCode = 4`, `versionName = "0.7.1-universal-remix"`
+- **SDK:** `minSdk = 24` (Android 7.0), `compileSdk = 36` (minor 1), `targetSdk = 36`, Java 11 bytecode (CI JDK 17), Kotlin `2.4.21`, AGP `9.1.1`, Gradle `9.3.1`, Compose BOM `2024.09.00`
+- **Architecture:** 100% pure Kotlin + Jetpack Compose (Material 3) + standard Android SDK APIs (zero new external Maven dependencies, zero NDK/C/C++/JNI). Modularized 3-tier universal storage (`file://` Tier 1, SAF `content://` Tier 2, Pure-Kotlin Direct USB Host BOT/SCSI `usb://` Tier 3) with Storage Compatibility Engine, AI Studio Virtual OTG Sandbox, Android TV Leanback + D-pad focus support, local read-only OTG media streaming `ContentProvider`, Pure-Kotlin PKWARE encrypted ZIP decryption, 4 offline inspectors (Media Codec, EXIF + Stripper, PDF Preview, APK Package Inspector), Regex Batch Rename, `.sha256`/`.md5` sidecar generator, 3-stage duplicate detector, and one-tap offline diagnostic exporter.
+- **Compliance Verified:** Zero `INTERNET`/`ACCESS_NETWORK_STATE` permission, zero ads/analytics/tracking, zero Firebase runtime SDKs, zero app-authored NDK/C/C++/JNI code, zero root `su`/shell execution, zero dynamic code loading, zero `material-icons-extended`, zero `!!` and zero raw `Uri.parse(` in `app/src/main` — enforced automatically via `scripts/verify_invariants.py`.
+- **Testing & CI Disclosure:** GitHub Actions CI workflow (`.github/workflows/android-ci.yml`) runs `scripts/verify_invariants.py`, Debug/Release Kotlin compile, full online unit + Robolectric tests, Android Lint, R8 verification, Debug APK, conditional signed Release APK + AAB (via GitHub Secrets), `SHA256SUMS.txt`, and tag-triggered (`v*`) GitHub Releases. This cloud container has no Android Emulator, ADB, or physical USB OTG hardware; all pure-JVM unit tests (`-PskipRobolectric=true`), static invariants, Lint, R8, and Debug APK assembly are verified locally. All hardware-, SAF-, TV-, and physical USB OTG features remain transparently marked `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`.
 
 ---
 
 ## Feature Accountability Matrix
 
-### 1. Home Screen & Storage Dashboard
+### 1. Home Screen, Storage Compatibility Matrix & Virtual OTG Sandbox
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `ui/home/HomeDashboardScreen.kt`, `data/RecentLocationsTracker.kt`, `data/storage/DeviceStorageDiscovery.kt`, `data/storage/StorageVolumeMonitor.kt`, `data/analysis/StorageAnalyzer.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
+- **Source Files:** `ui/home/HomeDashboardScreen.kt`, `ui/components/StorageCompatibilityCard.kt`, `data/usb/StorageCompatibilityEngine.kt`, `data/RecentLocationsTracker.kt`, `data/storage/DeviceStorageDiscovery.kt`, `data/storage/StorageVolumeMonitor.kt`, `data/analysis/StorageAnalyzer.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
 - **Dependencies:** AndroidX Compose Material 3, DataStore Preferences, Android `StatFs`, `StorageManager`
-- **Android API & Storage Limitations:** Internal storage browsing without `MANAGE_EXTERNAL_STORAGE` relies on user-selected SAF folders; `/Android/data` and `/Android/obb` remain OS-restricted on Android 13+.
-- **Test Results:** Compiles cleanly (0 warnings); formatting, categorization, recent-location history & duplicate-finder triggers verified via JVM unit tests (`CoreFileFormattingTest`, `Phase2BrowserAndSortTest`); physical multi-volume / SD / OTG mount verification pending real device.
-- **Remaining Work:** Physical multi-volume & tablet/foldable verification on real Android hardware.
+- **Android API & Storage Limitations:** Displays Pen Drive Format vs. Device OS Support verdicts (`Matched / Native Compatible`, `Bridge-Compatible via BladeRunner OTG`, `Limitation Notice`), `"Do NOT Tap Android's Format Popup"` guidance when OS lacks NTFS/exFAT kernel drivers, FAT32 4 GiB warning, live Total/Free/Used bar, `"Safely Eject OTG"`, and an AI Studio Preview **Virtual OTG Sandbox** toggle (NTFS 128 GB + exFAT 64 GB + FAT32 32 GB with a `>4 GiB` `.iso` test file).
+- **Test Results:** Compatibility verdict engine & Virtual Sandbox verified in `Phase11UsbAndCompatibilityTest`; physical multi-volume / Micromax / Realme / Oppo / TCL TV verification pending real hardware.
 
-### 2. Universal Storage Router & Provider Capabilities (`file://` + `content://` SAF)
+### 2. Universal 3-Tier Storage Router (`file://` + SAF `content://` + Direct USB `usb://`)
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `data/storage/OtgVolumeEngine.kt`, `data/storage/StorageProvider.kt`, `data/storage/StorageCapability.kt`, `data/storage/SafStorageEngine.kt`, `data/storage/LocalFileStorageEngine.kt`, `data/storage/UniversalStorageRouter.kt`, `data/storage/StorageProviderRegistry.kt`, `data/storage/TransferPreflightValidator.kt`, `data/storage/DeviceStorageDiscovery.kt`, `res/xml/file_paths.xml`, `AndroidManifest.xml`
-- **Dependencies:** `androidx.documentfile:1.0.1`, `androidx.core:core-ktx` (`FileProvider`)
-- **Android API & Storage Limitations:** Single-cursor `DocumentsContract.buildChildDocumentsUriUsingTree` optimization implemented for `listFiles()`, `calculateFolderSize()`, and `detectCapabilities()` with automatic `DocumentFile` fallback. Kernel mount-table (`/proc/self/mounts`) detection classifies OS-mounted filesystems (`FAT32`, `exFAT`, `NTFS`, `ext4`, `F2FS`) when SELinux permits read access and falls back cleanly without guessing on SAF URIs.
-- **Test Results:** `TransferPreflightValidator` (exact FAT32 `4,294,967,295`-byte ceiling, multi-file folder aggregate safety, exFAT > 4 GB allowance, insufficient free space, read-only destination, `/proc/self/mounts` longest-prefix parser) verified in `Phase3UsbAndStorageTest` (5 tests passed).
-- **Remaining Work:** Physical hardware verification on FAT32/exFAT/NTFS USB drives.
+- **Source Files:** `data/storage/OtgVolumeEngine.kt`, `data/storage/StorageProvider.kt`, `data/storage/StorageCapability.kt`, `data/storage/SafStorageEngine.kt`, `data/storage/LocalFileStorageEngine.kt`, `data/storage/UsbBlockStorageEngine.kt`, `data/storage/OtgStreamContentProvider.kt`, `data/storage/UniversalStorageRouter.kt`, `data/storage/StorageProviderRegistry.kt`, `data/storage/TransferPreflightValidator.kt`, `data/storage/StorageAccessCoordinator.kt`, `res/xml/file_paths.xml`, `AndroidManifest.xml`
+- **Dependencies:** `androidx.documentfile:1.0.1`, `androidx.core:core-ktx` (`FileProvider`), Android `ParcelFileDescriptor.createReliablePipe()`
+- **Android API & Storage Limitations:** Bridges cross-provider 64 KiB buffered streaming across all 3 tiers (`file://` <-> `content://` <-> `usb://`). `OtgStreamContentProvider` streams Tier-3 USB files locally via a reliable pipe so phone & TCL Android TV external players play video/audio directly without copying the whole file first. Includes 3-step OEM-safe fallback for All Files Access settings.
+- **Test Results:** `TransferPreflightValidator` and 3-tier routing logic verified in `Phase3UsbAndStorageTest` & `Phase11UsbAndCompatibilityTest`.
 
-### 3. File Browser & Recursive Search (List/Grid, Sort, Filter, Multi-Select, Share, Favorites, Recent Locations, Read-Only Guards)
+### 3. File Browser, Android TV Leanback Support & Regex Batch Rename
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `data/FileListSorter.kt`, `data/RecentLocationsTracker.kt`, `data/search/FileSearchEngine.kt`, `ui/browser/FileInspectorDialog.kt`, `ui/browser/BrowserSheets.kt`, `ui/utilities/Phase7UtilitySheets.kt`, `ui/components/FileBrowserListAndGrid.kt`, `ui/components/FileActionDialogs.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
-- **Dependencies:** Compose Foundation (`LazyColumn`, `LazyVerticalGrid`), `FileProvider`, DataStore Preferences
-- **Android API & Storage Limitations:** Recursive search is bounded to depth 6 / 8,000 scanned entries / 400 results to preserve low-RAM responsiveness and is cancellable on `Dispatchers.IO`.
-- **Test Results:** `FileListSorter`, `RecentLocationsTracker` (`Phase2BrowserAndSortTest`, 6 tests), and `FileSearchMatcher` (`Phase7UtilitiesAndSearchTest`) passed. Read-only capability guards enforced across UI & ViewModel.
-- **Remaining Work:** Physical SAF deep-tree verification on real device.
+- **Source Files:** `data/FileListSorter.kt`, `data/BatchRenamePlanner.kt`, `data/RecentLocationsTracker.kt`, `data/search/FileSearchEngine.kt`, `ui/components/FileBrowserListAndGrid.kt`, `ui/components/FileActionDialogs.kt`, `ui/components/TvFocusModifier.kt`, `ui/shell/AppChromeComponents.kt`, `res/drawable/tv_banner.xml`, `AndroidManifest.xml`
+- **Dependencies:** Compose Foundation (`LazyColumn`, `LazyVerticalGrid` with `key` + `contentType`), DataStore Preferences
+- **Android API & Storage Limitations:** Optional `android.software.leanback` (`required="false"`) + `LEANBACK_LAUNCHER` + `tv_banner.xml` + D-pad focus rings (`Modifier.tvFocusOutline()`). Batch Rename supports prefix, suffix, literal/Regex find-and-replace, `PatternSyntaxException` safety, sequential counters, live preview, and case-insensitive collision detection.
+- **Test Results:** `BatchRenamePlanner` verified in `Phase12InspectorsArchiveAndDiagnosticsTest`; `FileListSorter`, `RecentLocationsTracker`, and `FileSearchMatcher` verified in Phases 2 & 7.
 
-### 4. USB OTG Hardware Detection, Classification & Recovery
+### 4. USB OTG Hardware Inspector & Tier-3 Pure-Kotlin Userspace Driver Stack (SCSI BOT, MBR/GPT, FAT/exFAT/NTFS/ext4)
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `data/usb/UsbMassStorageTransport.kt`, `data/usb/RawUsbHardwareInspector.kt`, `data/usb/RawBlockBridge.kt`, `res/xml/usb_device_filter.xml`, `ui/components/StorageDashboardHeader.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
-- **Dependencies:** Android SDK `UsbManager`, `UsbDevice`, `UsbInterface`, `UsbEndpoint`
-- **Android API & Storage Limitations:** Classifies BOT, UAS, Card Readers, MTP, PTP, USB Hubs, HID, and CDC devices without misidentifying non-block devices as raw mass storage; uses `PendingIntent.FLAG_UPDATE_CURRENT` and surfaces actionable SAF/OTG disconnect & permission-revocation recovery banners with active-transfer cancellation.
-- **Test Results:** `UsbDeviceClassifier` (BOT, UAS, Card Reader, MTP, PTP, Hub) verified in `Phase3UsbAndStorageTest`.
-- **Remaining Work:** Physical USB OTG device matrix testing on real Android hardware.
+- **Source Files:** `data/usb/UsbScsiBotProtocol.kt`, `data/usb/RawBlockBridge.kt`, `data/usb/PartitionTableParser.kt`, `data/usb/UserspaceFilesystems.kt`, `data/usb/RawUsbHardwareInspector.kt`, `data/usb/UsbMassStorageTransport.kt`, `data/usb/DeviceDiagnosticExporter.kt`, `res/xml/usb_device_filter.xml`
+- **Dependencies:** Standard Android SDK `UsbManager`, `UsbDevice`, `UsbDeviceConnection` (zero NDK/JNI/root)
+- **Android API & Storage Limitations:** Pure-Kotlin USB BOT 31-byte CBW / 13-byte CSW, SCSI (`INQUIRY`, `TEST UNIT READY`, `REQUEST SENSE`, `READ CAPACITY 10/16`, `READ/WRITE 10/16`, `SYNCHRONIZE CACHE 10`), bounded 64 KiB `BlockLruCache`, MBR (primary + EBR) / GPT / Superfloppy parser, **FAT12/FAT16/FAT32 Full Read/Write** (VFAT LFN + 8.3 + 4 GiB-1 guard), **exFAT Safe Read-Only**, **NTFS Safe Read-Only** (MFT USA fixup + dirty flag + resident/non-resident runs), and **ext2/ext3/ext4 Safe Read-Only** (direct/indirect + ext4 extent tree). exFAT/NTFS/ext4 writes are intentionally read-only in Tier-3 to prevent filesystem corruption; write access remains available natively via Tier-1/2 on devices whose OS kernel mounts exFAT/NTFS.
+- **Test Results:** Pure-JVM tests in `Phase11UsbAndCompatibilityTest` verify CBW/CSW, READ CAPACITY 10/16, `BlockLruCache`, MBR/GPT parsing, FAT LFN read/write/rename/delete + 4 GiB limit, and exFAT/NTFS/ext4 read-only detection. Physical pen-drive testing pending hardware.
 
-### 5. User-Space NTFS / exFAT / ext4 Raw Block Mounting
-- **Status:** `UNSUPPORTED UNDER CURRENT ARCHITECTURE`
-- **Source Files:** `data/usb/RawBlockBridge.kt` (clean extension boundary only)
-- **Dependencies:** None (prohibited NDK/C++/JNI native drivers `ntfs-3g`/`exfat-fuse` intentionally omitted)
-- **Android API & Storage Limitations:** Zero-NDK/JNI/root architectural rule prohibits native block-level filesystem drivers. OS-mounted FAT32, exFAT, and NTFS drives remain accessible via Android kernel + SAF (`ExternalStorageProvider`).
-- **Test Results:** N/A (capability explicitly marked unsupported in UI & code).
-- **Remaining Work:** None under current pure-Kotlin architecture.
-
-### 6. File Transfer Engine & Foreground Service (Queue, Ongoing Notification, Conflict Resolution, SHA-256 Verification, Recovery & History)
+### 5. Offline Device & USB Diagnostic Exporter
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `data/transfer/TransferEngine.kt`, `data/transfer/TransferForegroundService.kt`, `data/transfer/TransferQueue.kt`, `data/transfer/ConflictResolver.kt`, `data/transfer/TransferVerifier.kt`, `data/transfer/TransferRecovery.kt`, `ui/transfer/TransferQueueSheet.kt`, `ui/transfer/TransferConflictDialog.kt`, `data/AppPreferences.kt`, `ui/components/FileActionDialogs.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
-- **Dependencies:** Kotlin Coroutines (`Dispatchers.IO`), 64 KB buffered streams, `java.security.MessageDigest` (SHA-256), `ServiceCompat` (`FOREGROUND_SERVICE_TYPE_DATA_SYNC`), `NotificationCompat`, DataStore Preferences
-- **Android API & Storage Limitations:** Runs a Play-policy-compliant `dataSync` foreground service (`TransferForegroundService`) during active transfers with throttled (~350 ms) progress notifications, Pause/Resume and Cancel notification actions, Android 15+ `onTimeout()` clean shutdown, and graceful fallback when Android 13+ `POST_NOTIFICATIONS` is declined or background FGS launch is restricted. Interrupted runs are persisted in transfer history without silent destructive retries.
-- **Test Results:** `ConflictSession`, `ConflictNameGenerator`, `TransferVerifier`, `TransferQueueStateMachine`, `TransferRecoveryStore` (`Phase4TransferEngineTest`, 5 tests), and `TransferNotificationFormatter` (`Phase9QualityAndServiceTest`, 3 tests) passed.
-- **Remaining Work:** Physical USB OTG multi-GB transfer, background notification controls, and mid-transfer unplug hardware verification.
+- **Source Files:** `data/usb/DeviceDiagnosticExporter.kt`, `ui/settings/AppearanceSettingsSheet.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
+- **Dependencies:** Pure Kotlin + local file I/O (zero internet permission)
+- **Test Results:** `DeviceDiagnosticExporter.formatReportText` verified in `Phase12InspectorsArchiveAndDiagnosticsTest`.
 
-### 7. True Dual-Pane File Manager, Directory Comparison & Sync
+### 6. File Transfer Engine, Foreground Service & 3-Action Cold-Start Recovery
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `data/analysis/DirectoryComparator.kt`, `ui/dualpane/DualPaneModels.kt`, `ui/dualpane/DualPaneController.kt`, `ui/dualpane/DualPaneScreen.kt`, `ui/dualpane/DirectoryCompareSyncSheet.kt`, `ui/icons/CyberIcons.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
-- **Dependencies:** Compose adaptive layout (`BoxWithConstraints`), `TransferEngine`
-- **Android API & Storage Limitations:** Directory comparison operates on the currently open Left and Right directories (single-level comparison with 2-second FAT32 timestamp tolerance); Two-Way Safe mode intentionally skips ambiguous same-timestamp size mismatches and never deletes.
-- **Test Results:** `DirectoryComparator.compare()` and `DirectoryComparator.buildSyncPlan()` verified in `Phase5DualPaneSyncTest` (4 tests passed).
-- **Remaining Work:** Physical tablet/foldable & USB OTG sync hardware verification.
+- **Source Files:** `data/transfer/TransferEngine.kt`, `data/transfer/TransferForegroundService.kt`, `data/transfer/TransferQueue.kt`, `data/transfer/ConflictResolver.kt`, `data/transfer/TransferVerifier.kt`, `data/transfer/TransferRecovery.kt`, `ui/transfer/TransferQueueSheet.kt`, `ui/transfer/TransferConflictDialog.kt`, `MainActivity.kt`
+- **Dependencies:** Kotlin Coroutines, 64 KiB buffered streams, `MessageDigest` (SHA-256), `ServiceCompat` (`FOREGROUND_SERVICE_TYPE_DATA_SYNC`), DataStore Preferences
+- **Android API & Storage Limitations:** Cold-start `InterruptedTransferCheckpoint` dialog offers 3 explicit actions: **Inspect Destination**, **Clean Up Temp Files** (`.br_tmp` / `.bladerunner_tmp` / `.br_arc_tmp`), and **Dismiss**. Never silently restarts interrupted operations.
+- **Test Results:** Transfer state machine, conflict resolver, SHA-256 verifier, and malformed checkpoint recovery verified in `Phase4TransferEngineTest`, `Phase9QualityAndServiceTest`, and `Phase12InspectorsArchiveAndDiagnosticsTest`.
 
-### 8. Dedicated Archive Subsystem (ZIP/ZIP64, TAR, TAR.GZ, GZIP, Archive Browser, Magic-Byte Recognition & Security)
+### 7. True Dual-Pane File Manager, Directory Comparison & Safe Sync
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `data/FileTypeClassifier.kt`, `data/archive/ArchiveFormat.kt`, `data/archive/ArchiveSecurity.kt`, `data/archive/ZipArchiveEngine.kt`, `data/archive/TarGzipArchiveEngine.kt`, `data/archive/ArchiveEngine.kt`, `ui/archive/ArchiveBrowserSheet.kt`, `ui/browser/FileInspectorDialog.kt`, `data/OtgFileModels.kt`, `ui/components/FileBrowserListAndGrid.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
-- **Dependencies:** Pure JDK `java.util.zip` (`ZipInputStream`, `ZipOutputStream`, `GZIPInputStream`, `GZIPOutputStream`), pure-Kotlin POSIX USTAR / GNU-LongName / PAX TAR parser & writer
-- **Android API & Storage Limitations:** Full pure-Kotlin browse (without extracting), selective extraction, CRC-32/USTAR integrity testing, and creation for `ZIP`, `TAR.GZ`, and `TAR` (plus single-file `.gz` inspect/test/extract), with `ArchiveExtractionGuard` (Zip-Slip `..`, absolute paths, Windows drive prefixes, null bytes, symlinks/hardlinks, max depth, entry count, total byte limit, and compression-ratio bomb checks). `7Z`, `RAR/RAR5`, `BZIP2`, `XZ`, and `ZSTD` are explicitly marked as detection-only (`UNSUPPORTED UNDER CURRENT ARCHITECTURE` for browse/extract/create) in `ArchiveCapabilityRegistry` and in the Archive Browser capability UI. Password-encrypted ZIP decryption is unsupported without a third-party AES/ZipCrypto library.
-- **Test Results:** `FileTypeClassifier`, `ArchiveCapabilityRegistry`, `ArchiveExtractionGuard`, `ZipArchiveEngine`, and `TarGzipArchiveEngine` verified in `Phase6ArchiveAndRecognitionTest` (5 tests passed).
-- **Remaining Work:** Physical USB OTG & SAF large-archive verification on real Android hardware.
+- **Source Files:** `data/analysis/DirectoryComparator.kt`, `ui/dualpane/DualPaneModels.kt`, `ui/dualpane/DualPaneController.kt`, `ui/dualpane/DualPaneScreen.kt`, `ui/dualpane/DirectoryCompareSyncSheet.kt`
+- **Test Results:** `DirectoryComparator` verified in `Phase5DualPaneSyncTest`.
 
-### 9. Built-in Viewers & Safe Atomic Text Editor
+### 8. Dedicated Archive Subsystem (ZIP/ZIP64, Traditional PKWARE Encrypted ZIP, TAR, TAR.GZ, GZIP)
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `data/TextDocumentIO.kt`, `ui/components/BuiltInViewers.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
-- **Dependencies:** Android `BitmapFactory` (16 MB RGB_565 LRU cache), Compose `LazyColumn` line virtualization
-- **Android API & Storage Limitations:** Image viewer supports pinch-to-zoom, pan, double-tap reset, 90° rotation, prev/next folder sibling navigation, decoded pixel dimensions, Share, and Open External. Text viewer/editor caps preview/edit at 2 MB to avoid OOM on low-RAM phones, uses `LazyColumn` line virtualization, supports in-file search with match jumping, `UTF-8`/`ISO-8859-1`/`UTF-16` charset reload, atomic save (`.otg_edit_tmp` rename on `file://`, `"wt"` stream on SAF), and unsaved-changes discard guard.
-- **Test Results:** `TextSearchHelper` verified in `Phase7UtilitiesAndSearchTest`.
-- **Remaining Work:** Physical SAF text save & large-image viewer test on real Android device.
+- **Source Files:** `data/FileTypeClassifier.kt`, `data/archive/ArchiveFormat.kt`, `data/archive/ArchiveSecurity.kt`, `data/archive/ZipArchiveEngine.kt`, `data/archive/ZipCryptoEngine.kt`, `data/archive/TarGzipArchiveEngine.kt`, `data/archive/ArchiveEngine.kt`, `ui/archive/ArchiveBrowserController.kt`, `ui/archive/ArchiveBrowserSheet.kt`
+- **Dependencies:** Pure JDK `java.util.zip` + pure-Kotlin `ZipCryptoEngine` (zero external Maven deps, zero NDK)
+- **Android API & Storage Limitations:** Full pure-Kotlin browse, selective extraction, integrity testing, and creation for `ZIP`, `TAR.GZ`, `TAR` (plus single `.gz`), plus **Traditional PKWARE password-protected ZIP** decryption with in-memory password prompt (never persisted; `CharArray` zeroized in `finally`) and `ArchiveExtractionGuard` protection. WinZip AES (`method 99` / extra `0x9901`), `7Z`, `RAR/RAR5`, `BZIP2`, `XZ`, and `ZSTD` are explicitly surfaced as detection-only / unsupported without crashing.
+- **Test Results:** `ZipCryptoEngine` round-trip encryption/decryption & wrong-password rejection verified in `Phase12InspectorsArchiveAndDiagnosticsTest`; `ZipArchiveEngine`, `TarGzipArchiveEngine`, and `ArchiveExtractionGuard` verified in `Phase6ArchiveAndRecognitionTest`.
 
-### 10. Advanced File Utilities (MD5/SHA-1/SHA-256 + Hash Verifier, Duplicate Detector, Split/Join, Operation History)
+### 9. Built-in Viewers, Safe Atomic Text Editor & 4 Offline Power Inspectors
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `data/OtgFileModels.kt`, `data/analysis/DuplicateDetector.kt`, `data/storage/FileSplitJoinEngine.kt`, `data/storage/SafStorageEngine.kt`, `data/storage/LocalFileStorageEngine.kt`, `ui/browser/FileInspectorDialog.kt`, `ui/utilities/Phase7UtilitySheets.kt`, `ui/home/HomeDashboardScreen.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
-- **Dependencies:** `java.security.MessageDigest` (MD5, SHA-1, SHA-256), 64 KB buffered streaming I/O, DataStore Preferences
-- **Android API & Storage Limitations:** Duplicate detector uses two-pass size-bucket + SHA-256 verification bounded to depth 6 / 6,000 files and warns before deleting all copies in any group. File Split/Join streams `.part001` chunks (including 3.9 GB FAT32-safe preset) with partial-file cleanup on cancel/error.
-- **Test Results:** `DuplicateDetectorCore`, `FileSplitJoinCore` round-trip, and `FileHashes.verifyExpectedHash` verified in `Phase7UtilitiesAndSearchTest` (5 tests passed).
-- **Remaining Work:** Physical >4 GB FAT32 USB OTG split/join & duplicate-cleanup test on real Android hardware.
+- **Source Files:** `data/TextDocumentIO.kt`, `data/analysis/MediaCodecInspector.kt`, `data/analysis/ExifPrivacyInspector.kt`, `data/analysis/PdfAndApkInspector.kt`, `data/analysis/ChecksumSidecarGenerator.kt`, `ui/components/BuiltInViewers.kt`, `ui/browser/FileInspectorDialog.kt`, `ui/utilities/FileUtilitiesController.kt`
+- **Dependencies:** Android SDK `MediaExtractor`, `MediaMetadataRetriever`, `android.media.ExifInterface`, `android.graphics.pdf.PdfRenderer`, `PackageManager.getPackageArchiveInfo`, `BitmapFactory` (zero new Maven deps)
+- **Android API & Storage Limitations:**
+  - **Video & Audio Codec Analyzer:** Container, video codec, resolution, FPS, bitrate, duration, audio codec/sample rate/channels, subtitles.
+  - **EXIF Viewer & One-Tap Stripper:** Reads camera/exposure/orientation/GPS tags; strips metadata atomically into a clean `<name>_clean.jpg/.png` copy without touching the original.
+  - **Offline PDF Preview:** Renders bounded downsampled pages via `PdfRenderer` with Prev/Next navigation and strict `finally` resource release.
+  - **APK Package Inspector:** Displays app label, package ID, version, minSdk/targetSdk, requested permissions, and SHA-256 signing certificate fingerprint.
+  - **`.sha256` / `.md5` Sidecar Generator:** Writes GNU coreutils format (`<hex>  <filename>\n`) next to inspected file.
+- **Test Results:** Pure-Kotlin helpers & sidecar formatting verified in `Phase12InspectorsArchiveAndDiagnosticsTest`; Android SDK framework inspectors pending real device testing.
 
-### 11. Design System, 3 Visual Themes, Light/Dark/System Modes, Adaptive NavigationRail & Simple/Advanced Mode
+### 10. 3-Stage Fast Duplicate Detector & FAT32 File Split/Join
 - **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
-- **Source Files:** `ui/theme/{Color.kt, Theme.kt, Type.kt}`, `ui/settings/AppearanceSettingsSheet.kt`, `data/AppPreferences.kt`, `ui/home/HomeDashboardScreen.kt`, `ui/components/FileBrowserListAndGrid.kt`, `ui/FileManagerViewModel.kt`, `MainActivity.kt`
-- **Dependencies:** Compose Material 3 (`NavigationBar`, `NavigationRail`, `dynamicDarkColorScheme`/`dynamicLightColorScheme`), DataStore Preferences, local bundled `.ttf` fonts
-- **Android API & Storage Limitations:** Supports explicit `System`, `Dark`, and `Light` appearance modes across all 3 palettes (`Matrix Cyber-Noir`, `BladeRunner 2049`, `Minimal Material You`, with Android 12+ dynamic color), adaptive `NavigationRail` on expanded widths (`>= 840.dp`), `AppModeCapabilities` workspace gating, and 48dp minimum interactive touch targets.
-- **Test Results:** `ThemeAppearanceResolver`, `AppearanceMode`/`ThemeMode` key round-trips, and `AppModeCapabilities` verified in `Phase8DesignAndModeTest` (4 tests passed).
-- **Remaining Work:** Physical tablet/foldable & TalkBack hardware verification.
+- **Source Files:** `data/analysis/DuplicateDetector.kt`, `data/storage/FileSplitJoinEngine.kt`, `ui/utilities/Phase7UtilitySheets.kt`
+- **Android API & Storage Limitations:** Duplicate detector uses 3 stages: (1) Exact byte size buckets, (2) Partial `64 KiB` head + `64 KiB` tail SHA-256 fingerprint (skipping full hashing for non-matching large files), and (3) Full streaming SHA-256 only on Stage-2 survivors. Supports all 3 storage tiers (`file://`, `content://`, `usb://`).
+- **Test Results:** 3-stage Stage-2 pruning verified in `Phase12InspectorsArchiveAndDiagnosticsTest`; `FileSplitJoinCore` verified in `Phase7UtilitiesAndSearchTest`.
 
-### 12. Automated Tests, Static Lint & Release Packaging
-- **Status:** `PARTIALLY IMPLEMENTED`
-- **Source Files:** `app/src/test/java/com/example/{ExampleUnitTest, CoreFileFormattingTest, Phase2BrowserAndSortTest, Phase3UsbAndStorageTest, Phase4TransferEngineTest, Phase5DualPaneSyncTest, Phase6ArchiveAndRecognitionTest, Phase7UtilitiesAndSearchTest, Phase8DesignAndModeTest, Phase9QualityAndServiceTest}.kt`, `app/build.gradle.kts`, `app/proguard-rules.pro`
-- **Dependencies:** JUnit 4
-- **Android API & Storage Limitations:** `ExampleRobolectricTest` cannot execute in this offline container (attempts HTTP Maven download of Robolectric Android SDK 36 jar). No Android instrumentation/emulator available in cloud environment. `:app:packageRelease` requires the user's private upload keystore (`my-upload-key.jks` or `KEYSTORE_PATH` / `STORE_PASSWORD` / `KEY_PASSWORD` env vars).
-- **Test Results:** All **51 / 51** pure-JVM unit tests PASSED; `compile_applet` (Debug APK) PASSED; `lint_applet` (`:app:lintDebug`) PASSED with **0 errors and 0 source/resource/manifest warnings**; `:app:compileReleaseKotlin` (0 warnings), `:app:minifyReleaseWithR8`, `:app:optimizeReleaseResources`, and `:app:lintVitalRelease` PASSED.
-- **Remaining Work:** Supply production upload keystore to sign final release APK/AAB; execute physical Android & USB OTG test matrix.
+### 11. Design System, 3 Visual Themes, Light/Dark/System Modes & Adaptive NavigationRail
+- **Status:** `IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING`
+- **Source Files:** `ui/theme/{Color.kt, Theme.kt, Type.kt}`, `ui/settings/AppearanceSettingsSheet.kt`, `data/AppPreferences.kt`, `ui/shell/AppChromeComponents.kt`
+- **Test Results:** Verified in `Phase8DesignAndModeTest`.
+
+### 12. Automated Tests, Invariant Auditor, Keystore Helper & Signed Tag CI/CD
+- **Status:** `IMPLEMENTED AND TESTED` (Local JVM + Static Audit + Lint + R8 + Debug APK; Signed Tag CI verified on next GitHub push)
+- **Source Files:** `scripts/verify_invariants.py`, `scripts/generate_keystore.sh`, `.github/workflows/android-ci.yml`, `.gitignore`, `app/src/test/java/com/example/Phase11UsbAndCompatibilityTest.kt`, `app/src/test/java/com/example/Phase12InspectorsArchiveAndDiagnosticsTest.kt`
+- **Android API & Storage Limitations:** Offline container skips Robolectric via `-PskipRobolectric=true`; GitHub Actions CI executes full online Robolectric + conditional signed Release APK/AAB when `SIGNING_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, and `KEY_PASSWORD` secrets are set.
+
 
 ---
 
 ## Section 22 / 24 Final Release-Readiness Report
 
 ### 1. Summary by Feature Status
-- **`IMPLEMENTED AND TESTED` (Pure-JVM Verified Core Modules):** `FileFormatting`, `FileListSorter`, `RecentLocationsTracker`, `UsbDeviceClassifier`, `TransferPreflightValidator` + `/proc/self/mounts` parser, `StorageAccessTierResolver`, `ConflictSession`, `ConflictNameGenerator`, `TransferVerifier`, `TransferQueueStateMachine`, `TransferRecoveryStore`, `TransferNotificationFormatter`, `DirectoryComparator`, `FileTypeClassifier`, `ArchiveCapabilityRegistry`, `ArchiveExtractionGuard`, `ZipArchiveEngine`, `TarGzipArchiveEngine`, `FileSearchMatcher`, `DuplicateDetectorCore`, `FileSplitJoinCore`, `TextSearchHelper`, `FileHashes.verifyExpectedHash`, `ThemeAppearanceResolver`, `AppModeCapabilities`.
-- **`IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING` (End-to-End Android UI / SAF / USB / Foreground Service Integration):** Features 1, 2, 3, 4, 6, 7, 8, 9, 10, and 11 above (10 major user-facing feature groups — fully implemented, compiled with 0 warnings, 0 Android Lint errors, R8-minified, and covered by 51 JVM logic tests, awaiting physical Android device & USB OTG verification).
-- **`PARTIALLY IMPLEMENTED`:** Feature 12 (Automated Tests & Release Packaging — 51 pure-JVM tests, `lintDebug`, R8, and `lintVitalRelease` verified; Robolectric offline jar download, Android instrumentation tests, and signed upload-keystore packaging require local/CI environment).
+- **`IMPLEMENTED AND TESTED` (Pure-JVM Verified Core Modules):** `FileFormatting`, `FileListSorter`, `RecentLocationsTracker`, `UsbDeviceClassifier`, `UsbScsiBotProtocol` (CBW/CSW/SCSI/64 KiB `BlockLruCache`), `PartitionTableParser` (MBR/EBR/GPT/Superfloppy), `UserspaceFilesystems` (FAT12/16/32 R/W + LFN + 4 GiB-1 guard, exFAT/NTFS/ext2-4 RO, `VirtualSandboxFileSystem`), `StorageCompatibilityEngine`, `TransferPreflightValidator`, `StorageAccessTierResolver`, `ConflictSession`, `ConflictNameGenerator`, `TransferVerifier`, `TransferQueueStateMachine`, `TransferRecoveryStore`, `TransferPathSafety`, `TransferNotificationFormatter`, `DirectoryComparator`, `FileTypeClassifier`, `ArchiveCapabilityRegistry`, `ArchiveExtractionGuard`, `ZipArchiveEngine`, `ZipCryptoEngine` (PKWARE Traditional ZIP encryption/decryption + WinZip AES detection), `TarGzipArchiveEngine`, `BatchRenamePlanner`, `ChecksumSidecarGenerator`, `DeviceDiagnosticExporter`, `FileSearchMatcher`, `DuplicateDetectorCore` (3-stage with 64 KiB head+tail Stage-2 pruning), `FileSplitJoinCore`, `TextDocumentIO.saveLocalFileAtomically`, `TextSearchHelper`, `FileHashes.verifyExpectedHash`, `ThemeAppearanceResolver`, `AppModeCapabilities`.
+- **`IMPLEMENTED — PHYSICAL HARDWARE TEST PENDING` (End-to-End Android UI / SAF / Direct USB OTG / TV / Foreground Service / SDK Inspectors):** Features 1–11 above (fully implemented, compiled with 0 Kotlin warnings, 0 Android Lint errors, R8-minified, and covered by 79 pure-JVM unit tests, awaiting physical Android phone, TV, and USB OTG pen-drive verification).
+- **`IMPLEMENTED AND TESTED` (Automated Verification & CI/CD):** Feature 12 (`scripts/verify_invariants.py`, `scripts/generate_keystore.sh`, `.github/workflows/android-ci.yml`, 79 pure-JVM tests, `lintDebug`, R8, `lintVitalRelease`, Debug APK). Online Robolectric SDK download and signed upload-keystore tag release execute automatically in GitHub Actions CI when secrets are configured.
 - **`UNSUPPORTED UNDER CURRENT ARCHITECTURE`:**
-  - User-space NTFS / exFAT / ext4 raw block-device mounting (no NDK/C++/JNI/root drivers).
-  - Browsing, extracting, or creating `7Z`, `RAR`/`RAR5`, `BZIP2`, `XZ`, and `ZSTD` archives (magic-byte detection & clear capability disclosure only).
-  - Decrypting password-protected / AES-encrypted ZIP archives.
+  - Direct Tier-3 userspace *write* operations on NTFS, exFAT, and ext2/3/4 partitions (intentionally read-only in Tier-3 to prevent filesystem corruption; write access works via Tier-1/2 on devices whose OS kernel mounts exFAT/NTFS).
+  - Browsing, extracting, or creating `7Z`, `RAR`/`RAR5`, `BZIP2`, `XZ`, and `ZSTD` archives, and decrypting WinZip AES (`method 99` / extra `0x9901`) ZIP archives (cleanly detected and disclosed without crashing).
 
 ### 2. Test Coverage
-- **Pure-JVM Unit Tests Executed:** **51 / 51 PASSED** (0 failures, 0 errors, 0 skipped):
+- **Pure-JVM Unit Tests Executed (`-PskipRobolectric=true`):** **79 / 79 PASSED** (0 failures, 0 errors, 0 skipped in executed suite):
   - `ExampleUnitTest`: 1
   - `CoreFileFormattingTest`: 6
   - `Phase2BrowserAndSortTest`: 6
@@ -143,25 +128,27 @@ Status taxonomy (strict):
   - `Phase7UtilitiesAndSearchTest`: 5
   - `Phase8DesignAndModeTest`: 4
   - `Phase9QualityAndServiceTest`: 10
-- **Robolectric / Instrumented Tests:** Not executed in this container (`ExampleRobolectricTest` requires network download of Robolectric Android SDK 36; container has no Android Emulator or ADB).
+  - `Phase10ForensicHardeningTest`: 15
+  - `Phase11UsbAndCompatibilityTest`: 8
+  - `Phase12InspectorsArchiveAndDiagnosticsTest`: 5
+- **Robolectric / Instrumented Tests:** `ExampleRobolectricTest` is intact and runs automatically on GitHub Actions CI (excluded offline via `-PskipRobolectric=true` because container lacks Maven network access for Robolectric SDK 36 jar). Container has no Android Emulator or ADB.
 
 ### 3. Device Testing Performed
-- **None in cloud environment** (no emulator, ADB, or physical Android/USB OTG hardware exists in this build container).
+- **None in cloud environment** (no emulator, ADB, or physical Android/USB OTG/TV hardware exists in this build container).
 - **Mandatory Pre-Release Physical Hardware Checklist:**
-  1. Android 7–10 (legacy permissions) & Android 11–16 (SAF + optional `MANAGE_EXTERNAL_STORAGE`) internal storage browsing, create/rename/delete, and `FileProvider` Share/Open With.
-  2. USB OTG hot-plug attach/detach with FAT32, exFAT, and NTFS flash drives & SD card readers (verify FAT32 4 GB preflight guard and mid-transfer disconnect recovery).
-  3. Long-running background copy/move with `TransferForegroundService` (`dataSync` ongoing notification, Pause/Resume/Cancel actions, Android 13+ notification prompt opt-in/opt-out).
-  4. Large archive create/browse/selective extract/integrity test (`ZIP`, `TAR.GZ`, `TAR`) on SAF and local storage.
-  5. Tablet / foldable width `>= 840.dp` `NavigationRail` + Dual-Pane side-by-side layout and TalkBack accessibility pass.
+  1. Micromax In Note 1 (Android 10), Realme 1 (Android 9 / ColorOS 6), Oppo F15 (Android 11 / ColorOS 11), Realme 12x (Android 16 / Realme UI 7) — verify Tier-1/2 internal storage, SAF fallback, 3-step All Files Access intent, and USB OTG Tier-3 direct block access without tapping Android's Format popup.
+  2. TCL Android TV — verify Leanback launcher banner (`tv_banner.xml`), D-pad focus rings (`Modifier.tvFocusOutline()`), and direct video playback from NTFS/exFAT/FAT32 pen drives via `OtgStreamContentProvider` without copying/reformatting.
+  3. USB OTG hot-plug attach/detach with FAT32, exFAT, NTFS, and ext4 flash drives & SD card readers (verify FAT32 4 GiB guard, Safe Eject, and 3-action cold-start recovery dialog).
+  4. Offline inspectors (Media Codec Analyzer, EXIF Viewer + One-Tap Stripper, PDF Preview, APK Package Inspector, `.sha256`/`.md5` sidecars) and PKWARE password-protected ZIP extraction.
+  5. Diagnostic report `.txt` export via Settings -> `"Export Device & OTG Diagnostic Report (.txt)"`.
 
 ### 4. Known Limitations
 - `/Android/data` and `/Android/obb` remain inaccessible to non-system apps on Android 13+ due to platform Scoped Storage enforcement.
-- Filesystem identification on SAF-only trees where `/proc/self/mounts` is SELinux-restricted cannot be guaranteed by Android APIs and is reported honestly as `"OS-Mounted (SAF / Kernel)"`.
-- Built-in text viewer/editor caps files at 2 MB to protect low-RAM devices.
+- Built-in text viewer/editor caps files at 2 MB and PDF/APK temporary probes are bounded (`64 MiB` / `128 MiB`) to protect low-RAM devices.
 - Recursive search (depth 6 / 8,000 entries / 400 results) and duplicate/storage scans (depth 6 / 6,000 files) are intentionally bounded to prevent UI/OOM stalls.
 
 ### 5. Dependency & Licensing Report (Active Runtime Dependencies Only)
-All unused template libraries (Firebase, Room, Retrofit, OkHttp, Moshi, Coil, CameraX, Play Services Location, Accompanist, Navigation Compose, `material-icons-extended`) remain commented out in `app/build.gradle.kts`.
+All unused template libraries (Firebase, Room, Retrofit, OkHttp, Moshi, Coil, CameraX, Play Services Location, Accompanist, Navigation Compose, `material-icons-extended`) remain commented out in `app/build.gradle.kts` (and `material-icons-extended` is also commented out in `gradle/libs.versions.toml`).
 - `androidx.compose:compose-bom:2024.09.00` (`ui`, `ui-graphics`, `ui-tooling-preview`, `material3`, `material-icons-core`) — **Apache-2.0**
 - `androidx.activity:activity-compose:1.10.1` — **Apache-2.0**
 - `androidx.core:core-ktx:1.18.0` — **Apache-2.0**
@@ -173,15 +160,16 @@ All unused template libraries (Firebase, Room, Retrofit, OkHttp, Moshi, Coil, Ca
 - **Native Libraries Note:** Zero app-authored NDK/C/C++/JNI libraries. Standard Jetpack dependencies transitively include two small AndroidX utility libraries (`libandroidx.graphics.path.so`, `libdatastore_shared_counter.so`).
 
 ### 6. Build & Artifact Results
-- **Debug Build (`compile_applet`):** **PASSED** -> `app/build/outputs/apk/debug/app-debug.apk`
-- **Full Android Lint (`lint_applet` / `:app:lintDebug`):** **PASSED** — **0 errors**, **0 source/resource/manifest warnings** (only pinned offline Gradle version notices & pre-API-26 fallback icon notices remain).
-- **Release Compilation (`:app:compileReleaseKotlin`):** **PASSED** (0 errors, 0 warnings)
-- **Release R8 Minification & Resource Shrinking (`:app:minifyReleaseWithR8`, `:app:optimizeReleaseResources`):** **PASSED** — compiles into a single minified `classes.dex` and shrunk resource package.
-- **Release Lint (`:app:lintVitalRelease`):** **PASSED** (0 fatal issues)
-- **Release APK Signing (`:app:packageRelease`):** **BLOCKED ON MISSING UPLOAD KEYSTORE ONLY** — `app/build.gradle.kts` references `KEYSTORE_PATH` / `my-upload-key.jks` (not present in container and intentionally not modified). Supplying the upload keystore signs and emits the final release APK/AAB directly.
+- **Static Invariant Audit (`python3 scripts/verify_invariants.py`):** **PASSED (6 / 6 checks, 0 violations)**
+- **Debug & Release Compilation (`:app:compileDebugKotlin`, `:app:compileReleaseKotlin`):** **PASSED** (0 errors, 0 Kotlin compiler warnings)
+- **Pure-JVM Unit Test Suite (`:app:testDebugUnitTest -PskipRobolectric=true`):** **PASSED (79 / 79)**
+- **Full Android Lint (`:app:lintDebug` & `:app:lintVitalRelease`):** **PASSED** — **0 errors**, **0 source/resource/manifest warnings** (only pinned offline Gradle version notices & pre-API-26 fallback icon notices remain)
+- **Release R8 Minification & Resource Shrinking (`:app:minifyReleaseWithR8`, `:app:optimizeReleaseResources`):** **PASSED**
+- **Debug APK (`:app:assembleDebug` / `compile_applet`):** **PASSED** -> `app/build/outputs/apk/debug/app-debug.apk`
+- **Release APK/AAB Signing:** Automated in `.github/workflows/android-ci.yml` on tag pushes (`v*`) when `SIGNING_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, and `KEY_PASSWORD` secrets are configured (not present in container; `signingConfigs` in `app/build.gradle.kts` untouched).
 
 ### 7. Security & Privacy Audit
 - **Network / Telemetry:** Zero `INTERNET` permission, zero `ACCESS_NETWORK_STATE`, zero HTTP/socket calls, zero ads, zero analytics, zero crash-reporting SDKs.
-- **Data Exposure & Backup:** `android:allowBackup="false"`; `FileProvider` is strictly `android:exported="false"` with `android:grantUriPermissions="true"` scoped via `res/xml/file_paths.xml`; `TransferForegroundService` is `android:exported="false"` with `android:foregroundServiceType="dataSync"`.
-- **Permissions Minimization & Play Policy:** `android.hardware.usb.host` declared `required="false"`; legacy `READ/WRITE_EXTERNAL_STORAGE` strictly capped to `maxSdkVersion="29"`; `MANAGE_EXTERNAL_STORAGE` is optional for full file-manager capability with zero-permission SAF (`OpenDocumentTree`) as the primary fallback; `POST_NOTIFICATIONS` is requested gracefully on Android 13+ when a transfer begins; app title `"BladeRunner OTG"` is 15 characters (<= 30), clean, and free of buzzwords/emojis; zero Dynamic Code Loading or root `su` execution.
-- **Archive & Transfer Security:** `ArchiveExtractionGuard` blocks Zip-Slip (`..`), absolute paths, Windows drive prefixes, null bytes, symlink/hardlink entries, excessive depth/entry counts, and compression-ratio bombs. Optional SHA-256 verification checks copied/moved payloads and cleans up partial destination files on error or USB disconnect without silently retrying destructive operations.
+- **Data Exposure & Backup:** `android:allowBackup="false"`; `FileProvider` and `OtgStreamContentProvider` are strictly `android:exported="false"` with `android:grantUriPermissions="true"`; `TransferForegroundService` is `android:exported="false"` with `android:foregroundServiceType="dataSync"`.
+- **Permissions Minimization & Play Policy:** `android.hardware.usb.host`, `android.software.leanback`, and `android.hardware.touchscreen` declared `required="false"`; legacy `READ/WRITE_EXTERNAL_STORAGE` strictly capped to `maxSdkVersion="29"`; `MANAGE_EXTERNAL_STORAGE` is optional with zero-permission SAF (`OpenDocumentTree`) fallback; `POST_NOTIFICATIONS` requested gracefully on Android 13+; app title `"BladeRunner OTG"` is 15 characters (<= 30), clean, and free of buzzwords/emojis; zero Dynamic Code Loading or root `su` execution.
+- **Archive & Transfer Security:** `ArchiveExtractionGuard` blocks Zip-Slip (`..`), absolute paths, Windows drive prefixes, null bytes, symlink/hardlink entries, excessive depth/entry counts, and compression-ratio bombs. Encrypted ZIP passwords are held only in memory and zeroized in `finally`. Optional SHA-256 verification checks copied/moved payloads and cleans up partial destination files on error or USB disconnect without silently retrying destructive operations.

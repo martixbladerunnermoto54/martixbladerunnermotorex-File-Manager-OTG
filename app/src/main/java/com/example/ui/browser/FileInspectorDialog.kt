@@ -1,15 +1,18 @@
 package com.example.ui.browser
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -29,14 +32,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.data.FileFormatting
 import com.example.data.FileListSorter
 import com.example.data.HashMatchResult
+import com.example.data.analysis.ChecksumSidecarFormat
 import com.example.ui.InspectorUiState
 import com.example.ui.icons.CyberIcons
 import com.example.ui.theme.GlassCard
@@ -44,21 +51,30 @@ import com.example.ui.theme.LocalCyberGlass
 import com.example.ui.theme.TelemetryMonoSmall
 
 /**
- * Power-User File Inspector Dialog:
- * - Full metadata (name, extension, MIME, permissions, exact bytes, modified timestamp, URI + Copy URI)
- * - On-demand Recursive Folder Size Analyzer (for directories)
- * - On-demand MD5 & SHA-256 Checksum Verification with copy-to-clipboard (for files)
+ * Power-User Offline File Inspector Dialog:
+ * - Full metadata + magic-byte signature verification
+ * - Video & Audio Codec Analyzer (MediaExtractor + MediaMetadataRetriever)
+ * - EXIF Metadata Viewer & One-Tap Atomic EXIF/GPS Privacy Stripper
+ * - Offline PDF Page Preview (PdfRenderer)
+ * - Offline APK Package, Permissions & SHA-256 Signing Certificate Inspector
+ * - On-demand Recursive Folder Size Analyzer
+ * - On-demand MD5 / SHA-1 / SHA-256 Checksum Verification + `.sha256` / `.md5` Sidecar Generator
  */
 @Composable
 fun FileInspectorDialog(
     state: InspectorUiState,
+    canWriteCurrentDir: Boolean = true,
     onCalculateHashes: () -> Unit,
     onCalculateFolderSize: () -> Unit,
+    onLoadPdfPage: (Int) -> Unit = {},
+    onStripExifMetadata: () -> Unit = {},
+    onExportChecksumSidecar: (ChecksumSidecarFormat) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val glass = LocalCyberGlass.current
     var copiedLabel by remember { mutableStateOf<String?>(null) }
+    var showAllApkPermissions by remember(state.item.uriString) { mutableStateOf(false) }
     val ext = FileListSorter.extractExtension(state.item.name, state.item.isDirectory)
 
     AlertDialog(
@@ -152,7 +168,11 @@ fun FileInspectorDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (state.item.uriString.startsWith("file://")) "FILE URI" else "SAF CONTENT URI",
+                            text = when {
+                                state.item.uriString.startsWith("file://") -> "FILE URI"
+                                state.item.uriString.startsWith("usb://") -> "DIRECT USB OTG URI"
+                                else -> "SAF CONTENT URI"
+                            },
                             style = TelemetryMonoSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -174,6 +194,180 @@ fun FileInspectorDialog(
                         style = TelemetryMonoSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                }
+
+                // --- Upgrade A: Offline Video & Audio Codec Inspector ---
+                if (state.isLoadingMedia) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text("Analyzing video/audio codecs…", style = TelemetryMonoSmall)
+                    }
+                } else state.mediaReport?.let { media ->
+                    HorizontalDivider(color = glass.hairlineBorder)
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("inspector_media_codec_card")) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("MEDIA CODEC ANALYZER", style = TelemetryMonoSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            media.formattedSummaryLines().forEach { (k, v) ->
+                                InspectorDetailRow(k, v)
+                            }
+                        }
+                    }
+                }
+
+                // --- Upgrade B: Offline EXIF Metadata & One-Tap GPS/EXIF Stripper ---
+                if (state.isLoadingExif) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text("Reading EXIF & GPS tags…", style = TelemetryMonoSmall)
+                    }
+                } else state.exifReport?.let { exif ->
+                    HorizontalDivider(color = glass.hairlineBorder)
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("inspector_exif_card")) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("EXIF & PRIVACY METADATA", style = TelemetryMonoSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            exif.detailRows().forEach { (k, v) ->
+                                InspectorDetailRow(k, v)
+                            }
+                            if (canWriteCurrentDir) {
+                                OutlinedButton(
+                                    onClick = onStripExifMetadata,
+                                    enabled = !state.isStrippingExif,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("inspector_strip_exif_button")
+                                ) {
+                                    if (state.isStrippingExif) {
+                                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Creating clean copy…")
+                                    } else {
+                                        Text(
+                                            if (exif.hasGpsLocation) "Strip EXIF & GPS → Clean Copy"
+                                            else "Create EXIF-Free Clean Copy"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- Upgrade C1: Offline PDF Preview Renderer ---
+                if (state.isLoadingPdf && state.pdfReport == null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text("Rendering offline PDF preview…", style = TelemetryMonoSmall)
+                    }
+                } else state.pdfReport?.let { pdf ->
+                    HorizontalDivider(color = glass.hairlineBorder)
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("inspector_pdf_card")) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "PDF PREVIEW • PAGE ${pdf.renderedPageIndex + 1} / ${pdf.pageCount}",
+                                style = TelemetryMonoSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            pdf.previewBitmap?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "PDF page ${pdf.renderedPageIndex + 1}",
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                            }
+                            if (pdf.pageCount > 1) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    TextButton(
+                                        onClick = { onLoadPdfPage(pdf.renderedPageIndex - 1) },
+                                        enabled = !state.isLoadingPdf && pdf.renderedPageIndex > 0,
+                                        modifier = Modifier.testTag("inspector_pdf_prev_page")
+                                    ) {
+                                        Text("← Prev")
+                                    }
+                                    TextButton(
+                                        onClick = { onLoadPdfPage(pdf.renderedPageIndex + 1) },
+                                        enabled = !state.isLoadingPdf && pdf.renderedPageIndex < pdf.pageCount - 1,
+                                        modifier = Modifier.testTag("inspector_pdf_next_page")
+                                    ) {
+                                        Text("Next →")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- Upgrade C2: Offline APK Package & Signing Certificate Inspector ---
+                if (state.isLoadingApk) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text("Inspecting APK manifest & signing cert…", style = TelemetryMonoSmall)
+                    }
+                } else state.apkReport?.let { apk ->
+                    HorizontalDivider(color = glass.hairlineBorder)
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("inspector_apk_card")) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("APK PACKAGE INSPECTOR", style = TelemetryMonoSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            InspectorDetailRow("APP LABEL", apk.appLabel)
+                            InspectorDetailRow("PACKAGE ID", apk.packageName)
+                            InspectorDetailRow("VERSION", "${apk.versionName} (code ${apk.versionCode})")
+                            val sdkLine = buildString {
+                                apk.minSdk?.let { append("minSdk $it") }
+                                apk.targetSdk?.let {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("targetSdk $it")
+                                }
+                            }
+                            if (sdkLine.isNotEmpty()) InspectorDetailRow("SDK TARGETS", sdkLine)
+                            apk.signingCertSha256?.let { cert ->
+                                InspectorDetailRow("SIGNING CERT (SHA-256)", cert)
+                            }
+                            InspectorDetailRow(
+                                "PERMISSIONS (${apk.requestedPermissions.size})",
+                                if (apk.requestedPermissions.isEmpty()) "None declared"
+                                else {
+                                    val shown = if (showAllApkPermissions) apk.requestedPermissions else apk.requestedPermissions.take(5)
+                                    shown.joinToString("\n") { it.removePrefix("android.permission.") }
+                                }
+                            )
+                            if (apk.requestedPermissions.size > 5) {
+                                TextButton(onClick = { showAllApkPermissions = !showAllApkPermissions }) {
+                                    Text(if (showAllApkPermissions) "Show fewer permissions" else "Show all ${apk.requestedPermissions.size} permissions")
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (!state.item.isDirectory) {
@@ -219,6 +413,33 @@ fun FileInspectorDialog(
                                         copiedLabel = "SHA256"
                                     }
                                 )
+
+                                // Upgrade D: .sha256 / .md5 Sidecar Export
+                                if (canWriteCurrentDir) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onExportChecksumSidecar(ChecksumSidecarFormat.SHA256) },
+                                            enabled = !state.isWritingSidecar,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("inspector_export_sha256_sidecar_button")
+                                        ) {
+                                            Text("Save .sha256")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onExportChecksumSidecar(ChecksumSidecarFormat.MD5) },
+                                            enabled = !state.isWritingSidecar,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("inspector_export_md5_sidecar_button")
+                                        ) {
+                                            Text("Save .md5")
+                                        }
+                                    }
+                                }
 
                                 HorizontalDivider(color = glass.hairlineBorder)
                                 OutlinedTextField(

@@ -30,6 +30,8 @@ data class ArchiveInspectionResult(
     val format: ArchiveFormat,
     val capabilities: ArchiveCapabilities,
     val entries: List<ArchiveEntryInfo> = emptyList(),
+    val requiresPassword: Boolean = false,
+    val hasUnsupportedWinZipAes: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -88,9 +90,17 @@ class ArchiveEngine(
         }
 
         return@withContext try {
+            var requiresPassword = false
+            var hasUnsupportedAes = false
             val entries = when (format) {
-                ArchiveFormat.ZIP -> openInput(item.uri).use { input ->
-                    ZipArchiveEngine.listEntries(input, policy)
+                ArchiveFormat.ZIP -> {
+                    val summary = ZipCryptoEngine.inspectZip(
+                        openStream = { openInput(item.uri) },
+                        policy = policy
+                    )
+                    requiresPassword = summary.hasTraditionalPkware
+                    hasUnsupportedAes = summary.hasWinZipAes
+                    summary.entries
                 }
                 ArchiveFormat.TAR -> openInput(item.uri).use { input ->
                     TarGzipArchiveEngine.listTarEntries(input, isGzipped = false, policy = policy)
@@ -118,7 +128,9 @@ class ArchiveEngine(
                 classification = classification,
                 format = format,
                 capabilities = capabilities,
-                entries = entries
+                entries = entries,
+                requiresPassword = requiresPassword,
+                hasUnsupportedWinZipAes = hasUnsupportedAes
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -192,6 +204,7 @@ class ArchiveEngine(
         destinationDirUri: Uri,
         extractIntoSubfolder: Boolean,
         selectedPaths: Set<String>? = null,
+        password: CharArray? = null,
         policy: ArchiveSecurityPolicy = ArchiveSecurityPolicy(),
         onProgress: (TransferProgressState) -> Unit
     ): Result<ArchiveExtractionResult> = withContext(Dispatchers.IO) {
@@ -223,15 +236,29 @@ class ArchiveEngine(
             val sink = createExtractionSink(destinationDirUri, item.name, extractIntoSubfolder && format != ArchiveFormat.GZIP)
 
             val result = when (format) {
-                ArchiveFormat.ZIP -> openInput(item.uri).use { input ->
-                    ZipArchiveEngine.extractZip(
-                        input = input,
-                        selectedPaths = selectedPaths,
-                        policy = policy,
-                        ensureDirectory = { segs -> sink.ensureDirectory(segs) },
-                        writeFileEntry = { segs, body -> sink.writeFile(segs, body) },
-                        onProgress = { name, files, bytes -> emitProgress(name, files, bytes) }
-                    )
+                ArchiveFormat.ZIP -> {
+                    if (password != null && password.isNotEmpty()) {
+                        ZipCryptoEngine.extractEncryptedZip(
+                            openStream = { openInput(item.uri) },
+                            password = password,
+                            selectedPaths = selectedPaths,
+                            policy = policy,
+                            ensureDirectory = { segs -> sink.ensureDirectory(segs) },
+                            writeFileEntry = { segs, body -> sink.writeFile(segs, body) },
+                            onProgress = { name, files, bytes -> emitProgress(name, files, bytes) }
+                        )
+                    } else {
+                        openInput(item.uri).use { input ->
+                            ZipArchiveEngine.extractZip(
+                                input = input,
+                                selectedPaths = selectedPaths,
+                                policy = policy,
+                                ensureDirectory = { segs -> sink.ensureDirectory(segs) },
+                                writeFileEntry = { segs, body -> sink.writeFile(segs, body) },
+                                onProgress = { name, files, bytes -> emitProgress(name, files, bytes) }
+                            )
+                        }
+                    }
                 }
                 ArchiveFormat.TAR -> openInput(item.uri).use { input ->
                     TarGzipArchiveEngine.extractTar(
@@ -401,6 +428,11 @@ class ArchiveEngine(
     }
 
     private fun openInput(uri: Uri): InputStream {
+        val router = volumeEngine as? com.example.data.storage.UniversalStorageRouter
+        if (router != null) {
+            return router.openInputStream(uri)
+                ?: throw IOException("Unable to open input stream for $uri.")
+        }
         return if (uri.scheme == "file") {
             val path = uri.path ?: throw IOException("Invalid local file URI.")
             FileInputStream(File(path))

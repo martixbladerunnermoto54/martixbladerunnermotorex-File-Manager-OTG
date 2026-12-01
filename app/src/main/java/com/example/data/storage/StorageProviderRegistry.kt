@@ -14,8 +14,9 @@ class StorageProviderRegistry(context: Context) {
     val router: UniversalStorageRouter = UniversalStorageRouter(context)
 
     fun providerLabelFor(uri: Uri): String = when (uri.scheme) {
-        "file" -> "Android OS Volume"
-        "content" -> "Android SAF Provider"
+        "file" -> "Android OS Volume (Tier 1)"
+        "content" -> "Android SAF Provider (Tier 2)"
+        UsbBlockStorageEngine.USB_SCHEME -> "Pure-Kotlin Direct USB OTG (Tier 3)"
         else -> "Storage Provider"
     }
 }

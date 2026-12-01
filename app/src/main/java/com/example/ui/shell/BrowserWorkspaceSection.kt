@@ -29,6 +29,7 @@ import com.example.data.FileItem
 import com.example.data.SavedFolderRoot
 import com.example.data.ViewMode
 import com.example.data.WorkspaceTab
+import com.example.data.storage.MountedUsbPartitionSummary
 import com.example.data.storage.StorageAccessSnapshot
 import com.example.data.storage.StorageCapabilities
 import com.example.data.usb.UsbHardwareTelemetry
@@ -48,6 +49,7 @@ fun BrowserWorkspaceSection(
     browserState: BrowserUiState,
     viewMode: ViewMode,
     usbDevices: List<UsbHardwareTelemetry>,
+    mountedUsbPartitions: List<MountedUsbPartitionSummary>,
     storageAccess: StorageAccessSnapshot,
     activeTabSavedRoots: List<SavedFolderRoot>,
     storageRecoveryBanner: StorageRecoveryBannerState?,
@@ -57,6 +59,8 @@ fun BrowserWorkspaceSection(
     loadThumbnail: suspend (Uri, Int) -> Bitmap?,
     onSelectTab: (WorkspaceTab) -> Unit,
     onMountFolder: () -> Unit,
+    onMountDirectUsb: (Int) -> Unit,
+    onSafelyEjectUsb: (Int) -> Unit,
     onRequestUsbPermission: (Int) -> Unit,
     onOpenStorageAccessHelper: () -> Unit,
     onSelectSavedRoot: (SavedFolderRoot) -> Unit,
@@ -98,11 +102,14 @@ fun BrowserWorkspaceSection(
         StorageDashboardHeader(
             activeTab = browserState.activeTab,
             usbDevices = usbDevices,
+            mountedUsbPartitions = mountedUsbPartitions,
             storageAccess = storageAccess,
             savedRoots = activeTabSavedRoots,
             activeRoot = browserState.activeRoot,
             storageUsage = browserState.storageUsage,
             onMountFolder = onMountFolder,
+            onMountDirectUsb = onMountDirectUsb,
+            onSafelyEjectUsb = onSafelyEjectUsb,
             onRequestUsbPermission = onRequestUsbPermission,
             onOpenStorageAccessHelper = onOpenStorageAccessHelper,
             onSelectSavedRoot = onSelectSavedRoot,

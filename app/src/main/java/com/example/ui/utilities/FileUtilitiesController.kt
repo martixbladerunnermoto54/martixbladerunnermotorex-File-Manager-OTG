@@ -1,13 +1,19 @@
 package com.example.ui.utilities
 
 import android.net.Uri
+import com.example.data.FileCategory
 import com.example.data.FileFormatting
 import com.example.data.FileItem
 import com.example.data.TextDocumentIO
 import com.example.data.TextEncoding
 import com.example.data.TransferMode
 import com.example.data.TransferProgressState
+import com.example.data.analysis.ChecksumSidecarFormat
+import com.example.data.analysis.ChecksumSidecarGenerator
 import com.example.data.analysis.DuplicateDetector
+import com.example.data.analysis.ExifPrivacyInspector
+import com.example.data.analysis.MediaCodecInspector
+import com.example.data.analysis.PdfAndApkInspector
 import com.example.data.archive.ArchiveEngine
 import com.example.data.search.FileSearchEngine
 import com.example.data.search.SearchQuerySpec
@@ -39,6 +45,9 @@ class FileUtilitiesController(
     private val duplicateDetector: DuplicateDetector,
     private val splitJoinEngine: FileSplitJoinEngine,
     private val textDocumentIO: TextDocumentIO,
+    private val mediaCodecInspector: MediaCodecInspector,
+    private val exifPrivacyInspector: ExifPrivacyInspector,
+    private val pdfAndApkInspector: PdfAndApkInspector,
     private val scope: CoroutineScope,
     private val progressSink: MutableStateFlow<TransferProgressState>,
     private val ensureCurrentDirWritable: () -> Boolean,
@@ -68,6 +77,12 @@ class FileUtilitiesController(
     private var splitJoinJob: Job? = null
     private var imageLoadJob: Job? = null
     private var textLoadJob: Job? = null
+    private var textSaveJob: Job? = null
+    private var inspectorClassifyJob: Job? = null
+    private var inspectorHashJob: Job? = null
+    private var inspectorFolderSizeJob: Job? = null
+    private var inspectorExtraJob: Job? = null
+    private var inspectorActionJob: Job? = null
 
     fun hasActiveOperation(): Boolean = splitJoinJob?.isActive == true
 
@@ -82,13 +97,36 @@ class FileUtilitiesController(
         splitJoinJob?.cancel()
         imageLoadJob?.cancel()
         textLoadJob?.cancel()
+        textSaveJob?.cancel()
+        inspectorClassifyJob?.cancel()
+        inspectorHashJob?.cancel()
+        inspectorFolderSizeJob?.cancel()
+        inspectorExtraJob?.cancel()
+        inspectorActionJob?.cancel()
     }
 
-    // Inspector: Magic-Byte Classification + Folder Size Analyzer + MD5/SHA-1/SHA-256 Checksums
+    // Inspector: Magic-Byte Classification + Media Codec + EXIF + PDF/APK + Folder Size + Checksums + Sidecar
     fun openInspector(item: FileItem) {
-        _inspectorState.value = InspectorUiState(item = item)
+        inspectorClassifyJob?.cancel()
+        inspectorHashJob?.cancel()
+        inspectorFolderSizeJob?.cancel()
+        inspectorExtraJob?.cancel()
+
+        val isMedia = !item.isDirectory && (item.category == FileCategory.VIDEOS || item.category == FileCategory.AUDIO)
+        val isImage = !item.isDirectory && item.category == FileCategory.IMAGES
+        val isPdf = !item.isDirectory && item.extension.equals("pdf", ignoreCase = true)
+        val isApk = !item.isDirectory && item.extension.equals("apk", ignoreCase = true)
+
+        _inspectorState.value = InspectorUiState(
+            item = item,
+            isLoadingMedia = isMedia,
+            isLoadingExif = isImage,
+            isLoadingPdf = isPdf,
+            isLoadingApk = isApk
+        )
+
         if (!item.isDirectory) {
-            scope.launch {
+            inspectorClassifyJob = scope.launch {
                 val classification = archiveEngine.classifyFile(item)
                 _inspectorState.update { current ->
                     if (current?.item?.uriString == item.uriString) {
@@ -96,25 +134,193 @@ class FileUtilitiesController(
                     } else current
                 }
             }
+
+            inspectorExtraJob = scope.launch {
+                if (isMedia) {
+                    mediaCodecInspector.inspect(item.uri, item.name).fold(
+                        onSuccess = { report ->
+                            _inspectorState.update { cur ->
+                                if (cur?.item?.uriString == item.uriString) cur.copy(isLoadingMedia = false, mediaReport = report) else cur
+                            }
+                        },
+                        onFailure = { err ->
+                            if (err is CancellationException) throw err
+                            _inspectorState.update { cur ->
+                                if (cur?.item?.uriString == item.uriString) {
+                                    cur.copy(isLoadingMedia = false, error = cur.error ?: storageCoordinator.explainStorageError(err))
+                                } else cur
+                            }
+                        }
+                    )
+                }
+                if (isImage) {
+                    exifPrivacyInspector.readExif(item.uri).fold(
+                        onSuccess = { exif ->
+                            _inspectorState.update { cur ->
+                                if (cur?.item?.uriString == item.uriString) cur.copy(isLoadingExif = false, exifReport = exif) else cur
+                            }
+                        },
+                        onFailure = { err ->
+                            if (err is CancellationException) throw err
+                            _inspectorState.update { cur ->
+                                if (cur?.item?.uriString == item.uriString) cur.copy(isLoadingExif = false) else cur
+                            }
+                        }
+                    )
+                }
+                if (isPdf) {
+                    pdfAndApkInspector.inspectPdf(item.uri, pageIndex = 0).fold(
+                        onSuccess = { pdf ->
+                            _inspectorState.update { cur ->
+                                if (cur?.item?.uriString == item.uriString) cur.copy(isLoadingPdf = false, pdfReport = pdf) else cur
+                            }
+                        },
+                        onFailure = { err ->
+                            if (err is CancellationException) throw err
+                            _inspectorState.update { cur ->
+                                if (cur?.item?.uriString == item.uriString) {
+                                    cur.copy(isLoadingPdf = false, error = cur.error ?: storageCoordinator.explainStorageError(err))
+                                } else cur
+                            }
+                        }
+                    )
+                }
+                if (isApk) {
+                    pdfAndApkInspector.inspectApk(item.uri).fold(
+                        onSuccess = { apk ->
+                            _inspectorState.update { cur ->
+                                if (cur?.item?.uriString == item.uriString) cur.copy(isLoadingApk = false, apkReport = apk) else cur
+                            }
+                        },
+                        onFailure = { err ->
+                            if (err is CancellationException) throw err
+                            _inspectorState.update { cur ->
+                                if (cur?.item?.uriString == item.uriString) {
+                                    cur.copy(isLoadingApk = false, error = cur.error ?: storageCoordinator.explainStorageError(err))
+                                } else cur
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadInspectorPdfPage(pageIndex: Int) {
+        val state = _inspectorState.value ?: return
+        if (state.isLoadingPdf) return
+        val targetUri = state.item.uriString
+        _inspectorState.update { it?.copy(isLoadingPdf = true) }
+        inspectorExtraJob?.cancel()
+        inspectorExtraJob = scope.launch {
+            val pdf = pdfAndApkInspector.inspectPdf(state.item.uri, pageIndex).getOrNull()
+            _inspectorState.update { cur ->
+                if (cur?.item?.uriString == targetUri) cur.copy(isLoadingPdf = false, pdfReport = pdf ?: cur.pdfReport) else cur
+            }
+        }
+    }
+
+    fun stripInspectorExifMetadata() {
+        val state = _inspectorState.value ?: return
+        if (state.isStrippingExif || !ensureCurrentDirWritable()) return
+        val parentUri = currentDirUri() ?: run {
+            onNotice("Open a writable folder first to save the EXIF-stripped copy.")
+            return
+        }
+        val targetUri = state.item.uriString
+        _inspectorState.update { it?.copy(isStrippingExif = true, error = null) }
+        inspectorActionJob?.cancel()
+        inspectorActionJob = scope.launch {
+            exifPrivacyInspector.stripExifToCleanCopy(
+                sourceUri = state.item.uri,
+                sourceName = state.item.name,
+                parentDirUri = parentUri
+            ).fold(
+                onSuccess = { cleanName ->
+                    _inspectorState.update { cur ->
+                        if (cur?.item?.uriString == targetUri) cur.copy(isStrippingExif = false) else cur
+                    }
+                    onNotice("Saved EXIF/GPS-free copy \"$cleanName\"")
+                    refreshCurrentDir()
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    _inspectorState.update { cur ->
+                        if (cur?.item?.uriString == targetUri) {
+                            cur.copy(isStrippingExif = false, error = storageCoordinator.explainStorageError(err))
+                        } else cur
+                    }
+                }
+            )
+        }
+    }
+
+    fun exportInspectorChecksumSidecar(format: ChecksumSidecarFormat) {
+        val state = _inspectorState.value ?: return
+        val hashes = state.hashes ?: return
+        if (state.isWritingSidecar || !ensureCurrentDirWritable()) return
+        val parentUri = currentDirUri() ?: run {
+            onNotice("Open a writable folder first to write sidecar file.")
+            return
+        }
+        val targetUri = state.item.uriString
+        _inspectorState.update { it?.copy(isWritingSidecar = true, error = null) }
+        inspectorActionJob?.cancel()
+        inspectorActionJob = scope.launch {
+            ChecksumSidecarGenerator.writeSidecarFile(
+                volumeEngine = volumeEngine,
+                parentDirUri = parentUri,
+                originalFileName = state.item.name,
+                hashes = hashes,
+                format = format
+            ).fold(
+                onSuccess = { createdName ->
+                    _inspectorState.update { cur ->
+                        if (cur?.item?.uriString == targetUri) cur.copy(isWritingSidecar = false) else cur
+                    }
+                    onNotice("Saved checksum sidecar \"$createdName\"")
+                    refreshCurrentDir()
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    _inspectorState.update { cur ->
+                        if (cur?.item?.uriString == targetUri) {
+                            cur.copy(isWritingSidecar = false, error = storageCoordinator.explainStorageError(err))
+                        } else cur
+                    }
+                }
+            )
         }
     }
 
     fun closeInspector() {
+        inspectorClassifyJob?.cancel()
+        inspectorHashJob?.cancel()
+        inspectorFolderSizeJob?.cancel()
+        inspectorExtraJob?.cancel()
         _inspectorState.value = null
     }
 
     fun computeInspectorHashes() {
         val state = _inspectorState.value ?: return
         if (state.item.isDirectory || state.isCalculatingHashes) return
+        val targetUri = state.item.uriString
         _inspectorState.update { it?.copy(isCalculatingHashes = true, error = null) }
-        scope.launch {
+        inspectorHashJob?.cancel()
+        inspectorHashJob = scope.launch {
             volumeEngine.computeChecksums(state.item.uri).fold(
                 onSuccess = { hashes ->
-                    _inspectorState.update { it?.copy(isCalculatingHashes = false, hashes = hashes) }
+                    _inspectorState.update { current ->
+                        if (current?.item?.uriString == targetUri) {
+                            current.copy(isCalculatingHashes = false, hashes = hashes)
+                        } else current
+                    }
                 },
                 onFailure = { err ->
-                    _inspectorState.update {
-                        it?.copy(isCalculatingHashes = false, error = storageCoordinator.explainStorageError(err))
+                    _inspectorState.update { current ->
+                        if (current?.item?.uriString == targetUri) {
+                            current.copy(isCalculatingHashes = false, error = storageCoordinator.explainStorageError(err))
+                        } else current
                     }
                 }
             )
@@ -124,15 +330,23 @@ class FileUtilitiesController(
     fun calculateInspectorFolderSize() {
         val state = _inspectorState.value ?: return
         if (!state.item.isDirectory || state.isCalculatingFolderSize) return
+        val targetUri = state.item.uriString
         _inspectorState.update { it?.copy(isCalculatingFolderSize = true, error = null) }
-        scope.launch {
+        inspectorFolderSizeJob?.cancel()
+        inspectorFolderSizeJob = scope.launch {
             volumeEngine.calculateFolderSize(state.item.uri).fold(
                 onSuccess = { stats ->
-                    _inspectorState.update { it?.copy(isCalculatingFolderSize = false, folderSizeStats = stats) }
+                    _inspectorState.update { current ->
+                        if (current?.item?.uriString == targetUri) {
+                            current.copy(isCalculatingFolderSize = false, folderSizeStats = stats)
+                        } else current
+                    }
                 },
                 onFailure = { err ->
-                    _inspectorState.update {
-                        it?.copy(isCalculatingFolderSize = false, error = storageCoordinator.explainStorageError(err))
+                    _inspectorState.update { current ->
+                        if (current?.item?.uriString == targetUri) {
+                            current.copy(isCalculatingFolderSize = false, error = storageCoordinator.explainStorageError(err))
+                        } else current
                     }
                 }
             )
@@ -170,23 +384,29 @@ class FileUtilitiesController(
 
     fun saveTextViewerContent(newContent: String) {
         val current = _textViewerState.value ?: return
-        if (!ensureCurrentDirWritable()) return
+        if (current.isSaving || !ensureCurrentDirWritable()) return
+        val targetUri = current.item.uriString
         _textViewerState.update { it?.copy(isSaving = true) }
-        scope.launch {
+        textSaveJob?.cancel()
+        textSaveJob = scope.launch {
             textDocumentIO.saveText(current.item.uri, newContent, current.encoding).fold(
                 onSuccess = { bytes ->
-                    _textViewerState.update {
-                        it?.copy(
-                            isSaving = false,
-                            content = newContent,
-                            item = it.item.copy(sizeBytes = bytes)
-                        )
+                    _textViewerState.update { latest ->
+                        if (latest?.item?.uriString == targetUri) {
+                            latest.copy(
+                                isSaving = false,
+                                content = newContent,
+                                item = latest.item.copy(sizeBytes = bytes)
+                            )
+                        } else latest
                     }
                     onNotice("Saved \"${current.item.name}\" (${FileFormatting.formatFileSize(bytes)})")
                     refreshCurrentDir()
                 },
                 onFailure = { err ->
-                    _textViewerState.update { it?.copy(isSaving = false) }
+                    _textViewerState.update { latest ->
+                        if (latest?.item?.uriString == targetUri) latest.copy(isSaving = false) else latest
+                    }
                     onNotice("Save failed: ${storageCoordinator.explainStorageError(err)}")
                 }
             )
@@ -360,43 +580,49 @@ class FileUtilitiesController(
         if (!ensureCurrentDirWritable()) return
         val destUri = currentDirUri() ?: return
         splitJoinJob?.cancel()
-        splitJoinJob = scope.launch {
-            progressSink.value = TransferProgressState(
-                isActive = true,
-                mode = TransferMode.COPY,
-                currentFileName = "Splitting ${item.name}",
-                totalFiles = FileSplitJoinCore.calculatePartCount(item.sizeBytes, chunkSizeBytes).coerceAtLeast(1),
-                totalBytes = item.sizeBytes
-            )
-            splitJoinEngine.splitFile(
-                source = item,
-                destinationDirUri = destUri,
-                chunkSizeBytes = chunkSizeBytes,
-                onProgress = { part, bytes ->
-                    progressSink.update {
-                        it.copy(
-                            currentFileName = FileSplitJoinCore.partFileName(item.name, part),
-                            completedFiles = part,
-                            bytesTransferred = bytes
-                        )
+        var currentJob: Job? = null
+        currentJob = scope.launch {
+            try {
+                progressSink.value = TransferProgressState(
+                    isActive = true,
+                    mode = TransferMode.COPY,
+                    currentFileName = "Splitting ${item.name}",
+                    totalFiles = FileSplitJoinCore.calculatePartCount(item.sizeBytes, chunkSizeBytes).coerceAtLeast(1),
+                    totalBytes = item.sizeBytes
+                )
+                splitJoinEngine.splitFile(
+                    source = item,
+                    destinationDirUri = destUri,
+                    chunkSizeBytes = chunkSizeBytes,
+                    onProgress = { part, bytes ->
+                        progressSink.update {
+                            it.copy(
+                                currentFileName = FileSplitJoinCore.partFileName(item.name, part),
+                                completedFiles = part,
+                                bytesTransferred = bytes
+                            )
+                        }
                     }
-                }
-            ).fold(
-                onSuccess = { parts ->
+                ).fold(
+                    onSuccess = { parts ->
+                        onNotice("Split \"${item.name}\" into $parts part(s)")
+                        refreshCurrentDir()
+                    },
+                    onFailure = { err ->
+                        onNotice(
+                            if (err is CancellationException) "Split cancelled"
+                            else "Split failed: ${storageCoordinator.explainStorageError(err)}"
+                        )
+                        refreshCurrentDir()
+                    }
+                )
+            } finally {
+                if (splitJoinJob === currentJob) {
                     progressSink.value = TransferProgressState(isActive = false)
-                    onNotice("Split \"${item.name}\" into $parts part(s)")
-                    refreshCurrentDir()
-                },
-                onFailure = { err ->
-                    progressSink.value = TransferProgressState(isActive = false)
-                    onNotice(
-                        if (err is CancellationException) "Split cancelled"
-                        else "Split failed: ${storageCoordinator.explainStorageError(err)}"
-                    )
-                    refreshCurrentDir()
                 }
-            )
+            }
         }
+        splitJoinJob = currentJob
     }
 
     fun joinSplitParts(parts: List<FileItem>, outputName: String) {
@@ -404,42 +630,48 @@ class FileUtilitiesController(
         val destUri = currentDirUri() ?: return
         val totalBytes = parts.sumOf { it.sizeBytes }
         splitJoinJob?.cancel()
-        splitJoinJob = scope.launch {
-            progressSink.value = TransferProgressState(
-                isActive = true,
-                mode = TransferMode.COPY,
-                currentFileName = "Joining $outputName",
-                totalFiles = parts.size,
-                totalBytes = totalBytes
-            )
-            splitJoinEngine.joinParts(
-                orderedParts = parts,
-                outputFileName = outputName,
-                destinationDirUri = destUri,
-                onProgress = { part, bytes ->
-                    progressSink.update {
-                        it.copy(
-                            currentFileName = "$outputName (part $part/${parts.size})",
-                            completedFiles = part,
-                            bytesTransferred = bytes
-                        )
+        var currentJob: Job? = null
+        currentJob = scope.launch {
+            try {
+                progressSink.value = TransferProgressState(
+                    isActive = true,
+                    mode = TransferMode.COPY,
+                    currentFileName = "Joining $outputName",
+                    totalFiles = parts.size,
+                    totalBytes = totalBytes
+                )
+                splitJoinEngine.joinParts(
+                    orderedParts = parts,
+                    outputFileName = outputName,
+                    destinationDirUri = destUri,
+                    onProgress = { part, bytes ->
+                        progressSink.update {
+                            it.copy(
+                                currentFileName = "$outputName (part $part/${parts.size})",
+                                completedFiles = part,
+                                bytesTransferred = bytes
+                            )
+                        }
                     }
-                }
-            ).fold(
-                onSuccess = { finalName ->
+                ).fold(
+                    onSuccess = { finalName ->
+                        onNotice("Joined ${parts.size} parts into \"$finalName\"")
+                        refreshCurrentDir()
+                    },
+                    onFailure = { err ->
+                        onNotice(
+                            if (err is CancellationException) "Join cancelled"
+                            else "Join failed: ${storageCoordinator.explainStorageError(err)}"
+                        )
+                        refreshCurrentDir()
+                    }
+                )
+            } finally {
+                if (splitJoinJob === currentJob) {
                     progressSink.value = TransferProgressState(isActive = false)
-                    onNotice("Joined ${parts.size} parts into \"$finalName\"")
-                    refreshCurrentDir()
-                },
-                onFailure = { err ->
-                    progressSink.value = TransferProgressState(isActive = false)
-                    onNotice(
-                        if (err is CancellationException) "Join cancelled"
-                        else "Join failed: ${storageCoordinator.explainStorageError(err)}"
-                    )
-                    refreshCurrentDir()
                 }
-            )
+            }
         }
+        splitJoinJob = currentJob
     }
 }

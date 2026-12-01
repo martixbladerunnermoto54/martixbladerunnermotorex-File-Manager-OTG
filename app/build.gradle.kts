@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.otgmaster.vqxkzn"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "0.5.4-forensic"
+    versionCode = 4
+    versionName = "0.7.1-universal-remix"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -64,7 +64,19 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        val skipRobolectric =
+            (project.findProperty("skipRobolectric")?.toString()?.toBoolean() == true) ||
+                gradle.startParameter.isOffline
+        if (skipRobolectric) {
+          testTask.exclude("**/ExampleRobolectricTest*")
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

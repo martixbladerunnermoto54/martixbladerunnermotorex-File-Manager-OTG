@@ -38,6 +38,7 @@ class ArchiveBrowserController(
     val state: StateFlow<ArchiveBrowserUiState?> = _state.asStateFlow()
 
     private var inspectJob: Job? = null
+    private var integrityJob: Job? = null
     private var archiveOpJob: Job? = null
 
     fun hasActiveOperation(): Boolean = archiveOpJob?.isActive == true
@@ -49,11 +50,13 @@ class ArchiveBrowserController(
 
     fun cancelAll() {
         inspectJob?.cancel()
+        integrityJob?.cancel()
         archiveOpJob?.cancel()
     }
 
     fun openArchiveBrowser(item: FileItem) {
         inspectJob?.cancel()
+        integrityJob?.cancel()
         _state.value = ArchiveBrowserUiState(item = item, isLoading = true)
         inspectJob = scope.launch {
             val inspection = archiveEngine.inspectArchive(item)
@@ -67,6 +70,7 @@ class ArchiveBrowserController(
 
     fun closeArchiveBrowser() {
         inspectJob?.cancel()
+        integrityJob?.cancel()
         _state.value = null
     }
 
@@ -98,7 +102,8 @@ class ArchiveBrowserController(
         val format = current.inspection?.format ?: return
         if (current.isTestingIntegrity) return
         _state.update { it?.copy(isTestingIntegrity = true, integrityReport = null) }
-        scope.launch {
+        integrityJob?.cancel()
+        integrityJob = scope.launch {
             val report = archiveEngine.testIntegrity(current.item, format)
             _state.update { latest ->
                 if (latest?.item?.uriString == current.item.uriString) {
@@ -108,14 +113,21 @@ class ArchiveBrowserController(
         }
     }
 
-    fun extractFromArchiveBrowser(extractIntoSubfolder: Boolean, selectedOnly: Boolean) {
-        val current = _state.value ?: return
-        val format = current.inspection?.format ?: return
-        if (!ensureCurrentDirWritable()) return
-        val destUri = currentDirUri() ?: return
+    fun extractFromArchiveBrowser(
+        extractIntoSubfolder: Boolean,
+        selectedOnly: Boolean,
+        password: CharArray? = null
+    ) {
+        val current = _state.value
+        val format = current?.inspection?.format
+        val destUri = if (current != null && format != null && ensureCurrentDirWritable()) currentDirUri() else null
+        if (current == null || format == null || destUri == null) {
+            password?.fill('\u0000')
+            return
+        }
         val selection = if (selectedOnly && current.selectedEntryPaths.isNotEmpty()) current.selectedEntryPaths else null
         closeArchiveBrowser()
-        executeArchiveExtract(current.item, format, destUri, extractIntoSubfolder, selection)
+        executeArchiveExtract(current.item, format, destUri, extractIntoSubfolder, selection, password)
     }
 
     fun createArchive(
@@ -129,36 +141,42 @@ class ArchiveBrowserController(
         if (items.isEmpty()) return
         archiveOpJob?.cancel()
         clearBrowserSelection()
-        archiveOpJob = scope.launch {
-            progressSink.value = TransferProgressState(
-                isActive = true,
-                mode = TransferMode.ZIP_COMPRESS,
-                currentFileName = archiveName,
-                totalFiles = items.size
-            )
-            archiveEngine.createArchive(
-                items = items,
-                destinationDirUri = destUri,
-                archiveRawName = archiveName,
-                format = format,
-                compressionLevel = compressionLevel,
-                onProgress = { progressSink.value = it }
-            ).fold(
-                onSuccess = { createdName ->
+        var currentJob: Job? = null
+        currentJob = scope.launch {
+            try {
+                progressSink.value = TransferProgressState(
+                    isActive = true,
+                    mode = TransferMode.ZIP_COMPRESS,
+                    currentFileName = archiveName,
+                    totalFiles = items.size
+                )
+                archiveEngine.createArchive(
+                    items = items,
+                    destinationDirUri = destUri,
+                    archiveRawName = archiveName,
+                    format = format,
+                    compressionLevel = compressionLevel,
+                    onProgress = { progressSink.value = it }
+                ).fold(
+                    onSuccess = { createdName ->
+                        onNotice("Created ${format.primaryExtension.uppercase().removePrefix(".")} archive \"$createdName\"")
+                        refreshCurrentDir()
+                    },
+                    onFailure = { err ->
+                        onNotice(
+                            if (err is CancellationException) "Archive creation cancelled"
+                            else "Archive creation failed: ${storageCoordinator.explainStorageError(err)}"
+                        )
+                        refreshCurrentDir()
+                    }
+                )
+            } finally {
+                if (archiveOpJob === currentJob) {
                     progressSink.value = TransferProgressState(isActive = false)
-                    onNotice("Created ${format.primaryExtension.uppercase().removePrefix(".")} archive \"$createdName\"")
-                    refreshCurrentDir()
-                },
-                onFailure = { err ->
-                    progressSink.value = TransferProgressState(isActive = false)
-                    onNotice(
-                        if (err is CancellationException) "Archive creation cancelled"
-                        else "Archive creation failed: ${storageCoordinator.explainStorageError(err)}"
-                    )
-                    refreshCurrentDir()
                 }
-            )
+            }
         }
+        archiveOpJob = currentJob
     }
 
     fun extractZipToCurrentFolder(zipItem: FileItem) {
@@ -177,41 +195,50 @@ class ArchiveBrowserController(
         format: ArchiveFormat,
         destUri: Uri,
         extractIntoSubfolder: Boolean,
-        selectedPaths: Set<String>?
+        selectedPaths: Set<String>?,
+        password: CharArray? = null
     ) {
         archiveOpJob?.cancel()
         clearBrowserSelection()
-        archiveOpJob = scope.launch {
-            progressSink.value = TransferProgressState(
-                isActive = true,
-                mode = TransferMode.ZIP_EXTRACT,
-                currentFileName = archiveItem.name,
-                totalFiles = selectedPaths?.size ?: 1
-            )
-            archiveEngine.extractArchive(
-                item = archiveItem,
-                format = format,
-                destinationDirUri = destUri,
-                extractIntoSubfolder = extractIntoSubfolder,
-                selectedPaths = selectedPaths,
-                onProgress = { progressSink.value = it }
-            ).fold(
-                onSuccess = { res ->
+        var currentJob: Job? = null
+        currentJob = scope.launch {
+            try {
+                progressSink.value = TransferProgressState(
+                    isActive = true,
+                    mode = TransferMode.ZIP_EXTRACT,
+                    currentFileName = archiveItem.name,
+                    totalFiles = selectedPaths?.size ?: 1
+                )
+                archiveEngine.extractArchive(
+                    item = archiveItem,
+                    format = format,
+                    destinationDirUri = destUri,
+                    extractIntoSubfolder = extractIntoSubfolder,
+                    selectedPaths = selectedPaths,
+                    password = password,
+                    onProgress = { progressSink.value = it }
+                ).fold(
+                    onSuccess = { res ->
+                        val skippedNote = if (res.skippedUnsafeEntries > 0) " (${res.skippedUnsafeEntries} unsafe skipped)" else ""
+                        onNotice("Extracted ${res.extractedFiles} file(s) to \"${res.targetFolderName}\"$skippedNote")
+                        refreshTabIfMounted(WorkspaceTab.OTG_DRIVE)
+                        refreshTabIfMounted(WorkspaceTab.LOCAL_STORAGE)
+                    },
+                    onFailure = { err ->
+                        onNotice(
+                            if (err is CancellationException) "Extraction cancelled"
+                            else "Extraction failed: ${storageCoordinator.explainStorageError(err)}"
+                        )
+                        refreshCurrentDir()
+                    }
+                )
+            } finally {
+                password?.fill('\u0000')
+                if (archiveOpJob === currentJob) {
                     progressSink.value = TransferProgressState(isActive = false)
-                    val skippedNote = if (res.skippedUnsafeEntries > 0) " (${res.skippedUnsafeEntries} unsafe skipped)" else ""
-                    onNotice("Extracted ${res.extractedFiles} file(s) to \"${res.targetFolderName}\"$skippedNote")
-                    refreshTabIfMounted(WorkspaceTab.OTG_DRIVE)
-                    refreshTabIfMounted(WorkspaceTab.LOCAL_STORAGE)
-                },
-                onFailure = { err ->
-                    progressSink.value = TransferProgressState(isActive = false)
-                    onNotice(
-                        if (err is CancellationException) "Extraction cancelled"
-                        else "Extraction failed: ${storageCoordinator.explainStorageError(err)}"
-                    )
-                    refreshCurrentDir()
                 }
-            )
+            }
         }
+        archiveOpJob = currentJob
     }
 }

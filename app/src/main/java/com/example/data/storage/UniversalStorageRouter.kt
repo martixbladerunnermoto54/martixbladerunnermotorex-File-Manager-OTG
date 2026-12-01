@@ -25,26 +25,40 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 /**
- * Unified storage router implementing [OtgVolumeEngine] across both:
- * - Android Storage Access Framework (`content://` -> [SafStorageEngine])
- * - Direct OS-mounted local & removable volumes (`file://` -> [LocalFileStorageEngine])
+ * Unified 3-tier storage router implementing [OtgVolumeEngine] across:
+ * - **Tier 1:** Direct OS-mounted local & removable volumes (`file://` -> [LocalFileStorageEngine])
+ * - **Tier 2:** Android Storage Access Framework (`content://` -> [SafStorageEngine])
+ * - **Tier 3:** Pure-Kotlin Direct USB Host BOT/SCSI userspace storage (`usb://` -> [UsbBlockStorageEngine])
  *
- * Also bridges cross-provider transfers (`file://` <-> `content://`) cleanly using
- * 64 KB buffered streaming, partial-file cleanup on failure/cancel, and atomic move semantics
- * (never deleting source files until the destination write completes).
+ * Bridges cross-provider transfers across all three tiers (`file://` <-> `content://` <-> `usb://`)
+ * using bounded 64 KiB streaming buffers, atomic temp-file writes, and zero-loss move semantics.
  */
 class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
 
     private val safEngine = SafStorageEngine(context)
     private val localEngine = LocalFileStorageEngine(context)
+    val usbEngine = UsbBlockStorageEngine(context)
     private val resolver = context.contentResolver
 
-    private fun engineFor(uri: Uri): OtgVolumeEngine =
-        if (uri.scheme == "file") localEngine else safEngine
+    private fun engineFor(uri: Uri): OtgVolumeEngine = when (uri.scheme) {
+        "file" -> localEngine
+        UsbBlockStorageEngine.USB_SCHEME -> usbEngine
+        else -> safEngine
+    }
+
+    /**
+     * Opens a readable [InputStream] across all 3 tiers (`file://`, `content://`, `usb://`).
+     */
+    fun openInputStream(uri: Uri): InputStream? = when (uri.scheme) {
+        "file" -> localEngine.uriToFile(uri)?.takeIf { it.exists() && it.isFile }?.let { FileInputStream(it) }
+        UsbBlockStorageEngine.USB_SCHEME -> usbEngine.openInputStream(uri)
+        else -> resolver.openInputStream(uri)
+    }
 
     override fun takePersistablePermission(treeUri: Uri): Boolean =
         engineFor(treeUri).takePersistablePermission(treeUri)
@@ -79,29 +93,43 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
         suffix: String,
         appendCounter: Boolean
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            if (items.isEmpty()) return@runCatching 0
+        try {
+            if (items.isEmpty()) return@withContext Result.success(0)
             val fileItems = items.filter { it.uri.scheme == "file" }
-            val safItems = items.filter { it.uri.scheme != "file" }
+            val usbItems = items.filter { it.uri.scheme == UsbBlockStorageEngine.USB_SCHEME }
+            val safItems = items.filter { it.uri.scheme != "file" && it.uri.scheme != UsbBlockStorageEngine.USB_SCHEME }
             var renamed = 0
             if (fileItems.isNotEmpty()) {
                 renamed += localEngine.batchRename(fileItems, prefix, suffix, appendCounter).getOrThrow()
             }
+            if (usbItems.isNotEmpty()) {
+                renamed += usbEngine.batchRename(usbItems, prefix, suffix, appendCounter).getOrThrow()
+            }
             if (safItems.isNotEmpty()) {
                 renamed += safEngine.batchRename(safItems, prefix, suffix, appendCounter).getOrThrow()
             }
-            renamed
+            Result.success(renamed)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
     override suspend fun delete(items: List<FileItem>): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val fileItems = items.filter { it.uri.scheme == "file" }
-            val safItems = items.filter { it.uri.scheme != "file" }
+            val usbItems = items.filter { it.uri.scheme == UsbBlockStorageEngine.USB_SCHEME }
+            val safItems = items.filter { it.uri.scheme != "file" && it.uri.scheme != UsbBlockStorageEngine.USB_SCHEME }
             var total = 0
             if (fileItems.isNotEmpty()) total += localEngine.delete(fileItems).getOrThrow()
+            if (usbItems.isNotEmpty()) total += usbEngine.delete(usbItems).getOrThrow()
             if (safItems.isNotEmpty()) total += safEngine.delete(safItems).getOrThrow()
-            total
+            Result.success(total)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -124,19 +152,23 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> {
         if (items.isEmpty()) return Result.success(0)
-        val destIsFile = destinationDirUri.scheme == "file"
-        val allSourcesFile = items.all { it.uri.scheme == "file" }
-        val allSourcesSaf = items.none { it.uri.scheme == "file" }
+        val destScheme = destinationDirUri.scheme
+        val allSameScheme = items.all { it.uri.scheme == destScheme }
 
         return when {
-            destIsFile && allSourcesFile -> localEngine.transferItems(items, destinationDirUri, mode, onProgress)
-            !destIsFile && allSourcesSaf -> safEngine.transferItems(items, destinationDirUri, mode, onProgress)
+            allSameScheme && destScheme == "file" ->
+                localEngine.transferItems(items, destinationDirUri, mode, onProgress)
+            allSameScheme && destScheme == UsbBlockStorageEngine.USB_SCHEME ->
+                usbEngine.transferItems(items, destinationDirUri, mode, onProgress)
+            allSameScheme && destScheme != "file" && destScheme != UsbBlockStorageEngine.USB_SCHEME ->
+                safEngine.transferItems(items, destinationDirUri, mode, onProgress)
             else -> transferCrossProvider(items, destinationDirUri, mode, onProgress)
         }
     }
 
     /**
-     * Streams files and folders across `file://` <-> `content://` boundaries using 64 KB buffers.
+     * Streams files and folders across `file://` <-> `content://` <-> `usb://` boundaries
+     * using bounded 64 KiB buffers.
      */
     private suspend fun transferCrossProvider(
         items: List<FileItem>,
@@ -144,8 +176,8 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
         mode: TransferMode,
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val destIsFile = destinationDirUri.scheme == "file"
+        try {
+            val destScheme = destinationDirUri.scheme
             var countedFiles = 0
             var countedBytes = 0L
             suspend fun countRecursive(entry: FileItem) {
@@ -209,91 +241,114 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
                 var lastEmitMs = 0L
 
                 val openSrc = {
-                    if (item.uri.scheme == "file") {
-                        val f = localEngine.uriToFile(item.uri) ?: throw IOException("Source file missing.")
-                        FileInputStream(f)
-                    } else {
-                        resolver.openInputStream(item.uri)
-                            ?: throw IOException("Source stream unavailable for \"$safeName\".")
-                    }
+                    openInputStream(item.uri)
+                        ?: throw IOException("Source stream unavailable for \"$safeName\".")
                 }
 
-                if (destIsFile) {
-                    val parentDir = localEngine.uriToFile(targetDirUri)
-                        ?: throw IOException("Local destination folder unavailable.")
-                    val finalDest = uniqueLocalFile(parentDir, safeName)
-                    val tempDest = File(parentDir, ".${finalDest.name}.bladerunner_tmp")
-                    try {
-                        openSrc().use { sourceStream ->
-                            BufferedInputStream(sourceStream, BUFFER_SIZE_BYTES).use { bis ->
-                                BufferedOutputStream(FileOutputStream(tempDest), BUFFER_SIZE_BYTES).use { bos ->
-                                    while (true) {
-                                        coroutineContext.ensureActive()
-                                        val read = bis.read(buffer)
-                                        if (read <= 0) break
-                                        bos.write(buffer, 0, read)
-                                        bytesTransferred += read
-                                        val now = SystemClock.elapsedRealtime()
-                                        if (now - lastEmitMs >= 150L) {
-                                            lastEmitMs = now
-                                            emitProgress(safeName)
+                when (destScheme) {
+                    "file" -> {
+                        val parentDir = localEngine.uriToFile(targetDirUri)
+                            ?: throw IOException("Local destination folder unavailable.")
+                        val finalDest = uniqueLocalFile(parentDir, safeName)
+                        val tempDest = File(parentDir, ".${finalDest.name}.bladerunner_tmp")
+                        try {
+                            openSrc().use { sourceStream ->
+                                BufferedInputStream(sourceStream, BUFFER_SIZE_BYTES).use { bis ->
+                                    BufferedOutputStream(FileOutputStream(tempDest), BUFFER_SIZE_BYTES).use { bos ->
+                                        while (true) {
+                                            coroutineContext.ensureActive()
+                                            val read = bis.read(buffer)
+                                            if (read <= 0) break
+                                            bos.write(buffer, 0, read)
+                                            bytesTransferred += read
+                                            val now = SystemClock.elapsedRealtime()
+                                            if (now - lastEmitMs >= 150L) {
+                                                lastEmitMs = now
+                                                emitProgress(safeName)
+                                            }
                                         }
+                                        bos.flush()
                                     }
-                                    bos.flush()
                                 }
                             }
+                            if (!tempDest.renameTo(finalDest)) {
+                                throw IOException("Failed to finalize \"${finalDest.name}\".")
+                            }
+                            completedFiles++
+                            emitProgress(safeName)
+                            if (mode == TransferMode.MOVE) delete(listOf(item))
+                        } catch (ce: CancellationException) {
+                            runCatching { tempDest.delete() }
+                            throw ce
+                        } catch (t: Throwable) {
+                            runCatching { tempDest.delete() }
+                            throw t
                         }
-                        if (!tempDest.renameTo(finalDest)) {
-                            throw IOException("Failed to finalize \"${finalDest.name}\".")
-                        }
-                        completedFiles++
-                        emitProgress(safeName)
-                        if (mode == TransferMode.MOVE) delete(listOf(item))
-                    } catch (ce: CancellationException) {
-                        runCatching { tempDest.delete() }
-                        throw ce
-                    } catch (t: Throwable) {
-                        runCatching { tempDest.delete() }
-                        throw t
                     }
-                } else {
-                    val destDocDir = DocumentFile.fromTreeUri(context, targetDirUri)
-                        ?: throw IOException("SAF destination folder unavailable.")
-                    val uniqueName = uniqueSafName(destDocDir, safeName)
-                    val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" } ?: guessMime(uniqueName)
-                    val destDoc = destDocDir.createFile(mime, uniqueName)
-                        ?: throw IOException("Cannot create \"$uniqueName\" on SAF volume.")
-                    try {
+
+                    UsbBlockStorageEngine.USB_SCHEME -> {
+                        val baseBytes = bytesTransferred
                         openSrc().use { sourceStream ->
-                            val outStream = resolver.openOutputStream(destDoc.uri, "wt")
-                                ?: throw IOException("Cannot write \"$uniqueName\" on SAF volume.")
                             BufferedInputStream(sourceStream, BUFFER_SIZE_BYTES).use { bis ->
-                                BufferedOutputStream(outStream, BUFFER_SIZE_BYTES).use { bos ->
-                                    while (true) {
-                                        coroutineContext.ensureActive()
-                                        val read = bis.read(buffer)
-                                        if (read <= 0) break
-                                        bos.write(buffer, 0, read)
-                                        bytesTransferred += read
-                                        val now = SystemClock.elapsedRealtime()
-                                        if (now - lastEmitMs >= 150L) {
-                                            lastEmitMs = now
-                                            emitProgress(safeName)
-                                        }
+                                usbEngine.writeStreamToUsb(
+                                    parentDirUri = targetDirUri,
+                                    fileName = safeName,
+                                    inputStream = bis,
+                                    expectedSizeBytes = item.sizeBytes
+                                ) { written ->
+                                    bytesTransferred = baseBytes + written
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastEmitMs >= 150L) {
+                                        lastEmitMs = now
+                                        emitProgress(safeName)
                                     }
-                                    bos.flush()
                                 }
                             }
                         }
                         completedFiles++
                         emitProgress(safeName)
                         if (mode == TransferMode.MOVE) delete(listOf(item))
-                    } catch (ce: CancellationException) {
-                        runCatching { destDoc.delete() }
-                        throw ce
-                    } catch (t: Throwable) {
-                        runCatching { destDoc.delete() }
-                        throw t
+                    }
+
+                    else -> {
+                        val destDocDir = DocumentFile.fromTreeUri(context, targetDirUri)
+                            ?: throw IOException("SAF destination folder unavailable.")
+                        val uniqueName = uniqueSafName(destDocDir, safeName)
+                        val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" } ?: guessMime(uniqueName)
+                        val destDoc = destDocDir.createFile(mime, uniqueName)
+                            ?: throw IOException("Cannot create \"$uniqueName\" on SAF volume.")
+                        try {
+                            openSrc().use { sourceStream ->
+                                val outStream = resolver.openOutputStream(destDoc.uri, "wt")
+                                    ?: throw IOException("Cannot write \"$uniqueName\" on SAF volume.")
+                                BufferedInputStream(sourceStream, BUFFER_SIZE_BYTES).use { bis ->
+                                    BufferedOutputStream(outStream, BUFFER_SIZE_BYTES).use { bos ->
+                                        while (true) {
+                                            coroutineContext.ensureActive()
+                                            val read = bis.read(buffer)
+                                            if (read <= 0) break
+                                            bos.write(buffer, 0, read)
+                                            bytesTransferred += read
+                                            val now = SystemClock.elapsedRealtime()
+                                            if (now - lastEmitMs >= 150L) {
+                                                lastEmitMs = now
+                                                emitProgress(safeName)
+                                            }
+                                        }
+                                        bos.flush()
+                                    }
+                                }
+                            }
+                            completedFiles++
+                            emitProgress(safeName)
+                            if (mode == TransferMode.MOVE) delete(listOf(item))
+                        } catch (ce: CancellationException) {
+                            runCatching { destDoc.delete() }
+                            throw ce
+                        } catch (t: Throwable) {
+                            runCatching { destDoc.delete() }
+                            throw t
+                        }
                     }
                 }
             }
@@ -301,7 +356,11 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
             for (item in items) {
                 copyItemToDest(item, destinationDirUri)
             }
-            completedFiles
+            Result.success(completedFiles)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -337,13 +396,21 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
         engineFor(item.uri).buildShareFileIntent(item)
 
     private fun findChildDirUri(parentUri: Uri, childName: String): Uri? {
-        return if (parentUri.scheme == "file") {
-            val parent = localEngine.uriToFile(parentUri) ?: return null
-            val child = File(parent, childName)
-            if (child.exists() && child.isDirectory) Uri.fromFile(child) else null
-        } else {
-            val parentDoc = DocumentFile.fromTreeUri(context, parentUri) ?: return null
-            parentDoc.findFile(childName)?.takeIf { it.isDirectory }?.uri
+        return when (parentUri.scheme) {
+            "file" -> {
+                val parent = localEngine.uriToFile(parentUri) ?: return null
+                val child = File(parent, childName)
+                if (child.exists() && child.isDirectory) Uri.fromFile(child) else null
+            }
+            UsbBlockStorageEngine.USB_SCHEME -> {
+                val parsed = UsbBlockStorageEngine.parseUsbUri(parentUri) ?: return null
+                val nextPath = if (parsed.path == "/") "/$childName" else "${parsed.path}/$childName"
+                UsbBlockStorageEngine.buildUsbUri(parsed.deviceId, parsed.partitionIndex, nextPath)
+            }
+            else -> {
+                val parentDoc = DocumentFile.fromTreeUri(context, parentUri) ?: return null
+                parentDoc.findFile(childName)?.takeIf { it.isDirectory }?.uri
+            }
         }
     }
 

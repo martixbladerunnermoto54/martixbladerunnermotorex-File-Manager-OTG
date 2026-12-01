@@ -57,10 +57,16 @@ import com.example.data.WorkspaceTab
 import com.example.data.analysis.StorageAnalysisReport
 import com.example.data.storage.DiscoveredExternalVolume
 import com.example.data.storage.InternalDeviceStorageSummary
+import com.example.data.storage.MountedUsbPartitionSummary
 import com.example.data.storage.StorageAccessSnapshot
+import com.example.data.usb.StorageCompatibilityEngine
 import com.example.data.usb.UsbHardwareTelemetry
 import com.example.ui.FavoriteFolder
 import com.example.ui.StorageAnalysisUiState
+import com.example.ui.components.CompatibilityMatrixBlock
+import com.example.ui.components.MountedUsbCompatibilityCard
+import com.example.ui.components.VirtualOtgSandboxToggleRow
+import com.example.ui.components.tvFocusOutline
 import com.example.ui.icons.CyberIcons
 import com.example.ui.theme.CategoryApkTint
 import com.example.ui.theme.CategoryArchiveTint
@@ -80,6 +86,8 @@ fun HomeDashboardScreen(
     internalStorage: InternalDeviceStorageSummary?,
     externalVolumes: List<DiscoveredExternalVolume>,
     usbDevices: List<UsbHardwareTelemetry>,
+    mountedUsbPartitions: List<MountedUsbPartitionSummary>,
+    isVirtualSandboxEnabled: Boolean,
     storageAccess: StorageAccessSnapshot,
     savedOtgRoots: List<SavedFolderRoot>,
     savedLocalRoots: List<SavedFolderRoot>,
@@ -89,6 +97,10 @@ fun HomeDashboardScreen(
     onToggleAppMode: (AppMode) -> Unit,
     onOpenInternalStorage: () -> Unit,
     onOpenExternalVolume: (DiscoveredExternalVolume) -> Unit,
+    onMountDirectUsb: (Int) -> Unit,
+    onOpenMountedUsbPartition: (MountedUsbPartitionSummary) -> Unit,
+    onSafelyEjectUsb: (Int) -> Unit,
+    onToggleVirtualSandbox: (Boolean) -> Unit,
     onOpenSavedRoot: (SavedFolderRoot, WorkspaceTab) -> Unit,
     onMountExternalSaf: () -> Unit,
     onOpenStorageAccessHelper: () -> Unit,
@@ -216,9 +228,15 @@ fun HomeDashboardScreen(
             ExternalStorageSectionCard(
                 externalVolumes = externalVolumes,
                 usbDevices = usbDevices,
+                mountedUsbPartitions = mountedUsbPartitions,
+                isVirtualSandboxEnabled = isVirtualSandboxEnabled,
                 savedOtgRoots = savedOtgRoots,
                 showUsbBusDiagnostics = modeCaps.showUsbBusDiagnostics,
                 onOpenVolume = onOpenExternalVolume,
+                onMountDirectUsb = onMountDirectUsb,
+                onOpenMountedUsbPartition = onOpenMountedUsbPartition,
+                onSafelyEjectUsb = onSafelyEjectUsb,
+                onToggleVirtualSandbox = onToggleVirtualSandbox,
                 onOpenSavedRoot = { onOpenSavedRoot(it, WorkspaceTab.OTG_DRIVE) },
                 onMountExternalSaf = onMountExternalSaf
             )
@@ -510,14 +528,21 @@ private fun InternalStorageCard(
 private fun ExternalStorageSectionCard(
     externalVolumes: List<DiscoveredExternalVolume>,
     usbDevices: List<UsbHardwareTelemetry>,
+    mountedUsbPartitions: List<MountedUsbPartitionSummary>,
+    isVirtualSandboxEnabled: Boolean,
     savedOtgRoots: List<SavedFolderRoot>,
     showUsbBusDiagnostics: Boolean,
     onOpenVolume: (DiscoveredExternalVolume) -> Unit,
+    onMountDirectUsb: (Int) -> Unit,
+    onOpenMountedUsbPartition: (MountedUsbPartitionSummary) -> Unit,
+    onSafelyEjectUsb: (Int) -> Unit,
+    onToggleVirtualSandbox: (Boolean) -> Unit,
     onOpenSavedRoot: (SavedFolderRoot) -> Unit,
     onMountExternalSaf: () -> Unit
 ) {
     val glass = LocalCyberGlass.current
-    val hasHardwareOrVolumes = externalVolumes.isNotEmpty() || usbDevices.isNotEmpty()
+    val hasHardwareOrVolumes = externalVolumes.isNotEmpty() || usbDevices.isNotEmpty() || mountedUsbPartitions.isNotEmpty()
+    val hasUnmountedPhysicalUsb = usbDevices.any { it.isMassStorage } && externalVolumes.isEmpty()
 
     GlassCard(
         modifier = Modifier
@@ -546,7 +571,7 @@ private fun ExternalStorageSectionCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (externalVolumes.isNotEmpty() && usbDevices.isEmpty()) CyberIcons.SdCard else CyberIcons.Usb,
+                        imageVector = if (externalVolumes.isNotEmpty() && usbDevices.isEmpty() && mountedUsbPartitions.isEmpty()) CyberIcons.SdCard else CyberIcons.Usb,
                         contentDescription = "External storage",
                         tint = if (hasHardwareOrVolumes) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -580,9 +605,10 @@ private fun ExternalStorageSectionCard(
                     }
                     Text(
                         text = when {
+                            mountedUsbPartitions.isNotEmpty() -> "${mountedUsbPartitions.size} Tier-3 Direct USB / Sandbox volume(s) ready"
                             externalVolumes.isNotEmpty() -> "${externalVolumes.size} OS removable volume(s) detected"
                             usbDevices.isNotEmpty() -> "${usbDevices.size} USB OTG device(s) on bus"
-                            else -> "Connect a USB OTG pen drive, SD card reader, or MicroSD card"
+                            else -> "Connect a USB OTG pen drive, SD card reader, or toggle Virtual Sandbox below"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -590,11 +616,37 @@ private fun ExternalStorageSectionCard(
                 }
             }
 
-            // OS-Mounted Removable Volumes (SD cards / OTG drives)
+            // Prominent "Do NOT Tap Format" Warning whenever physical USB is attached without an OS mount
+            if (hasUnmountedPhysicalUsb) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = glass.statusWarnBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_do_not_format_banner")
+                ) {
+                    Text(
+                        text = "USB Drive Detected — Do NOT tap Android's 'Format' popup! Tap 'Mount Direct USB OTG' below to browse NTFS / exFAT / FAT32 safely without erasing data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = glass.statusWarn,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            // OS-Mounted Removable Volumes (SD cards / OTG drives) with Compatibility Card
             externalVolumes.forEach { vol ->
+                val compat = StorageCompatibilityEngine.evaluateOsMountedVolume(
+                    driveLabel = vol.displayName,
+                    filesystemHint = vol.filesystemHint,
+                    isReadOnly = vol.isReadOnly,
+                    canBrowseDirectly = vol.canBrowseDirectly
+                )
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .tvFocusOutline(MaterialTheme.shapes.small)
                         .clip(MaterialTheme.shapes.small)
                         .clickable { onOpenVolume(vol) }
                         .testTag("home_external_vol_${vol.displayName}"),
@@ -626,26 +678,40 @@ private fun ExternalStorageSectionCard(
                             )
                         }
                         if (vol.totalBytes != null && vol.usedBytes != null && vol.availableBytes != null && vol.usedFraction != null) {
+                            val pct = (vol.usedFraction * 100f).toInt().coerceIn(0, 100)
                             LinearProgressIndicator(
                                 progress = { vol.usedFraction },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
-                                    .clip(CircleShape)
+                                    .clip(CircleShape),
+                                color = if (vol.usedFraction >= 0.90f) glass.statusWarn else MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "${FileFormatting.formatFileSize(vol.usedBytes)} used • ${FileFormatting.formatFileSize(vol.availableBytes)} free / ${FileFormatting.formatFileSize(vol.totalBytes)}",
+                                text = "Used: ${FileFormatting.formatFileSize(vol.usedBytes)} ($pct%) • Free: ${FileFormatting.formatFileSize(vol.availableBytes)} / ${FileFormatting.formatFileSize(vol.totalBytes)}",
                                 style = TelemetryMonoSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
+                        HorizontalDivider(color = glass.hairlineBorder)
+                        CompatibilityMatrixBlock(report = compat)
                     }
                 }
             }
 
-            // Live USB OTG Hardware Devices (Mass Storage / MTP / PTP / Hub) — full VID:PID bus telemetry in Advanced Mode
-            if (showUsbBusDiagnostics) {
-                usbDevices.forEach { dev ->
+            // Tier-3 Mounted USB OTG & Virtual Sandbox Partitions (with Live Capacity + Compatibility + Safe Eject)
+            mountedUsbPartitions.forEach { part ->
+                MountedUsbCompatibilityCard(
+                    partition = part,
+                    onOpenPartition = onOpenMountedUsbPartition,
+                    onSafelyEject = onSafelyEjectUsb
+                )
+            }
+
+            // Live Physical USB OTG Hardware Devices — Direct Tier-3 Mount CTA + Diagnostics
+            usbDevices.forEach { dev ->
+                val alreadyMounted = mountedUsbPartitions.any { it.deviceId == dev.deviceId }
+                if (showUsbBusDiagnostics || (dev.isMassStorage && !alreadyMounted)) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.small,
@@ -654,7 +720,7 @@ private fun ExternalStorageSectionCard(
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = "${dev.productName} (${dev.vidPidTag})",
@@ -667,6 +733,24 @@ private fun ExternalStorageSectionCard(
                                 style = TelemetryMonoSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (dev.isMassStorage && !alreadyMounted) {
+                                Button(
+                                    onClick = { onMountDirectUsb(dev.deviceId) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .tvFocusOutline(RoundedCornerShape(24.dp))
+                                        .testTag("home_mount_direct_usb_${dev.deviceId}")
+                                ) {
+                                    Icon(CyberIcons.Usb, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "MOUNT DIRECT USB OTG (NTFS / exFAT / FAT32)",
+                                        style = TelemetryMonoSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -678,7 +762,9 @@ private fun ExternalStorageSectionCard(
                     items(savedOtgRoots, key = { it.uriString }) { root ->
                         OutlinedButton(
                             onClick = { onOpenSavedRoot(root) },
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier
+                                .height(48.dp)
+                                .tvFocusOutline(RoundedCornerShape(24.dp))
                         ) {
                             Icon(CyberIcons.Usb, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -693,6 +779,7 @@ private fun ExternalStorageSectionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
+                    .tvFocusOutline(RoundedCornerShape(24.dp))
                     .testTag("home_mount_external_saf_button")
             ) {
                 Icon(CyberIcons.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -703,6 +790,12 @@ private fun ExternalStorageSectionCard(
                     fontWeight = FontWeight.Bold
                 )
             }
+
+            // Toggleable Virtual OTG Test Sandbox (AI Studio Emulator / Preview Mode)
+            VirtualOtgSandboxToggleRow(
+                enabled = isVirtualSandboxEnabled,
+                onToggle = onToggleVirtualSandbox
+            )
         }
     }
 }

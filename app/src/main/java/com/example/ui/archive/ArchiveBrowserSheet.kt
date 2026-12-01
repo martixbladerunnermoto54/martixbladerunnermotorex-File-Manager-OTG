@@ -83,12 +83,14 @@ fun ArchiveBrowserSheet(
     onClearSelection: () -> Unit,
     onSelectAllEntries: () -> Unit,
     onTestIntegrity: () -> Unit,
-    onExtractHere: (selectedOnly: Boolean) -> Unit,
-    onExtractToSubfolder: (selectedOnly: Boolean) -> Unit,
+    onExtractHere: (selectedOnly: Boolean, password: CharArray?) -> Unit,
+    onExtractToSubfolder: (selectedOnly: Boolean, password: CharArray?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val glass = LocalCyberGlass.current
+    var pendingPasswordExtract by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) } // (toSubfolder, selectedOnly)
+    var passwordInput by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -186,6 +188,39 @@ fun ArchiveBrowserSheet(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
+                    }
+                }
+
+                // Encrypted ZIP status banner
+                if (inspection?.hasUnsupportedWinZipAes == true) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = glass.statusWarnBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("archive_aes_unsupported_banner")
+                    ) {
+                        Text(
+                            text = "⚠ WinZip AES encryption detected. The offline pure-Kotlin engine supports standard PKWARE password ZIPs, not WinZip AES.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else if (inspection?.requiresPassword == true) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("archive_password_required_banner")
+                    ) {
+                        Text(
+                            text = "🔒 Password-protected PKWARE ZIP detected. You will be prompted for the password in memory when extracting (never saved to disk).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
                     }
                 }
 
@@ -350,9 +385,18 @@ fun ArchiveBrowserSheet(
                                 }
                             }
                             if (caps.canExtract) {
+                                val needsPwd = inspection.requiresPassword
+                                val blockedAes = inspection.hasUnsupportedWinZipAes
                                 OutlinedButton(
-                                    onClick = { onExtractHere(hasSelection) },
-                                    enabled = canWriteCurrentDir,
+                                    onClick = {
+                                        if (needsPwd) {
+                                            passwordInput = ""
+                                            pendingPasswordExtract = false to hasSelection
+                                        } else {
+                                            onExtractHere(hasSelection, null)
+                                        }
+                                    },
+                                    enabled = canWriteCurrentDir && !blockedAes,
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("archive_extract_here_button")
@@ -362,17 +406,30 @@ fun ArchiveBrowserSheet(
                             }
                         }
                         if (caps.canExtract) {
+                            val needsPwd = inspection.requiresPassword
+                            val blockedAes = inspection.hasUnsupportedWinZipAes
                             Button(
-                                onClick = { onExtractToSubfolder(hasSelection) },
-                                enabled = canWriteCurrentDir,
+                                onClick = {
+                                    if (needsPwd) {
+                                        passwordInput = ""
+                                        pendingPasswordExtract = true to hasSelection
+                                    } else {
+                                        onExtractToSubfolder(hasSelection, null)
+                                    }
+                                },
+                                enabled = canWriteCurrentDir && !blockedAes,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("archive_extract_subfolder_button")
                             ) {
                                 Text(
-                                    if (!canWriteCurrentDir) "Destination Read-Only"
-                                    else if (hasSelection) "Extract ${state.selectedEntryPaths.size} Selected to Folder"
-                                    else "Extract All to Subfolder"
+                                    when {
+                                        !canWriteCurrentDir -> "Destination Read-Only"
+                                        blockedAes -> "WinZip AES Unsupported"
+                                        needsPwd -> "Unlock & Extract Encrypted ZIP"
+                                        hasSelection -> "Extract ${state.selectedEntryPaths.size} Selected to Folder"
+                                        else -> "Extract All to Subfolder"
+                                    }
                                 )
                             }
                         }
@@ -386,6 +443,63 @@ fun ArchiveBrowserSheet(
                 }
             }
         }
+    }
+
+    pendingPasswordExtract?.let { (toSubfolder, selectedOnly) ->
+        AlertDialog(
+            onDismissRequest = {
+                passwordInput = ""
+                pendingPasswordExtract = null
+            },
+            title = { Text("Enter ZIP Password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Password is held strictly in memory for this extraction and never written to disk.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        singleLine = true,
+                        label = { Text("Archive password") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("archive_password_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pwdChars = passwordInput.toCharArray()
+                        passwordInput = ""
+                        pendingPasswordExtract = null
+                        if (toSubfolder) {
+                            onExtractToSubfolder(selectedOnly, pwdChars)
+                        } else {
+                            onExtractHere(selectedOnly, pwdChars)
+                        }
+                    },
+                    enabled = passwordInput.isNotEmpty(),
+                    modifier = Modifier.testTag("archive_password_confirm_button")
+                ) {
+                    Text("Unlock & Extract")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        passwordInput = ""
+                        pendingPasswordExtract = null
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
