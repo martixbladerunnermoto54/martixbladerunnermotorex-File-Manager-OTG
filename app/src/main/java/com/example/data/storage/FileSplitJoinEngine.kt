@@ -133,12 +133,15 @@ object FileSplitJoinCore {
 }
 
 /**
- * Android `file://` + SAF `content://` File Split & Join engine with automatic partial cleanup.
+ * Android `file://`, SAF `content://`, and Tier-3 `usb://` File Split & Join engine with automatic partial cleanup.
  */
 class FileSplitJoinEngine(
-    private val context: Context
+    context: Context,
+    private val openCustomInputStream: ((Uri) -> InputStream?)? = null,
+    private val usbBlockEngine: UsbBlockStorageEngine? = null
 ) {
-    private val resolver get() = context.contentResolver
+    private val appContext: Context = context.applicationContext
+    private val resolver get() = appContext.contentResolver
 
     suspend fun splitFile(
         source: FileItem,
@@ -146,7 +149,8 @@ class FileSplitJoinEngine(
         chunkSizeBytes: Long,
         onProgress: (partIndex: Int, bytesWritten: Long) -> Unit = { _, _ -> }
     ): Result<Int> = withContext(Dispatchers.IO) {
-        val createdCleanups = mutableListOf<() -> Unit>()
+        val createdCleanups = mutableListOf<suspend () -> Unit>()
+        val createdCommits = mutableListOf<suspend () -> Unit>()
         try {
             val existingNamesCache = loadExistingNames(destinationDirUri).toMutableSet()
             val parts = openInput(source.uri).use { input ->
@@ -158,10 +162,14 @@ class FileSplitJoinEngine(
                         val handle = createOutputFile(destinationDirUri, partName, existingNamesCache)
                         existingNamesCache.add(handle.finalName)
                         createdCleanups.add(handle.delete)
+                        createdCommits.add(handle.commit)
                         handle.openOutput()
                     },
                     onProgress = onProgress
                 )
+            }
+            for (commitFn in createdCommits) {
+                commitFn()
             }
             Result.success(parts)
         } catch (ce: CancellationException) {
@@ -191,6 +199,7 @@ class FileSplitJoinEngine(
                     onProgress = onProgress
                 )
             }
+            handle.commit()
             Result.success(handle.finalName)
         } catch (ce: CancellationException) {
             runCatching { handle.delete() }
@@ -202,6 +211,7 @@ class FileSplitJoinEngine(
     }
 
     private fun openInput(uri: Uri): InputStream {
+        openCustomInputStream?.invoke(uri)?.let { return it }
         return if (uri.scheme == "file") {
             FileInputStream(File(uri.path ?: throw IOException("Invalid file URI.")))
         } else {
@@ -212,53 +222,88 @@ class FileSplitJoinEngine(
     private data class OutputHandle(
         val finalName: String,
         val openOutput: () -> OutputStream,
-        val delete: () -> Unit
+        val commit: suspend () -> Unit = {},
+        val delete: suspend () -> Unit
     )
 
-    private fun loadExistingNames(destinationDirUri: Uri): Set<String> {
-        return if (destinationDirUri.scheme == "file") {
-            val dir = File(destinationDirUri.path ?: return emptySet())
-            dir.list()?.toSet().orEmpty()
-        } else {
-            val dir = DocumentFile.fromTreeUri(context, destinationDirUri)
-                ?: DocumentFile.fromSingleUri(context, destinationDirUri)
-                ?: return emptySet()
-            dir.listFiles().mapNotNull { it.name }.toSet()
+    private suspend fun loadExistingNames(destinationDirUri: Uri): Set<String> {
+        return when (destinationDirUri.scheme) {
+            "file" -> {
+                val dir = File(destinationDirUri.path ?: return emptySet())
+                dir.list()?.toSet().orEmpty()
+            }
+            UsbBlockStorageEngine.USB_SCHEME -> {
+                usbBlockEngine?.listDirectoryNames(destinationDirUri).orEmpty()
+            }
+            else -> {
+                val dir = DocumentFile.fromTreeUri(appContext, destinationDirUri)
+                    ?: DocumentFile.fromSingleUri(appContext, destinationDirUri)
+                    ?: return emptySet()
+                dir.listFiles().mapNotNull { it.name }.toSet()
+            }
         }
     }
 
-    private fun createOutputFile(
+    private suspend fun createOutputFile(
         destinationDirUri: Uri,
         desiredName: String,
         cachedExistingNames: Set<String>? = null
     ): OutputHandle {
-        return if (destinationDirUri.scheme == "file") {
-            val dir = File(destinationDirUri.path ?: throw IOException("Invalid destination path."))
-            if (!dir.exists() && !dir.mkdirs()) throw IOException("Destination folder is not writable.")
-            val existing = cachedExistingNames ?: dir.list()?.toSet().orEmpty()
-            val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
-            val file = File(dir, unique)
-            OutputHandle(
-                finalName = unique,
-                openOutput = { FileOutputStream(file) },
-                delete = { if (file.exists()) file.delete() }
-            )
-        } else {
-            val dir = DocumentFile.fromTreeUri(context, destinationDirUri)
-                ?: DocumentFile.fromSingleUri(context, destinationDirUri)
-                ?: throw IOException("Unable to access SAF destination folder.")
-            val existing = cachedExistingNames ?: dir.listFiles().mapNotNull { it.name }.toSet()
-            val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
-            val created = dir.createFile("application/octet-stream", unique)
-                ?: throw IOException("Unable to create \"$unique\" on SAF storage.")
-            OutputHandle(
-                finalName = created.name ?: unique,
-                openOutput = {
-                    resolver.openOutputStream(created.uri, "wt")
-                        ?: throw IOException("Unable to open write stream for \"$unique\".")
-                },
-                delete = { created.delete() }
-            )
+        return when (destinationDirUri.scheme) {
+            "file" -> {
+                val dir = File(destinationDirUri.path ?: throw IOException("Invalid destination path."))
+                if (!dir.exists() && !dir.mkdirs()) throw IOException("Destination folder is not writable.")
+                val existing = cachedExistingNames ?: dir.list()?.toSet().orEmpty()
+                val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
+                val file = File(dir, unique)
+                OutputHandle(
+                    finalName = unique,
+                    openOutput = { FileOutputStream(file) },
+                    delete = { if (file.exists()) file.delete() }
+                )
+            }
+            UsbBlockStorageEngine.USB_SCHEME -> {
+                val usb = usbBlockEngine
+                    ?: throw IOException("Direct USB OTG storage engine is unavailable for split/join output.")
+                val existing = cachedExistingNames ?: usb.listDirectoryNames(destinationDirUri)
+                val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
+                val tempStage = File(appContext.cacheDir, "split_usb_${System.nanoTime()}.tmp")
+                OutputHandle(
+                    finalName = unique,
+                    openOutput = { FileOutputStream(tempStage) },
+                    commit = {
+                        try {
+                            val len = tempStage.length()
+                            BufferedInputStream(FileInputStream(tempStage), 65_536).use { input ->
+                                usb.writeStreamToUsb(destinationDirUri, unique, input, len)
+                            }
+                        } finally {
+                            runCatching { tempStage.delete() }
+                        }
+                    },
+                    delete = {
+                        runCatching { tempStage.delete() }
+                        runCatching { usb.deleteEntryAt(destinationDirUri, unique) }
+                    }
+                )
+            }
+            else -> {
+                val dir = DocumentFile.fromTreeUri(appContext, destinationDirUri)
+                    ?: DocumentFile.fromSingleUri(appContext, destinationDirUri)
+                    ?: throw IOException("Unable to access SAF destination folder.")
+                val existing = cachedExistingNames ?: dir.listFiles().mapNotNull { it.name }.toSet()
+                val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
+                val created = dir.createFile("application/octet-stream", unique)
+                    ?: throw IOException("Unable to create \"$unique\" on SAF storage.")
+                OutputHandle(
+                    finalName = created.name ?: unique,
+                    openOutput = {
+                        resolver.openOutputStream(created.uri, "wt")
+                            ?: throw IOException("Unable to open write stream for \"$unique\".")
+                    },
+                    delete = { created.delete() }
+                )
+            }
         }
     }
 }

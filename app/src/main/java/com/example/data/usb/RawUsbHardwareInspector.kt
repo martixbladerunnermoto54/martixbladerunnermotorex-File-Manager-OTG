@@ -81,22 +81,24 @@ data class UsbHardwareTelemetry(
  *   on Android 12+ and `0` on older SDKs.
  */
 class RawUsbHardwareInspector(
-    private val context: Context,
+    context: Context,
     val rawBlockBridge: RawBlockBridge = PureKotlinUsbBlockBridge(),
     private val onUsbAttached: (UsbHardwareTelemetry) -> Unit,
-    private val onUsbDetached: (String) -> Unit,
+    private val onUsbDetached: (deviceId: Int?, label: String) -> Unit,
     private val onUsbPermissionResult: (deviceName: String, granted: Boolean) -> Unit = { _, _ -> }
 ) {
+    private val appContext: Context = context.applicationContext
+
     private val usbManager: UsbManager? =
-        context.getSystemService(Context.USB_SERVICE) as? UsbManager
+        appContext.getSystemService(Context.USB_SERVICE) as? UsbManager
 
     val isUsbHostSupported: Boolean =
-        context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
+        appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
 
     private val _connectedDevices = MutableStateFlow<List<UsbHardwareTelemetry>>(emptyList())
     val connectedDevices: StateFlow<List<UsbHardwareTelemetry>> = _connectedDevices.asStateFlow()
 
-    private val usbPermissionAction: String = "${context.packageName}.USB_PERMISSION"
+    private val usbPermissionAction: String = "${appContext.packageName}.USB_PERMISSION"
     private val isRegistered = AtomicBoolean(false)
 
     private val usbReceiver = object : BroadcastReceiver() {
@@ -114,7 +116,7 @@ class RawUsbHardwareInspector(
                         ?: device?.deviceName
                         ?: "USB OTG Device"
                     refreshDevices()
-                    onUsbDetached(label)
+                    onUsbDetached(device?.deviceId, label)
                 }
 
                 usbPermissionAction -> {
@@ -140,7 +142,7 @@ class RawUsbHardwareInspector(
         }
         try {
             ContextCompat.registerReceiver(
-                context,
+                appContext,
                 usbReceiver,
                 filter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
@@ -153,7 +155,7 @@ class RawUsbHardwareInspector(
     fun stopMonitoring() {
         if (!isRegistered.compareAndSet(true, false)) return
         try {
-            context.unregisterReceiver(usbReceiver)
+            appContext.unregisterReceiver(usbReceiver)
         } catch (_: IllegalArgumentException) {
             // Already unregistered
         }
@@ -183,6 +185,9 @@ class RawUsbHardwareInspector(
             val device = manager.deviceList.values.firstOrNull { it.deviceId == deviceId } ?: return false
             if (manager.hasPermission(device)) {
                 refreshDevices()
+                val label = runCatching { device.productName?.takeIf { it.isNotBlank() } }.getOrNull()
+                    ?: device.deviceName
+                onUsbPermissionResult(label, true)
                 return true
             }
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -190,8 +195,8 @@ class RawUsbHardwareInspector(
             } else {
                 PendingIntent.FLAG_UPDATE_CURRENT
             }
-            val permIntent = Intent(usbPermissionAction).setPackage(context.packageName)
-            val pendingIntent = PendingIntent.getBroadcast(context, deviceId, permIntent, flags)
+            val permIntent = Intent(usbPermissionAction).setPackage(appContext.packageName)
+            val pendingIntent = PendingIntent.getBroadcast(appContext, deviceId, permIntent, flags)
             manager.requestPermission(device, pendingIntent)
             true
         } catch (_: Exception) {

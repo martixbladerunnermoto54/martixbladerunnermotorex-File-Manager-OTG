@@ -68,10 +68,16 @@ class StorageDiscoveryController(
             }
             onNotice("OTG CONNECTED: ${info.productName} (${info.deviceRole.label})")
         },
-        onUsbDetached = { label ->
+        onUsbDetached = { detachedDeviceId, label ->
             volumeMonitor.refreshNow()
             onNotice("OTG DETACHED: $label")
-            scope.launch { usbBlockEngine.ejectAllPhysicalDevices() }
+            scope.launch {
+                if (detachedDeviceId != null) {
+                    usbBlockEngine.ejectDevice(detachedDeviceId)
+                } else {
+                    usbBlockEngine.ejectAllPhysicalDevices()
+                }
+            }
             val hadActiveTransfer = onUsbDetachedCancelTransfers()
             if (isViewingOtgTab() || hadActiveTransfer) {
                 _storageRecoveryBanner.value = StorageRecoveryBannerState(

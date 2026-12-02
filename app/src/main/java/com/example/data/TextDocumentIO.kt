@@ -12,6 +12,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.charset.Charset
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
@@ -41,21 +42,25 @@ object TextSearchHelper {
 
 /**
  * Safe text document reader & atomic writer supporting UTF-8 / ISO-8859-1 / UTF-16 across
- * both `file://` and SAF `content://` storage providers.
+ * `file://`, SAF `content://`, and Tier-3 `usb://` storage providers.
  */
 class TextDocumentIO(
-    private val context: Context
+    context: Context,
+    private val openCustomInputStream: ((Uri) -> InputStream?)? = null,
+    private val saveCustomBytes: (suspend (Uri, ByteArray) -> Boolean)? = null
 ) {
+    private val appContext: Context = context.applicationContext
+
     suspend fun readText(
         uri: Uri,
         encoding: TextEncoding = TextEncoding.UTF_8,
         maxBytes: Int = 2 * 1024 * 1024
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val stream = if (uri.scheme == "file") {
+            val stream = openCustomInputStream?.invoke(uri) ?: if (uri.scheme == "file") {
                 FileInputStream(File(uri.path ?: throw IOException("Invalid file path.")))
             } else {
-                context.contentResolver.openInputStream(uri)
+                appContext.contentResolver.openInputStream(uri)
                     ?: throw IOException("Unable to read text file.")
             }
             val out = ByteArrayOutputStream()
@@ -85,6 +90,7 @@ class TextDocumentIO(
      *   rename-over-target first, and never deletes the staged temp file if replacement fails
      *   after deleting the original.
      * - For `content://` (SAF): opens `"wt"` truncate stream and flushes safely.
+     * - For `usb://` (Tier-3 Direct USB): delegates to [saveCustomBytes] when provided.
      */
     suspend fun saveText(
         uri: Uri,
@@ -97,8 +103,10 @@ class TextDocumentIO(
             if (uri.scheme == "file") {
                 val target = File(uri.path ?: throw IOException("Invalid file path."))
                 saveLocalFileAtomically(target, bytes)
+            } else if (saveCustomBytes != null && saveCustomBytes.invoke(uri, bytes)) {
+                // Saved cleanly via custom Tier-3 USB provider
             } else {
-                val out = context.contentResolver.openOutputStream(uri, "wt")
+                val out = appContext.contentResolver.openOutputStream(uri, "wt")
                     ?: throw IOException("File is read-only or SAF write permission is unavailable.")
                 out.use {
                     it.write(bytes)

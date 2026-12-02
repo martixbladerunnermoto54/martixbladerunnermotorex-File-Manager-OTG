@@ -9,7 +9,6 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
 import android.util.LruCache
-import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.example.data.FileFormatting
 import com.example.data.FileHashes
@@ -33,7 +32,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -47,7 +45,9 @@ import kotlin.coroutines.coroutineContext
  * Strictly zero hardcoded `/storage/` paths, zero root, zero main-thread I/O, 64 KB buffered
  * streaming for 4 GB+ safety, and automatic partial-file cleanup on failure/cancellation.
  */
-class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
+class LocalFileStorageEngine(context: Context) : OtgVolumeEngine {
+
+    private val appContext = context.applicationContext
 
     private val thumbnailCache = object : LruCache<String, Bitmap>(MAX_THUMBNAIL_CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
@@ -96,7 +96,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun listFiles(directoryUri: Uri): Result<List<FileItem>> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val dir = uriToFile(directoryUri)
                 ?: throw IOException("Invalid local storage directory.")
             if (!dir.exists() || !dir.isDirectory) {
@@ -148,7 +148,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
 
     override suspend fun createDirectory(parentUri: Uri, rawName: String): Result<String> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            StorageSafetyHelpers.runSuspendCatching {
                 val parent = uriToFile(parentUri) ?: throw IOException("Parent folder unavailable.")
                 val safeName = FileFormatting.sanitizeName(rawName, "New_Folder")
                 val target = File(parent, safeName)
@@ -163,11 +163,11 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         rawName: String,
         initialContent: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val parent = uriToFile(parentUri) ?: throw IOException("Parent folder unavailable.")
             val baseSafe = FileFormatting.sanitizeName(rawName, "note.txt")
             val finalName = if (baseSafe.contains('.')) baseSafe else "$baseSafe.txt"
-            val target = resolveUniqueFile(parent, finalName)
+            val target = StorageSafetyHelpers.resolveUniqueLocalFile(parent, finalName)
             if (!target.createNewFile()) throw IOException("Could not create \"${target.name}\".")
             if (initialContent.isNotEmpty()) {
                 BufferedOutputStream(FileOutputStream(target), BUFFER_SIZE_BYTES).use { out ->
@@ -181,7 +181,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
 
     override suspend fun rename(itemUri: Uri, newRawName: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            StorageSafetyHelpers.runSuspendCatching {
                 val source = uriToFile(itemUri) ?: throw IOException("Item unavailable.")
                 val parent = source.parentFile ?: throw IOException("Parent directory unavailable.")
                 val safeName = FileFormatting.sanitizeName(newRawName)
@@ -198,7 +198,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         suffix: String,
         appendCounter: Boolean
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             var count = 0
             items.forEachIndexed { idx, item ->
                 coroutineContext.ensureActive()
@@ -222,7 +222,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun delete(items: List<FileItem>): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             var deleted = 0
             for (item in items) {
                 coroutineContext.ensureActive()
@@ -251,7 +251,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         mode: TransferMode,
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val destDir = uriToFile(destinationDirUri)
                 ?: throw IOException("Destination folder unavailable.")
             if (!destDir.exists() || !destDir.isDirectory || !destDir.canWrite()) {
@@ -290,10 +290,17 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                 )
             }
 
+            val visitedSourceDirs = HashSet<String>()
+
             suspend fun transferRecursive(src: File, targetParent: File) {
                 coroutineContext.ensureActive()
                 val safeName = FileFormatting.sanitizeName(src.name)
                 if (src.isDirectory) {
+                    if (StorageSafetyHelpers.isSameOrDescendantLocalDir(src, targetParent)) {
+                        throw IOException("Cannot transfer folder \"$safeName\" into itself or a subfolder.")
+                    }
+                    val canonical = runCatching { src.canonicalPath }.getOrDefault(src.absolutePath)
+                    if (!visitedSourceDirs.add(canonical)) return
                     val subDir = File(targetParent, safeName)
                     if (!subDir.exists() && !subDir.mkdirs()) {
                         throw IOException("Unable to create subfolder \"$safeName\".")
@@ -304,28 +311,31 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                 }
 
                 emitProgress(safeName)
-                val finalDest = resolveUniqueFile(targetParent, safeName)
-                // Write to a temporary sibling file first so an interrupted transfer never corrupts an existing file
-                val tempDest = File(targetParent, ".${finalDest.name}.bladerunner_tmp")
+                val finalDest = StorageSafetyHelpers.resolveUniqueLocalFile(targetParent, safeName)
+                // Write to a unique temporary sibling file first so an interrupted transfer never corrupts an existing file
+                val tempDest = File(targetParent, ".${finalDest.name}.${System.nanoTime()}.bladerunner_tmp")
                 val buffer = ByteArray(BUFFER_SIZE_BYTES)
                 var lastEmitMs = 0L
 
                 try {
                     BufferedInputStream(FileInputStream(src), BUFFER_SIZE_BYTES).use { bis ->
-                        BufferedOutputStream(FileOutputStream(tempDest), BUFFER_SIZE_BYTES).use { bos ->
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val read = bis.read(buffer)
-                                if (read <= 0) break
-                                bos.write(buffer, 0, read)
-                                bytesTransferred += read
-                                val now = SystemClock.elapsedRealtime()
-                                if (now - lastEmitMs >= 150L) {
-                                    lastEmitMs = now
-                                    emitProgress(safeName)
+                        FileOutputStream(tempDest).use { rawFos ->
+                            BufferedOutputStream(rawFos, BUFFER_SIZE_BYTES).use { bos ->
+                                while (true) {
+                                    coroutineContext.ensureActive()
+                                    val read = bis.read(buffer)
+                                    if (read <= 0) break
+                                    bos.write(buffer, 0, read)
+                                    bytesTransferred += read
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastEmitMs >= 150L) {
+                                        lastEmitMs = now
+                                        emitProgress(safeName)
+                                    }
                                 }
+                                bos.flush()
+                                runCatching { rawFos.fd.sync() }
                             }
-                            bos.flush()
                         }
                     }
                     if (!tempDest.renameTo(finalDest)) {
@@ -357,11 +367,12 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         archiveRawName: String,
         onProgress: (TransferProgressState) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val destDir = uriToFile(destinationDirUri) ?: throw IOException("Destination folder unavailable.")
             val cleanBase = FileFormatting.sanitizeName(archiveRawName, "archive")
             val zipFileName = if (cleanBase.endsWith(".zip", ignoreCase = true)) cleanBase else "$cleanBase.zip"
-            val zipFile = resolveUniqueFile(destDir, zipFileName)
+            val zipFile = StorageSafetyHelpers.resolveUniqueLocalFile(destDir, zipFileName)
+            val zipCanonical = runCatching { zipFile.canonicalPath }.getOrDefault(zipFile.absolutePath)
             val sources = items.mapNotNull { uriToFile(it.uri) }
             val (totalFilesRaw, totalBytes) = calculateRecursiveStats(sources)
             val totalFiles = totalFilesRaw.coerceAtLeast(1)
@@ -397,12 +408,16 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
             try {
                 val buffer = ByteArray(BUFFER_SIZE_BYTES)
                 var lastEmitMs = 0L
+                val visitedDirs = HashSet<String>()
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile), BUFFER_SIZE_BYTES)).use { zos ->
                     suspend fun writeEntry(file: File, prefix: String) {
                         coroutineContext.ensureActive()
+                        val fileCanon = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                        if (fileCanon == zipCanonical) return
                         val safeName = FileFormatting.sanitizeName(file.name)
                         val entryPath = if (prefix.isEmpty()) safeName else "$prefix/$safeName"
                         if (file.isDirectory) {
+                            if (!visitedDirs.add(fileCanon)) return
                             val children = file.listFiles().orEmpty()
                             if (children.isEmpty()) {
                                 zos.putNextEntry(ZipEntry("$entryPath/"))
@@ -449,7 +464,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         destinationDirUri: Uri,
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val zipFile = uriToFile(zipItem.uri) ?: throw IOException("ZIP file unavailable.")
             val destRoot = uriToFile(destinationDirUri) ?: throw IOException("Destination folder unavailable.")
             val folderBase = FileFormatting.sanitizeName(zipItem.name.substringBeforeLast('.'), "extracted_archive")
@@ -509,7 +524,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                         target.mkdirs()
                     } else {
                         target.parentFile?.mkdirs()
-                        val uniqueOut = resolveUniqueFile(target.parentFile ?: extractTargetDir, target.name)
+                        val uniqueOut = StorageSafetyHelpers.resolveUniqueLocalFile(target.parentFile ?: extractTargetDir, target.name)
                         emitProgress(uniqueOut.name)
                         val compressedHint = entry.compressedSize
                         var entryBytes = 0L
@@ -546,7 +561,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun calculateFolderSize(dirUri: Uri): Result<FolderSizeStats> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val root = uriToFile(dirUri) ?: throw IOException("Folder unavailable.")
             var bytes = 0L
             var files = 0
@@ -562,7 +577,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                         walk(child)
                     } else {
                         files++
-                        bytes += child.length().coerceAtLeast(0L)
+                        bytes = TransferPreflightValidator.saturatedAdd(bytes, child.length().coerceAtLeast(0L))
                     }
                 }
             }
@@ -572,7 +587,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     }
 
     override suspend fun computeChecksums(fileUri: Uri): Result<FileHashes> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val file = uriToFile(fileUri) ?: throw IOException("File unavailable.")
             val md5 = MessageDigest.getInstance("MD5")
             val sha1 = MessageDigest.getInstance("SHA-1")
@@ -624,7 +639,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
         }
 
     override suspend fun readTextPreview(uri: Uri, maxBytes: Int): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val file = uriToFile(uri) ?: throw IOException("File unavailable.")
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
@@ -672,7 +687,7 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
     private fun toShareableContentUri(uri: Uri): Uri {
         val file = uriToFile(uri) ?: return uri
         return try {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
         } catch (_: IllegalArgumentException) {
             uri
         }
@@ -695,33 +710,14 @@ class LocalFileStorageEngine(private val context: Context) : OtgVolumeEngine {
                 f.listFiles()?.forEach { walk(it) }
             } else {
                 count++
-                bytes += f.length().coerceAtLeast(0L)
+                bytes = TransferPreflightValidator.saturatedAdd(bytes, f.length().coerceAtLeast(0L))
             }
         }
         files.forEach { walk(it) }
         return count to bytes
     }
 
-    private fun resolveUniqueFile(parent: File, desiredName: String): File {
-        val initial = File(parent, desiredName)
-        if (!initial.exists()) return initial
-        val dot = desiredName.lastIndexOf('.')
-        val base = if (dot > 0) desiredName.substring(0, dot) else desiredName
-        val ext = if (dot > 0) desiredName.substring(dot) else ""
-        var i = 1
-        while (i < 999) {
-            val candidate = File(parent, "$base ($i)$ext")
-            if (!candidate.exists()) return candidate
-            i++
-        }
-        return File(parent, "${base}_${System.currentTimeMillis()}$ext")
-    }
-
-    private fun guessMimeType(fileName: String): String {
-        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
-        if (ext.isEmpty()) return "application/octet-stream"
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-    }
+    private fun guessMimeType(fileName: String): String = StorageSafetyHelpers.guessMimeType(fileName)
 
     companion object {
         private const val BUFFER_SIZE_BYTES = 65536

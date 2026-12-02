@@ -1,21 +1,62 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# ==============================================================================
+# BladeRunner OTG — Production R8 / ProGuard Rules
+# ==============================================================================
+# Strict offline, pure-Kotlin Android OTG File Manager.
+# Guarantees safe shrinking & obfuscation (`isMinifyEnabled = true`,
+# `isShrinkResources = true`) without runtime reflection or enum-name breakage.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve readable stack traces without exposing build machine source paths
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Android entry points declared in AndroidManifest.xml
+-keep public class com.example.MainActivity { *; }
+-keep public class com.example.data.transfer.TransferForegroundService { *; }
+-keep public class com.example.data.storage.OtgStreamContentProvider { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Parcelable implementations & CREATOR fields
+-keepclassmembers class * implements android.os.Parcelable {
+    public static final ** CREATOR;
+}
+
+# Keep Kotlin Enum names & values for enums serialized by `.name` into DataStore
+# (TransferRecoveryStore, AppPreferencesRepository, ArchiveFormat, etc.)
+-keepclassmembers enum com.example.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep enum com.example.data.TransferMode { *; }
+-keep enum com.example.data.SortField { *; }
+-keep enum com.example.data.SortDirection { *; }
+-keep enum com.example.data.ViewMode { *; }
+-keep enum com.example.data.AppMode { *; }
+-keep enum com.example.data.TextEncoding { *; }
+-keep enum com.example.data.WorkspaceTab { *; }
+-keep enum com.example.data.transfer.TransferJobStatus { *; }
+-keep enum com.example.data.transfer.ConflictPolicy { *; }
+-keep enum com.example.data.archive.ArchiveFormat { *; }
+-keep enum com.example.data.archive.CompressionLevel { *; }
+-keep enum com.example.data.usb.UserspaceFsType { *; }
+-keep enum com.example.data.usb.PartitionScheme { *; }
+-keep enum com.example.ui.theme.ThemeMode { *; }
+-keep enum com.example.ui.theme.AppearanceMode { *; }
+-keep enum com.example.ui.dualpane.PaneSide { *; }
+
+# Kotlin Coroutines (ServiceLoader & volatile atomic updaters)
+-keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+-keepclassmembers class kotlinx.coroutines.** {
+    volatile <fields>;
+}
+-dontwarn kotlinx.coroutines.flow.**
+
+# AndroidX DataStore Preferences & DocumentFile
+-keep class androidx.datastore.preferences.** { *; }
+-keep class androidx.documentfile.provider.** { *; }
+
+# Strip debug/verbose Log calls in release builds if any transitive library emits them
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

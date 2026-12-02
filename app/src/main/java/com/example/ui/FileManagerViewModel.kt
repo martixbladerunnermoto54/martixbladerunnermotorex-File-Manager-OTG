@@ -66,8 +66,11 @@ import com.example.data.archive.CompressionLevel
 import com.example.data.search.FileSearchEngine
 import com.example.data.search.SearchQuerySpec
 import com.example.data.storage.FileSplitJoinEngine
+import com.example.data.storage.UsbBlockStorageEngine
 import com.example.data.usb.DeviceDiagnosticExporter
 import com.example.data.usb.UsbHardwareTelemetry
+import com.example.data.usb.parentPathOf
+import java.io.ByteArrayInputStream
 import com.example.ui.archive.ArchiveBrowserController
 import com.example.ui.archive.ArchiveBrowserUiState
 import com.example.ui.dualpane.DirectoryCompareUiState
@@ -202,8 +205,36 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val archiveEngine = ArchiveEngine(appContext, volumeEngine)
     private val fileSearchEngine = FileSearchEngine(volumeEngine)
     private val duplicateDetector = DuplicateDetector(appContext, volumeEngine)
-    private val splitJoinEngine = FileSplitJoinEngine(appContext)
-    private val textDocumentIO = TextDocumentIO(appContext)
+    private val splitJoinEngine = FileSplitJoinEngine(
+        context = appContext,
+        openCustomInputStream = storageRegistry.router::openInputStream,
+        usbBlockEngine = storageRegistry.router.usbEngine
+    )
+    private val textDocumentIO = TextDocumentIO(
+        context = appContext,
+        openCustomInputStream = storageRegistry.router::openInputStream,
+        saveCustomBytes = { uri, bytes ->
+            val parsed = UsbBlockStorageEngine.parseUsbUri(uri)
+            if (parsed == null) {
+                false
+            } else {
+                val parentPath = parentPathOf(parsed.path)
+                val fileName = parsed.path.substringAfterLast('/')
+                if (fileName.isBlank()) {
+                    false
+                } else {
+                    val parentUri = UsbBlockStorageEngine.buildUsbUri(parsed.deviceId, parsed.partitionIndex, parentPath)
+                    storageRegistry.router.usbEngine.writeStreamToUsb(
+                        parentDirUri = parentUri,
+                        fileName = fileName,
+                        inputStream = ByteArrayInputStream(bytes),
+                        expectedSizeBytes = bytes.size.toLong()
+                    )
+                    true
+                }
+            }
+        }
+    )
     private val mediaCodecInspector = MediaCodecInspector(appContext, storageRegistry.router::openInputStream)
     private val exifPrivacyInspector = ExifPrivacyInspector(appContext, storageRegistry.router::openInputStream)
     private val pdfAndApkInspector = PdfAndApkInspector(appContext, storageRegistry.router::openInputStream)

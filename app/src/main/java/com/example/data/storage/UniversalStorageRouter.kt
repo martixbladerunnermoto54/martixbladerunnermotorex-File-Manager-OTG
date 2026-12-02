@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
-import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.FileFormatting
 import com.example.data.FileHashes
@@ -26,7 +25,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -38,12 +36,13 @@ import kotlin.coroutines.coroutineContext
  * Bridges cross-provider transfers across all three tiers (`file://` <-> `content://` <-> `usb://`)
  * using bounded 64 KiB streaming buffers, atomic temp-file writes, and zero-loss move semantics.
  */
-class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
+class UniversalStorageRouter(context: Context) : OtgVolumeEngine {
 
-    private val safEngine = SafStorageEngine(context)
-    private val localEngine = LocalFileStorageEngine(context)
-    val usbEngine = UsbBlockStorageEngine(context)
-    private val resolver = context.contentResolver
+    private val appContext: Context = context.applicationContext
+    private val safEngine = SafStorageEngine(appContext)
+    private val localEngine = LocalFileStorageEngine(appContext)
+    val usbEngine = UsbBlockStorageEngine(appContext)
+    private val resolver = appContext.contentResolver
 
     private fun engineFor(uri: Uri): OtgVolumeEngine = when (uri.scheme) {
         "file" -> localEngine
@@ -180,14 +179,17 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
             val destScheme = destinationDirUri.scheme
             var countedFiles = 0
             var countedBytes = 0L
+            val countedDirs = HashSet<String>()
             suspend fun countRecursive(entry: FileItem) {
                 coroutineContext.ensureActive()
                 if (entry.isDirectory) {
+                    val key = entry.uri.toString()
+                    if (!countedDirs.add(key)) return
                     val children = listFiles(entry.uri).getOrDefault(emptyList())
                     for (child in children) countRecursive(child)
                 } else {
                     countedFiles++
-                    countedBytes += entry.sizeBytes.coerceAtLeast(0L)
+                    countedBytes = TransferPreflightValidator.saturatedAdd(countedBytes, entry.sizeBytes.coerceAtLeast(0L))
                 }
             }
             for (item in items) countRecursive(item)
@@ -196,6 +198,7 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
             val startMs = SystemClock.elapsedRealtime()
             var completedFiles = 0
             var bytesTransferred = 0L
+            val copiedDirs = HashSet<String>()
 
             fun emitProgress(currentName: String) {
                 val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
@@ -225,6 +228,10 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
                 val safeName = FileFormatting.sanitizeName(item.name)
 
                 if (item.isDirectory) {
+                    if (isSameOrDescendantTarget(item.uri, targetDirUri)) {
+                        throw IOException("Cannot transfer folder \"$safeName\" into itself.")
+                    }
+                    if (!copiedDirs.add(item.uri.toString())) return
                     val createdName = createDirectory(targetDirUri, safeName).getOrNull() ?: safeName
                     val childDestUri = findChildDirUri(targetDirUri, createdName)
                         ?: throw IOException("Unable to enter created folder \"$safeName\".")
@@ -249,25 +256,28 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
                     "file" -> {
                         val parentDir = localEngine.uriToFile(targetDirUri)
                             ?: throw IOException("Local destination folder unavailable.")
-                        val finalDest = uniqueLocalFile(parentDir, safeName)
-                        val tempDest = File(parentDir, ".${finalDest.name}.bladerunner_tmp")
+                        val finalDest = StorageSafetyHelpers.resolveUniqueLocalFile(parentDir, safeName)
+                        val tempDest = File(parentDir, ".${finalDest.name}.${System.nanoTime()}.bladerunner_tmp")
                         try {
                             openSrc().use { sourceStream ->
                                 BufferedInputStream(sourceStream, BUFFER_SIZE_BYTES).use { bis ->
-                                    BufferedOutputStream(FileOutputStream(tempDest), BUFFER_SIZE_BYTES).use { bos ->
-                                        while (true) {
-                                            coroutineContext.ensureActive()
-                                            val read = bis.read(buffer)
-                                            if (read <= 0) break
-                                            bos.write(buffer, 0, read)
-                                            bytesTransferred += read
-                                            val now = SystemClock.elapsedRealtime()
-                                            if (now - lastEmitMs >= 150L) {
-                                                lastEmitMs = now
-                                                emitProgress(safeName)
+                                    FileOutputStream(tempDest).use { rawFos ->
+                                        BufferedOutputStream(rawFos, BUFFER_SIZE_BYTES).use { bos ->
+                                            while (true) {
+                                                coroutineContext.ensureActive()
+                                                val read = bis.read(buffer)
+                                                if (read <= 0) break
+                                                bos.write(buffer, 0, read)
+                                                bytesTransferred = TransferPreflightValidator.saturatedAdd(bytesTransferred, read.toLong())
+                                                val now = SystemClock.elapsedRealtime()
+                                                if (now - lastEmitMs >= 150L) {
+                                                    lastEmitMs = now
+                                                    emitProgress(safeName)
+                                                }
                                             }
+                                            bos.flush()
                                         }
-                                        bos.flush()
+                                        runCatching { rawFos.fd.sync() }
                                     }
                                 }
                             }
@@ -311,10 +321,11 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
                     }
 
                     else -> {
-                        val destDocDir = DocumentFile.fromTreeUri(context, targetDirUri)
+                        val destDocDir = DocumentFile.fromTreeUri(appContext, targetDirUri)
                             ?: throw IOException("SAF destination folder unavailable.")
-                        val uniqueName = uniqueSafName(destDocDir, safeName)
-                        val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" } ?: guessMime(uniqueName)
+                        val uniqueName = StorageSafetyHelpers.resolveUniqueSafName(destDocDir, safeName)
+                        val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" }
+                            ?: StorageSafetyHelpers.guessMimeType(uniqueName)
                         val destDoc = destDocDir.createFile(mime, uniqueName)
                             ?: throw IOException("Cannot create \"$uniqueName\" on SAF volume.")
                         try {
@@ -395,6 +406,26 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
     override fun buildShareFileIntent(item: FileItem): Intent =
         engineFor(item.uri).buildShareFileIntent(item)
 
+    private fun isSameOrDescendantTarget(sourceDirUri: Uri, destDirUri: Uri): Boolean {
+        if (sourceDirUri == destDirUri) return true
+        if (sourceDirUri.scheme == "file" && destDirUri.scheme == "file") {
+            val src = localEngine.uriToFile(sourceDirUri) ?: return false
+            val dst = localEngine.uriToFile(destDirUri) ?: return false
+            return StorageSafetyHelpers.isSameOrDescendantLocalDir(src, dst)
+        }
+        if (sourceDirUri.scheme == UsbBlockStorageEngine.USB_SCHEME &&
+            destDirUri.scheme == UsbBlockStorageEngine.USB_SCHEME
+        ) {
+            val src = UsbBlockStorageEngine.parseUsbUri(sourceDirUri) ?: return false
+            val dst = UsbBlockStorageEngine.parseUsbUri(destDirUri) ?: return false
+            return StorageSafetyHelpers.isSameOrDescendantUsbPath(
+                src.deviceId, src.partitionIndex, src.path,
+                dst.deviceId, dst.partitionIndex, dst.path
+            )
+        }
+        return false
+    }
+
     private fun findChildDirUri(parentUri: Uri, childName: String): Uri? {
         return when (parentUri.scheme) {
             "file" -> {
@@ -408,44 +439,10 @@ class UniversalStorageRouter(private val context: Context) : OtgVolumeEngine {
                 UsbBlockStorageEngine.buildUsbUri(parsed.deviceId, parsed.partitionIndex, nextPath)
             }
             else -> {
-                val parentDoc = DocumentFile.fromTreeUri(context, parentUri) ?: return null
+                val parentDoc = DocumentFile.fromTreeUri(appContext, parentUri) ?: return null
                 parentDoc.findFile(childName)?.takeIf { it.isDirectory }?.uri
             }
         }
-    }
-
-    private fun uniqueLocalFile(parent: File, desiredName: String): File {
-        val initial = File(parent, desiredName)
-        if (!initial.exists()) return initial
-        val dot = desiredName.lastIndexOf('.')
-        val base = if (dot > 0) desiredName.substring(0, dot) else desiredName
-        val ext = if (dot > 0) desiredName.substring(dot) else ""
-        var i = 1
-        while (i < 999) {
-            val c = File(parent, "$base ($i)$ext")
-            if (!c.exists()) return c
-            i++
-        }
-        return File(parent, "${base}_${System.currentTimeMillis()}$ext")
-    }
-
-    private fun uniqueSafName(parent: DocumentFile, desiredName: String): String {
-        if (parent.findFile(desiredName) == null) return desiredName
-        val dot = desiredName.lastIndexOf('.')
-        val base = if (dot > 0) desiredName.substring(0, dot) else desiredName
-        val ext = if (dot > 0) desiredName.substring(dot) else ""
-        var i = 1
-        while (i < 999) {
-            val c = "$base ($i)$ext"
-            if (parent.findFile(c) == null) return c
-            i++
-        }
-        return "${base}_${System.currentTimeMillis()}$ext"
-    }
-
-    private fun guessMime(fileName: String): String {
-        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 
     companion object {

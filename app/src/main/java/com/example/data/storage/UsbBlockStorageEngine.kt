@@ -8,7 +8,6 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.net.Uri
 import android.os.SystemClock
-import android.webkit.MimeTypeMap
 import androidx.compose.runtime.Immutable
 import com.example.data.FileFormatting
 import com.example.data.FileHashes
@@ -18,6 +17,8 @@ import com.example.data.SavedFolderRoot
 import com.example.data.StorageUsageInfo
 import com.example.data.TransferMode
 import com.example.data.TransferProgressState
+import com.example.data.archive.ArchiveExtractionGuard
+import com.example.data.archive.ArchiveSecurityPolicy
 import com.example.data.usb.PartitionScheme
 import com.example.data.usb.PartitionTableParser
 import com.example.data.usb.PureKotlinUsbBlockBridge
@@ -35,7 +36,6 @@ import com.example.data.usb.UserspaceVolumeInfo
 import com.example.data.usb.VirtualSandboxFileSystem
 import com.example.data.usb.joinPath
 import com.example.data.usb.normalizePath
-import com.example.data.usb.parentPathOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -49,10 +49,12 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -91,9 +93,11 @@ data class MountedUsbPartitionSummary(
  * cards, and >4 GiB FAT32 warnings inside AI Studio's emulator even without physical USB hardware.
  */
 class UsbBlockStorageEngine(
-    private val context: Context,
+    context: Context,
     private val blockBridge: RawBlockBridge = PureKotlinUsbBlockBridge()
 ) : OtgVolumeEngine {
+
+    private val appContext: Context = context.applicationContext
 
     private data class MountedPartitionHandle(
         val deviceId: Int,
@@ -360,7 +364,7 @@ class UsbBlockStorageEngine(
      * and releases the underlying `UsbDeviceConnection`.
      */
     suspend fun ejectDevice(deviceId: Int): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             ejectDeviceInternal(deviceId)
             publishMountedSnapshot()
         }
@@ -418,20 +422,79 @@ class UsbBlockStorageEngine(
         return handle.fs.openInputStream(parsed.path)
     }
 
-    fun writeStreamToUsb(
+    suspend fun writeStreamToUsb(
         parentDirUri: Uri,
         fileName: String,
         inputStream: InputStream,
         expectedSizeBytes: Long,
         onBytesWritten: (Long) -> Unit = {}
-    ): UserspaceFsEntry {
+    ): UserspaceFsEntry = withContext(Dispatchers.IO) {
         val parsed = parseUsbUri(parentDirUri) ?: throw IOException("Invalid USB destination URI.")
-        val handle = sessions[parsed.deviceId]?.partitions?.get(parsed.partitionIndex)
-            ?: throw IOException("USB drive is no longer mounted.")
-        val written = handle.fs.writeFile(parsed.path, fileName, inputStream, expectedSizeBytes, onBytesWritten)
-        handle.fs.sync()
+        val devSession = sessions[parsed.deviceId] ?: throw IOException("USB drive is no longer mounted.")
+        val handle = devSession.partitions[parsed.partitionIndex]
+            ?: throw IOException("USB partition is no longer mounted.")
+        val written = devSession.mutex.withLock {
+            val entry = handle.fs.writeFile(parsed.path, fileName, inputStream, expectedSizeBytes, onBytesWritten)
+            handle.fs.sync()
+            entry
+        }
         publishMountedSnapshot()
-        return written
+        written
+    }
+
+    suspend fun ensureDirectoryPath(parentDirUri: Uri, segments: List<String>): Uri = withContext(Dispatchers.IO) {
+        val parsed = parseUsbUri(parentDirUri) ?: throw IOException("Invalid USB destination URI.")
+        val devSession = sessions[parsed.deviceId] ?: throw IOException("USB drive is no longer mounted.")
+        val handle = devSession.partitions[parsed.partitionIndex]
+            ?: throw IOException("USB partition is no longer mounted.")
+        val finalPath = devSession.mutex.withLock {
+            val path = ensureDirectoryPathLocked(handle.fs, parsed.path, segments)
+            handle.fs.sync()
+            path
+        }
+        publishMountedSnapshot()
+        buildUsbUri(parsed.deviceId, parsed.partitionIndex, finalPath)
+    }
+
+    suspend fun listDirectoryNames(dirUri: Uri): Set<String> = withContext(Dispatchers.IO) {
+        val parsed = parseUsbUri(dirUri) ?: return@withContext emptySet()
+        val devSession = sessions[parsed.deviceId] ?: return@withContext emptySet()
+        val handle = devSession.partitions[parsed.partitionIndex] ?: return@withContext emptySet()
+        devSession.mutex.withLock {
+            runCatching { handle.fs.listDirectory(parsed.path).map { it.name }.toSet() }
+                .getOrDefault(emptySet())
+        }
+    }
+
+    suspend fun deleteEntryAt(parentDirUri: Uri, fileName: String): Boolean = withContext(Dispatchers.IO) {
+        val parsed = parseUsbUri(parentDirUri) ?: return@withContext false
+        val devSession = sessions[parsed.deviceId] ?: return@withContext false
+        val handle = devSession.partitions[parsed.partitionIndex] ?: return@withContext false
+        val targetPath = joinPath(parsed.path, fileName)
+        val ok = devSession.mutex.withLock {
+            val res = handle.fs.delete(targetPath)
+            if (res) handle.fs.sync()
+            res
+        }
+        if (ok) publishMountedSnapshot()
+        ok
+    }
+
+    private fun ensureDirectoryPathLocked(
+        fs: UserspaceFileSystem,
+        basePath: String,
+        segments: List<String>
+    ): String {
+        var currentPath = normalizePath(basePath)
+        for (rawSeg in segments) {
+            val seg = FileFormatting.sanitizeName(rawSeg)
+            if (seg.isBlank()) continue
+            val existing = runCatching { fs.listDirectory(currentPath) }
+                .getOrDefault(emptyList())
+                .firstOrNull { it.isDirectory && it.name.equals(seg, ignoreCase = true) }
+            currentPath = existing?.path ?: fs.createDirectory(currentPath, seg).path
+        }
+        return currentPath
     }
 
     // ========================================================================
@@ -669,10 +732,27 @@ class UsbBlockStorageEngine(
             val totalFiles = items.size.coerceAtLeast(1)
             val startMs = SystemClock.elapsedRealtime()
             var bytesDone = 0L
+            val visitedSourcePaths = HashSet<String>()
 
             suspend fun copyRecursive(item: FileItem, targetPath: String) {
                 coroutineContext.ensureActive()
+                val srcParsed = parseUsbUri(item.uri) ?: throw IOException("Invalid USB source URI.")
+
                 if (item.isDirectory) {
+                    if (StorageSafetyHelpers.isSameOrDescendantUsbPath(
+                            srcDeviceId = srcParsed.deviceId,
+                            srcPartition = srcParsed.partitionIndex,
+                            srcPath = srcParsed.path,
+                            dstDeviceId = destParsed.deviceId,
+                            dstPartition = destParsed.partitionIndex,
+                            dstPath = targetPath
+                        )
+                    ) {
+                        throw IOException("Cannot transfer folder \"${item.name}\" into itself.")
+                    }
+                    val visitKey = "${srcParsed.deviceId}:${srcParsed.partitionIndex}:${srcParsed.path}"
+                    if (!visitedSourcePaths.add(visitKey)) return
+
                     val created = destSession.mutex.withLock {
                         destHandle.fs.createDirectory(targetPath, item.name)
                     }
@@ -684,38 +764,80 @@ class UsbBlockStorageEngine(
                     return
                 }
 
-                val srcParsed = parseUsbUri(item.uri) ?: throw IOException("Invalid USB source URI.")
                 val srcSession = sessions[srcParsed.deviceId] ?: throw IOException("Source USB drive ejected.")
                 val srcHandle = srcSession.partitions[srcParsed.partitionIndex] ?: throw IOException("Source partition missing.")
 
-                val srcBytes = srcSession.mutex.withLock {
-                    srcHandle.fs.openInputStream(srcParsed.path).use { input ->
+                val progressEmitter: (Long) -> Unit = { written ->
+                    val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                    val totalSoFar = TransferPreflightValidator.saturatedAdd(bytesDone, written)
+                    onProgress(
+                        TransferProgressState(
+                            isActive = true,
+                            mode = mode,
+                            currentFileName = item.name,
+                            completedFiles = completed,
+                            totalFiles = totalFiles,
+                            bytesTransferred = totalSoFar,
+                            totalBytes = maxOf(item.sizeBytes, totalSoFar),
+                            speedMBps = (totalSoFar / (elapsed / 1000.0)) / (1024.0 * 1024.0),
+                            elapsedMs = elapsed
+                        )
+                    )
+                }
+
+                val srcBytes = if (srcSession === destSession) {
+                    // Same USB device: Kotlin Mutex is non-reentrant, so stage safely to cacheDir first
+                    val stageFile = File(appContext.cacheDir, "usb_stage_${System.nanoTime()}.tmp")
+                    try {
+                        var stagedLen = 0L
+                        val buf = ByteArray(BUFFER_SIZE_BYTES)
+                        srcSession.mutex.withLock {
+                            srcHandle.fs.openInputStream(srcParsed.path).use { input ->
+                                BufferedOutputStream(FileOutputStream(stageFile), BUFFER_SIZE_BYTES).use { bos ->
+                                    while (true) {
+                                        coroutineContext.ensureActive()
+                                        val read = input.read(buf)
+                                        if (read <= 0) break
+                                        bos.write(buf, 0, read)
+                                        stagedLen += read
+                                    }
+                                    bos.flush()
+                                }
+                            }
+                        }
                         destSession.mutex.withLock {
-                            destHandle.fs.writeFile(
-                                parentPath = targetPath,
-                                name = item.name,
-                                inputStream = input,
-                                expectedSizeBytes = item.sizeBytes
-                            ) { written ->
-                                val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
-                                onProgress(
-                                    TransferProgressState(
-                                        isActive = true,
-                                        mode = mode,
-                                        currentFileName = item.name,
-                                        completedFiles = completed,
-                                        totalFiles = totalFiles,
-                                        bytesTransferred = bytesDone + written,
-                                        totalBytes = item.sizeBytes,
-                                        speedMBps = ((bytesDone + written) / (elapsed / 1000.0)) / (1024.0 * 1024.0),
-                                        elapsedMs = elapsed
-                                    )
+                            BufferedInputStream(FileInputStream(stageFile), BUFFER_SIZE_BYTES).use { stagedIn ->
+                                destHandle.fs.writeFile(
+                                    parentPath = targetPath,
+                                    name = item.name,
+                                    inputStream = stagedIn,
+                                    expectedSizeBytes = stagedLen,
+                                    onBytesWritten = progressEmitter
+                                )
+                            }
+                        }
+                    } finally {
+                        runCatching { stageFile.delete() }
+                    }
+                } else {
+                    // Distinct USB devices: lock in deterministic ascending deviceId order to prevent AB-BA deadlocks
+                    val firstSession = if (srcSession.deviceId < destSession.deviceId) srcSession else destSession
+                    val secondSession = if (srcSession.deviceId < destSession.deviceId) destSession else srcSession
+                    firstSession.mutex.withLock {
+                        secondSession.mutex.withLock {
+                            srcHandle.fs.openInputStream(srcParsed.path).use { input ->
+                                destHandle.fs.writeFile(
+                                    parentPath = targetPath,
+                                    name = item.name,
+                                    inputStream = input,
+                                    expectedSizeBytes = item.sizeBytes,
+                                    onBytesWritten = progressEmitter
                                 )
                             }
                         }
                     }
                 }
-                bytesDone += srcBytes.sizeBytes
+                bytesDone = TransferPreflightValidator.saturatedAdd(bytesDone, srcBytes.sizeBytes)
                 completed++
                 if (mode == TransferMode.MOVE) delete(listOf(item))
             }
@@ -739,6 +861,7 @@ class UsbBlockStorageEngine(
         archiveRawName: String,
         onProgress: (TransferProgressState) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
+        val tempZipFile = File(appContext.cacheDir, "usb_zip_create_${System.nanoTime()}.tmp")
         try {
             val destParsed = parseUsbUri(destinationDirUri) ?: throw IOException("Invalid USB destination URI.")
             val destSession = sessions[destParsed.deviceId] ?: throw IOException("USB drive ejected.")
@@ -746,22 +869,74 @@ class UsbBlockStorageEngine(
             val safeName = FileFormatting.sanitizeName(archiveRawName).let {
                 if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip"
             }
+            val outputKey = "${destParsed.deviceId}:${destParsed.partitionIndex}:${joinPath(destParsed.path, safeName)}"
+            val visitedDirs = HashSet<String>()
+            val buf = ByteArray(BUFFER_SIZE_BYTES)
+            val startMs = SystemClock.elapsedRealtime()
+            var bytesProcessed = 0L
+            var completedFiles = 0
 
-            val baos = ByteArrayOutputStream()
-            ZipOutputStream(BufferedOutputStream(baos, BUFFER_SIZE_BYTES)).use { zos ->
-                for (item in items) {
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZipFile), BUFFER_SIZE_BYTES)).use { zos ->
+                suspend fun addRecursive(item: FileItem, prefix: String) {
                     coroutineContext.ensureActive()
-                    if (!item.isDirectory) {
-                        val stream = openInputStream(item.uri) ?: continue
-                        zos.putNextEntry(ZipEntry(item.name))
-                        stream.use { input -> input.copyTo(zos, BUFFER_SIZE_BYTES) }
+                    val parsed = parseUsbUri(item.uri)
+                    val itemKey = parsed?.let { "${it.deviceId}:${it.partitionIndex}:${it.path}" }
+                    if (itemKey != null && itemKey == outputKey) return
+
+                    val entryName = if (prefix.isEmpty()) item.name else "$prefix/${item.name}"
+                    if (item.isDirectory) {
+                        if (itemKey != null && !visitedDirs.add(itemKey)) return
+                        zos.putNextEntry(ZipEntry("$entryName/"))
                         zos.closeEntry()
+                        val children = listFiles(item.uri).getOrDefault(emptyList())
+                        for (child in children) {
+                            addRecursive(child, entryName)
+                        }
+                    } else {
+                        val srcSession = parsed?.let { sessions[it.deviceId] }
+                        val srcHandle = parsed?.let { srcSession?.partitions?.get(it.partitionIndex) }
+                        if (srcSession == null || srcHandle == null) return
+                        zos.putNextEntry(ZipEntry(entryName))
+                        srcSession.mutex.withLock {
+                            srcHandle.fs.openInputStream(parsed.path).use { input ->
+                                while (true) {
+                                    coroutineContext.ensureActive()
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    zos.write(buf, 0, read)
+                                    bytesProcessed = TransferPreflightValidator.saturatedAdd(bytesProcessed, read.toLong())
+                                }
+                            }
+                        }
+                        zos.closeEntry()
+                        completedFiles++
+                        val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                        onProgress(
+                            TransferProgressState(
+                                isActive = true,
+                                mode = TransferMode.ZIP_COMPRESS,
+                                currentFileName = item.name,
+                                completedFiles = completedFiles,
+                                totalFiles = maxOf(items.size, completedFiles),
+                                bytesTransferred = bytesProcessed,
+                                totalBytes = bytesProcessed,
+                                speedMBps = (bytesProcessed / (1024.0 * 1024.0)) / (elapsed / 1000.0),
+                                elapsedMs = elapsed
+                            )
+                        )
                     }
                 }
+
+                for (item in items) {
+                    addRecursive(item, "")
+                }
             }
-            val zipBytes = baos.toByteArray()
+
+            val zipSize = tempZipFile.length()
             destSession.mutex.withLock {
-                destHandle.fs.writeFile(destParsed.path, safeName, ByteArrayInputStream(zipBytes), zipBytes.size.toLong())
+                BufferedInputStream(FileInputStream(tempZipFile), BUFFER_SIZE_BYTES).use { zipIn ->
+                    destHandle.fs.writeFile(destParsed.path, safeName, zipIn, zipSize)
+                }
                 destHandle.fs.sync()
             }
             publishMountedSnapshot()
@@ -770,6 +945,8 @@ class UsbBlockStorageEngine(
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
+        } finally {
+            runCatching { tempZipFile.delete() }
         }
     }
 
@@ -778,24 +955,100 @@ class UsbBlockStorageEngine(
         destinationDirUri: Uri,
         onProgress: (TransferProgressState) -> Unit
     ): Result<Int> = withContext(Dispatchers.IO) {
+        val tempZipSource = File(appContext.cacheDir, "usb_zip_src_${System.nanoTime()}.tmp")
         try {
             val destParsed = parseUsbUri(destinationDirUri) ?: throw IOException("Invalid USB destination URI.")
             val destSession = sessions[destParsed.deviceId] ?: throw IOException("USB drive ejected.")
             val destHandle = destSession.partitions[destParsed.partitionIndex] ?: throw IOException("Partition missing.")
-            val srcStream = openInputStream(zipItem.uri) ?: throw IOException("Unable to open ZIP stream on USB.")
+            val srcParsed = parseUsbUri(zipItem.uri) ?: throw IOException("Invalid USB ZIP URI.")
+            val srcSession = sessions[srcParsed.deviceId] ?: throw IOException("Source USB drive ejected.")
+            val srcHandle = srcSession.partitions[srcParsed.partitionIndex] ?: throw IOException("Source USB partition missing.")
+
+            // Stage source ZIP to cacheDir first so reading and writing on the same USB drive never deadlock or interleave SCSI BOT commands
+            val buf = ByteArray(BUFFER_SIZE_BYTES)
+            srcSession.mutex.withLock {
+                srcHandle.fs.openInputStream(srcParsed.path).use { rawIn ->
+                    BufferedOutputStream(FileOutputStream(tempZipSource), BUFFER_SIZE_BYTES).use { bos ->
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = rawIn.read(buf)
+                            if (n <= 0) break
+                            bos.write(buf, 0, n)
+                        }
+                        bos.flush()
+                    }
+                }
+            }
+
+            val guard = ArchiveExtractionGuard(ArchiveSecurityPolicy())
             var extracted = 0
-            srcStream.use { rawIn ->
-                ZipInputStream(BufferedInputStream(rawIn, BUFFER_SIZE_BYTES)).use { zis ->
+            var totalWritten = 0L
+            val startMs = SystemClock.elapsedRealtime()
+
+            BufferedInputStream(FileInputStream(tempZipSource), BUFFER_SIZE_BYTES).use { rawIn ->
+                ZipInputStream(rawIn).use { zis ->
                     while (true) {
                         coroutineContext.ensureActive()
                         val entry = zis.nextEntry ?: break
-                        val safeName = FileFormatting.sanitizeName(entry.name.substringAfterLast('/'))
-                        if (!entry.isDirectory && safeName.isNotBlank()) {
-                            val bytes = zis.readBytes()
+                        guard.recordEntryOpened()
+                        val validation = guard.validateEntryPath(entry.name)
+                        if (validation is com.example.data.archive.EntryValidationResult.Rejected) {
+                            throw com.example.data.archive.ArchiveSecurityException(
+                                validation.code,
+                                validation.reason
+                            )
+                        }
+                        val segments = (validation as com.example.data.archive.EntryValidationResult.Safe).segments
+                        if (entry.isDirectory) {
                             destSession.mutex.withLock {
-                                destHandle.fs.writeFile(destParsed.path, safeName, ByteArrayInputStream(bytes), bytes.size.toLong())
+                                ensureDirectoryPathLocked(destHandle.fs, destParsed.path, segments)
                             }
-                            extracted++
+                        } else if (segments.isNotEmpty()) {
+                            val parentSegments = if (segments.size > 1) segments.dropLast(1) else emptyList()
+                            val fileName = FileFormatting.sanitizeName(segments.last())
+                            val entryTemp = File(appContext.cacheDir, "usb_zip_entry_${System.nanoTime()}.tmp")
+                            try {
+                                var entryBytes = 0L
+                                BufferedOutputStream(FileOutputStream(entryTemp), BUFFER_SIZE_BYTES).use { entryOut ->
+                                    while (true) {
+                                        coroutineContext.ensureActive()
+                                        val read = zis.read(buf)
+                                        if (read <= 0) break
+                                        entryBytes += read
+                                        guard.recordBytesWritten(
+                                            chunkBytes = read,
+                                            entryExtractedSoFar = entryBytes,
+                                            entryCompressedSize = entry.compressedSize
+                                        )
+                                        entryOut.write(buf, 0, read)
+                                        totalWritten = TransferPreflightValidator.saturatedAdd(totalWritten, read.toLong())
+                                    }
+                                    entryOut.flush()
+                                }
+                                destSession.mutex.withLock {
+                                    val parentUsbPath = ensureDirectoryPathLocked(destHandle.fs, destParsed.path, parentSegments)
+                                    BufferedInputStream(FileInputStream(entryTemp), BUFFER_SIZE_BYTES).use { entryIn ->
+                                        destHandle.fs.writeFile(parentUsbPath, fileName, entryIn, entryBytes)
+                                    }
+                                }
+                                extracted++
+                                val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                                onProgress(
+                                    TransferProgressState(
+                                        isActive = true,
+                                        mode = TransferMode.ZIP_EXTRACT,
+                                        currentFileName = fileName,
+                                        completedFiles = extracted,
+                                        totalFiles = extracted,
+                                        bytesTransferred = totalWritten,
+                                        totalBytes = maxOf(zipItem.sizeBytes, totalWritten),
+                                        speedMBps = (totalWritten / (1024.0 * 1024.0)) / (elapsed / 1000.0),
+                                        elapsedMs = elapsed
+                                    )
+                                )
+                            } finally {
+                                runCatching { entryTemp.delete() }
+                            }
                         }
                         zis.closeEntry()
                     }
@@ -808,6 +1061,8 @@ class UsbBlockStorageEngine(
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
+        } finally {
+            runCatching { tempZipSource.delete() }
         }
     }
 
@@ -816,9 +1071,13 @@ class UsbBlockStorageEngine(
             var totalBytes = 0L
             var files = 0
             var folders = 0
+            val visitedPaths = HashSet<String>()
             suspend fun walk(uri: Uri, depth: Int) {
                 coroutineContext.ensureActive()
-                if (depth > 8) return
+                if (depth > 16) return
+                val parsed = parseUsbUri(uri)
+                val key = parsed?.let { "${it.deviceId}:${it.partitionIndex}:${it.path}" } ?: uri.toString()
+                if (!visitedPaths.add(key)) return
                 val children = listFiles(uri).getOrDefault(emptyList())
                 for (c in children) {
                     if (c.isDirectory) {
@@ -826,7 +1085,7 @@ class UsbBlockStorageEngine(
                         walk(c.uri, depth + 1)
                     } else {
                         files++
-                        totalBytes += c.sizeBytes
+                        totalBytes = TransferPreflightValidator.saturatedAdd(totalBytes, c.sizeBytes.coerceAtLeast(0L))
                     }
                 }
             }
@@ -872,10 +1131,10 @@ class UsbBlockStorageEngine(
 
     override suspend fun loadDownsampledBitmap(uri: Uri, targetPx: Int, useCache: Boolean): Bitmap? =
         withContext(Dispatchers.IO) {
-            runCatching {
+            StorageSafetyHelpers.runSuspendCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runSuspendCatching null
                 var sample = 1
                 while (bounds.outWidth / sample > targetPx * 2 || bounds.outHeight / sample > targetPx * 2) {
                     sample *= 2
@@ -932,7 +1191,7 @@ class UsbBlockStorageEngine(
         val parsed = parseUsbUri(item.uri)
             ?: return item.uri
         return OtgStreamContentProvider.registerStream(
-            packageName = context.packageName,
+            packageName = appContext.packageName,
             deviceId = parsed.deviceId,
             displayName = item.name,
             sizeBytes = item.sizeBytes,
@@ -944,7 +1203,7 @@ class UsbBlockStorageEngine(
 
     private fun toFileItem(deviceId: Int, partitionIndex: Int, entry: UserspaceFsEntry): FileItem {
         val uri = buildUsbUri(deviceId, partitionIndex, entry.path)
-        val mime = if (entry.isDirectory) "vnd.android.document/directory" else guessMime(entry.name)
+        val mime = if (entry.isDirectory) "vnd.android.document/directory" else StorageSafetyHelpers.guessMimeType(entry.name)
         return FileItem(
             uri = uri,
             uriString = uri.toString(),
@@ -957,11 +1216,6 @@ class UsbBlockStorageEngine(
             canRead = true,
             canWrite = !entry.isReadOnly
         )
-    }
-
-    private fun guessMime(name: String): String {
-        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 
     data class ParsedUsbUri(

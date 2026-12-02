@@ -57,6 +57,9 @@ class ArchiveExtractionGuard(
     var totalExtractedBytes: Long = 0L
         private set
 
+    var totalScannedBytes: Long = 0L
+        private set
+
     var rejectedEntries: Int = 0
         private set
 
@@ -142,6 +145,7 @@ class ArchiveExtractionGuard(
     ) {
         if (chunkBytes <= 0) return
         totalExtractedBytes += chunkBytes.toLong()
+        totalScannedBytes += chunkBytes.toLong()
         if (totalExtractedBytes > policy.maxTotalExtractedBytes) {
             throw ArchiveSecurityException(
                 ArchiveSecurityViolation.MAX_TOTAL_BYTES_EXCEEDED,
@@ -156,6 +160,22 @@ class ArchiveExtractionGuard(
                     "Extraction halted: suspicious compression ratio (${ratio.toInt()}:1 > ${policy.maxCompressionRatio.toInt()}:1)."
                 )
             }
+        }
+    }
+
+    /**
+     * Tracks non-extracted bytes (e.g. skipped TAR entries, padding, or metadata blocks)
+     * against the archive byte ceiling so skipped payloads cannot hide a decompression bomb
+     * while keeping [totalExtractedBytes] strictly equal to extracted file output.
+     */
+    fun recordBytesScanned(chunkBytes: Int) {
+        if (chunkBytes <= 0) return
+        totalScannedBytes += chunkBytes.toLong()
+        if (totalScannedBytes > policy.maxTotalExtractedBytes) {
+            throw ArchiveSecurityException(
+                ArchiveSecurityViolation.MAX_TOTAL_BYTES_EXCEEDED,
+                "Archive scan halted: stream exceeds ${FileFormatting.formatFileSize(policy.maxTotalExtractedBytes)} security limit."
+            )
         }
     }
 }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.DocumentsContract
-import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.FileFormatting
 import com.example.data.FileItem
@@ -13,7 +12,10 @@ import com.example.data.TransferProgressState
 import com.example.data.storage.OtgVolumeEngine
 import com.example.data.storage.PreflightCheckResult
 import com.example.data.storage.StorageAccessCoordinator
+import com.example.data.storage.StorageSafetyHelpers
 import com.example.data.storage.TransferPreflightValidator
+import com.example.data.storage.UniversalStorageRouter
+import com.example.data.storage.UsbBlockStorageEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +35,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
@@ -63,7 +64,7 @@ data class TransferRequest(
  * - Explicit user-triggered retry of failed or cancelled jobs (never silent auto-retry)
  */
 class TransferEngine(
-    private val context: Context,
+    context: Context,
     private val volumeEngine: OtgVolumeEngine,
     private val storageCoordinator: StorageAccessCoordinator,
     private val scope: CoroutineScope,
@@ -71,7 +72,8 @@ class TransferEngine(
     private val onNotice: (String) -> Unit,
     private val onCheckpointUpdate: (InterruptedTransferCheckpoint?) -> Unit = {}
 ) {
-    private val resolver = context.contentResolver
+    private val appContext: Context = context.applicationContext
+    private val resolver = appContext.contentResolver
     private val queueLock = Any()
     private val queueMachine = TransferQueueStateMachine()
     private val requestStore = ConcurrentHashMap<String, TransferRequest>()
@@ -147,7 +149,7 @@ class TransferEngine(
             _queueJobs.value = queueMachine.markPaused(jobId)
         }
         TransferServiceCoordinator.publishProgress(
-            context = context,
+            context = appContext,
             state = _activeProgress.value,
             isPaused = true,
             forceUpdate = true
@@ -161,7 +163,7 @@ class TransferEngine(
             _queueJobs.value = queueMachine.markResumed(jobId)
         }
         TransferServiceCoordinator.publishProgress(
-            context = context,
+            context = appContext,
             state = _activeProgress.value,
             isPaused = false,
             forceUpdate = true
@@ -200,6 +202,7 @@ class TransferEngine(
                 cancelledSnapshot = _queueJobs.value.firstOrNull { it.id == jobId }
             } else {
                 _queueJobs.value = queueMachine.removeJob(jobId)
+                requestStore.remove(jobId)
                 cancelledSnapshot = null
             }
         }
@@ -228,13 +231,16 @@ class TransferEngine(
 
     fun clearFinishedJobs() {
         synchronized(queueLock) {
-            _queueJobs.value = queueMachine.clearFinished()
+            val remaining = queueMachine.clearFinished()
+            _queueJobs.value = remaining
+            val activeIds = remaining.map { it.id }.toSet()
+            requestStore.keys.removeAll { it !in activeIds }
         }
     }
 
     fun shutdown() {
         cancelActive("Engine shut down")
-        TransferServiceCoordinator.stopIfRunning(context)
+        TransferServiceCoordinator.stopIfRunning(appContext)
         TransferServiceCoordinator.detachCallbacks()
     }
 
@@ -243,7 +249,7 @@ class TransferEngine(
             if (activeRunnerJob?.isActive == true) return
             queueMachine.nextQueuedJobId()
         } ?: run {
-            TransferServiceCoordinator.stopIfRunning(context)
+            TransferServiceCoordinator.stopIfRunning(appContext)
             return
         }
 
@@ -366,16 +372,18 @@ class TransferEngine(
         val individualFilesForPreflight = mutableListOf<Pair<String, Long>>()
         var totalFilesCount = 0
         var totalBytesCount = 0L
+        val scannedDirs = HashSet<String>()
 
         suspend fun scanRecursive(entry: FileItem) {
             coroutineContext.ensureActive()
             if (entry.isDirectory) {
+                if (!scannedDirs.add(entry.uri.toString())) return
                 val children = volumeEngine.listFiles(entry.uri).getOrDefault(emptyList())
                 for (child in children) scanRecursive(child)
             } else {
                 totalFilesCount++
                 val sz = entry.sizeBytes.coerceAtLeast(0L)
-                totalBytesCount += sz
+                totalBytesCount = TransferPreflightValidator.saturatedAdd(totalBytesCount, sz)
                 individualFilesForPreflight.add(entry.name to sz)
             }
         }
@@ -427,7 +435,7 @@ class TransferEngine(
             )
             _activeProgress.value = progressState
             TransferServiceCoordinator.publishProgress(
-                context = context,
+                context = appContext,
                 state = progressState,
                 isPaused = _isPaused.value,
                 forceUpdate = forceStatusRunning
@@ -519,8 +527,8 @@ class TransferEngine(
 
             emitProgress(safeName, forceStatusRunning = true)
 
-            if (targetDirUri.scheme == "file") {
-                return transferSingleToLocalFile(
+            when (targetDirUri.scheme) {
+                "file" -> return transferSingleToLocalFile(
                     item = item,
                     safeName = safeName,
                     targetDirUri = targetDirUri,
@@ -529,7 +537,7 @@ class TransferEngine(
                     askConflict = ::askConflict,
                     awaitIfPaused = ::awaitIfPaused,
                     onBytesRead = { delta ->
-                        bytesTransferred += delta
+                        bytesTransferred = TransferPreflightValidator.saturatedAdd(bytesTransferred, delta.toLong())
                     },
                     onProgressTick = { name -> emitProgress(name) },
                     onVerifying = { name ->
@@ -547,8 +555,7 @@ class TransferEngine(
                         emitProgress(safeName, forceStatusRunning = true)
                     }
                 )
-            } else {
-                return transferSingleToSaf(
+                UsbBlockStorageEngine.USB_SCHEME -> return transferSingleToUsb(
                     item = item,
                     safeName = safeName,
                     targetDirUri = targetDirUri,
@@ -557,7 +564,34 @@ class TransferEngine(
                     askConflict = ::askConflict,
                     awaitIfPaused = ::awaitIfPaused,
                     onBytesRead = { delta ->
-                        bytesTransferred += delta
+                        bytesTransferred = TransferPreflightValidator.saturatedAdd(bytesTransferred, delta.toLong())
+                    },
+                    onProgressTick = { name -> emitProgress(name) },
+                    onVerifying = { name ->
+                        synchronized(queueLock) {
+                            _queueJobs.value = queueMachine.markVerifying(request.id, name)
+                        }
+                    },
+                    onFileCompleted = { verified ->
+                        completedFiles++
+                        if (verified) verifiedFiles++
+                        emitProgress(safeName, forceStatusRunning = true)
+                    },
+                    onFileSkipped = {
+                        skippedFiles++
+                        emitProgress(safeName, forceStatusRunning = true)
+                    }
+                )
+                else -> return transferSingleToSaf(
+                    item = item,
+                    safeName = safeName,
+                    targetDirUri = targetDirUri,
+                    request = request,
+                    conflictSession = conflictSession,
+                    askConflict = ::askConflict,
+                    awaitIfPaused = ::awaitIfPaused,
+                    onBytesRead = { delta ->
+                        bytesTransferred = TransferPreflightValidator.saturatedAdd(bytesTransferred, delta.toLong())
                     },
                     onProgressTick = { name -> emitProgress(name) },
                     onVerifying = { name ->
@@ -760,7 +794,7 @@ class TransferEngine(
         onFileCompleted: (verified: Boolean) -> Unit,
         onFileSkipped: () -> Unit
     ): Boolean {
-        val parentDoc = DocumentFile.fromTreeUri(context, targetDirUri)
+        val parentDoc = DocumentFile.fromTreeUri(appContext, targetDirUri)
             ?: throw IOException("SAF destination folder unavailable.")
         if (!parentDoc.exists() || !parentDoc.isDirectory || !parentDoc.canWrite()) {
             throw IOException("SAF destination folder is read-only or unavailable.")
@@ -810,7 +844,8 @@ class TransferEngine(
             }
         }
 
-        val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" } ?: guessMime(targetName)
+        val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" }
+            ?: StorageSafetyHelpers.guessMimeType(targetName)
         // If replacing on SAF, stage into a temporary sibling file so existing data is preserved on failure/cancel
         val stagedName = if (replaceExistingDoc != null) {
             ".${targetName}.${System.nanoTime() and 0xFFFF}.br_tmp"
@@ -902,7 +937,150 @@ class TransferEngine(
         }
     }
 
+    private suspend fun transferSingleToUsb(
+        item: FileItem,
+        safeName: String,
+        targetDirUri: Uri,
+        request: TransferRequest,
+        conflictSession: ConflictSession,
+        askConflict: suspend (ConflictPrompt) -> ConflictResolution,
+        awaitIfPaused: suspend () -> Unit,
+        onBytesRead: (Int) -> Unit,
+        onProgressTick: (String) -> Unit,
+        onVerifying: (String) -> Unit,
+        onFileCompleted: (verified: Boolean) -> Unit,
+        onFileSkipped: () -> Unit
+    ): Boolean {
+        val usbEngine = (volumeEngine as? UniversalStorageRouter)?.usbEngine
+            ?: throw IOException("Direct USB OTG storage router is unavailable.")
+
+        val existingItems = usbEngine.listFiles(targetDirUri).getOrDefault(emptyList())
+        val existingMatch = existingItems.firstOrNull { !it.isDirectory && it.name.equals(safeName, ignoreCase = true) }
+        var targetName = safeName
+        var replaceExisting = false
+
+        if (existingMatch != null) {
+            val isSameUri = existingMatch.uri == item.uri
+            val action = if (isSameUri && request.mode == TransferMode.COPY) {
+                ConflictAction.KEEP_BOTH
+            } else if (isSameUri && request.mode == TransferMode.MOVE) {
+                onFileSkipped()
+                return false
+            } else {
+                conflictSession.resolve(
+                    prompt = ConflictPrompt(
+                        jobId = request.id,
+                        sourceName = safeName,
+                        sourceSizeBytes = item.sizeBytes,
+                        sourceModifiedMs = item.lastModifiedMs,
+                        existingSizeBytes = existingMatch.sizeBytes,
+                        existingModifiedMs = existingMatch.lastModifiedMs,
+                        destinationLabel = request.destinationLabel
+                    ),
+                    askUser = askConflict
+                )
+            }
+
+            when (action) {
+                ConflictAction.SKIP -> {
+                    onFileSkipped()
+                    return false
+                }
+                ConflictAction.CANCEL_TRANSFER -> {
+                    throw CancellationException("Cancelled at conflict prompt")
+                }
+                ConflictAction.KEEP_BOTH -> {
+                    val existingNames = existingItems.map { it.name }.toSet()
+                    targetName = ConflictNameGenerator.generateUniqueName(safeName, existingNames)
+                }
+                ConflictAction.REPLACE -> {
+                    replaceExisting = true
+                }
+            }
+        }
+
+        // Stage through app cacheDir so pause/resume, SHA-256 verification, and same-USB transfers never deadlock SCSI BOT
+        val stageFile = File(appContext.cacheDir, "transfer_usb_${System.nanoTime()}.br_tmp")
+        val sourceDigest = if (request.verifySha256) TransferVerifier.newSha256Digest() else null
+        val buffer = ByteArray(TransferVerifier.STREAM_BUFFER_BYTES)
+        var lastEmitMs = 0L
+        var stagedSize = 0L
+
+        try {
+            openSourceStream(item).use { sourceStream ->
+                BufferedInputStream(sourceStream, buffer.size).use { bis ->
+                    BufferedOutputStream(FileOutputStream(stageFile), buffer.size).use { bos ->
+                        while (true) {
+                            awaitIfPaused()
+                            val read = bis.read(buffer)
+                            if (read <= 0) break
+                            bos.write(buffer, 0, read)
+                            sourceDigest?.update(buffer, 0, read)
+                            stagedSize += read
+                            onBytesRead(read)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                                lastEmitMs = now
+                                onProgressTick(targetName)
+                            }
+                        }
+                        bos.flush()
+                    }
+                }
+            }
+
+            if (replaceExisting && existingMatch != null) {
+                usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)
+            }
+
+            BufferedInputStream(FileInputStream(stageFile), buffer.size).use { stagedIn ->
+                usbEngine.writeStreamToUsb(
+                    parentDirUri = targetDirUri,
+                    fileName = targetName,
+                    inputStream = stagedIn,
+                    expectedSizeBytes = stagedSize
+                )
+            }
+
+            var verified = false
+            if (sourceDigest != null) {
+                awaitIfPaused()
+                onVerifying(targetName)
+                val expectedSha = TransferVerifier.digestToHex(sourceDigest)
+                val parsedParent = UsbBlockStorageEngine.parseUsbUri(targetDirUri)
+                    ?: throw IOException("Invalid USB destination URI during verification.")
+                val writtenPath = if (parsedParent.path == "/") "/$targetName" else "${parsedParent.path}/$targetName"
+                val writtenUri = UsbBlockStorageEngine.buildUsbUri(parsedParent.deviceId, parsedParent.partitionIndex, writtenPath)
+                val verifyStream = usbEngine.openInputStream(writtenUri)
+                    ?: throw IOException("Cannot open \"$targetName\" on USB drive for SHA-256 verification.")
+                val check = TransferVerifier.verifyDestinationStream(expectedSha, verifyStream)
+                if (!check.verified) {
+                    runCatching { usbEngine.deleteEntryAt(targetDirUri, targetName) }
+                    throw IOException("SHA-256 verification failed for \"$targetName\": ${check.errorMessage}")
+                }
+                verified = true
+            }
+
+            onFileCompleted(verified)
+            if (request.mode == TransferMode.MOVE) {
+                val deleted = volumeEngine.delete(listOf(item)).getOrDefault(0)
+                if (deleted <= 0) {
+                    onNotice("Copied \"$targetName\", but source could not be deleted (read-only?).")
+                    return false
+                }
+            }
+            return true
+        } finally {
+            runCatching { stageFile.delete() }
+        }
+    }
+
     private fun openSourceStream(item: FileItem): InputStream {
+        val router = volumeEngine as? UniversalStorageRouter
+        if (router != null) {
+            return router.openInputStream(item.uri)
+                ?: throw IOException("Source stream unavailable for \"${item.name}\" (drive unplugged?).")
+        }
         return if (item.uri.scheme == "file") {
             val f = uriToFile(item.uri) ?: throw IOException("Source file missing: \"${item.name}\".")
             FileInputStream(f)
@@ -912,21 +1090,29 @@ class TransferEngine(
         }
     }
 
-    private fun ensureChildDirectory(parentUri: Uri, folderName: String): Uri {
-        return if (parentUri.scheme == "file") {
-            val parent = uriToFile(parentUri) ?: throw IOException("Local destination folder unavailable.")
-            val child = File(parent, folderName)
-            if (!child.exists() && !child.mkdirs()) {
-                throw IOException("Unable to create subfolder \"$folderName\".")
+    private suspend fun ensureChildDirectory(parentUri: Uri, folderName: String): Uri {
+        return when (parentUri.scheme) {
+            "file" -> {
+                val parent = uriToFile(parentUri) ?: throw IOException("Local destination folder unavailable.")
+                val child = File(parent, folderName)
+                if (!child.exists() && !child.mkdirs()) {
+                    throw IOException("Unable to create subfolder \"$folderName\".")
+                }
+                Uri.fromFile(child)
             }
-            Uri.fromFile(child)
-        } else {
-            val parentDoc = DocumentFile.fromTreeUri(context, parentUri)
-                ?: throw IOException("SAF destination folder unavailable.")
-            val childDoc = parentDoc.findFile(folderName)?.takeIf { it.isDirectory }
-                ?: parentDoc.createDirectory(folderName)
-                ?: throw IOException("Unable to create subfolder \"$folderName\" on SAF volume.")
-            childDoc.uri
+            UsbBlockStorageEngine.USB_SCHEME -> {
+                val usbEngine = (volumeEngine as? UniversalStorageRouter)?.usbEngine
+                    ?: throw IOException("Direct USB OTG storage router is unavailable.")
+                usbEngine.ensureDirectoryPath(parentUri, listOf(folderName))
+            }
+            else -> {
+                val parentDoc = DocumentFile.fromTreeUri(appContext, parentUri)
+                    ?: throw IOException("SAF destination folder unavailable.")
+                val childDoc = parentDoc.findFile(folderName)?.takeIf { it.isDirectory }
+                    ?: parentDoc.createDirectory(folderName)
+                    ?: throw IOException("Unable to create subfolder \"$folderName\" on SAF volume.")
+                childDoc.uri
+            }
         }
     }
 
@@ -935,11 +1121,17 @@ class TransferEngine(
         if (sourceDirUri.scheme == "file" && destDirUri.scheme == "file") {
             val src = uriToFile(sourceDirUri) ?: return false
             val dst = uriToFile(destDirUri) ?: return false
-            return runCatching {
-                val srcCanon = src.canonicalPath
-                val dstCanon = dst.canonicalPath
-                dstCanon == srcCanon || dstCanon.startsWith(srcCanon + File.separator)
-            }.getOrDefault(false)
+            return StorageSafetyHelpers.isSameOrDescendantLocalDir(src, dst)
+        }
+        if (sourceDirUri.scheme == UsbBlockStorageEngine.USB_SCHEME &&
+            destDirUri.scheme == UsbBlockStorageEngine.USB_SCHEME
+        ) {
+            val src = UsbBlockStorageEngine.parseUsbUri(sourceDirUri) ?: return false
+            val dst = UsbBlockStorageEngine.parseUsbUri(destDirUri) ?: return false
+            return StorageSafetyHelpers.isSameOrDescendantUsbPath(
+                src.deviceId, src.partitionIndex, src.path,
+                dst.deviceId, dst.partitionIndex, dst.path
+            )
         }
         if (sourceDirUri.scheme == "content" && destDirUri.scheme == "content" &&
             sourceDirUri.authority == destDirUri.authority
@@ -952,7 +1144,7 @@ class TransferEngine(
     }
 
     private fun extractSafDocumentId(uri: Uri): String? = runCatching {
-        if (DocumentsContract.isDocumentUri(context, uri)) {
+        if (DocumentsContract.isDocumentUri(appContext, uri)) {
             DocumentsContract.getDocumentId(uri)
         } else {
             DocumentsContract.getTreeDocumentId(uri)
@@ -963,11 +1155,6 @@ class TransferEngine(
         if (uri.scheme != "file") return null
         val path = uri.path ?: return null
         return File(path)
-    }
-
-    private fun guessMime(fileName: String): String {
-        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 
     companion object {

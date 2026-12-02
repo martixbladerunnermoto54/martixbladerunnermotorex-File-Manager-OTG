@@ -498,7 +498,10 @@ object TarGzipArchiveEngine {
         val capped = size.coerceIn(0L, 64 * 1024L).toInt()
         val bytes = ByteArray(capped)
         val read = readFullyOrEof(stream, bytes)
-        if (read > 0) guard?.recordBytesWritten(read, read.toLong(), -1L)
+        if (read < capped) {
+            throw EOFException("Unexpected end of TAR metadata payload (expected $capped bytes, read $read).")
+        }
+        if (read > 0) guard?.recordBytesScanned(read)
         if (size > capped) skipBytesExact(stream, size - capped, guard)
         return String(bytes, 0, read, Charsets.UTF_8).trimEnd('\u0000')
     }
@@ -575,15 +578,15 @@ object TarGzipArchiveEngine {
     private suspend fun skipBytesExact(stream: InputStream, count: Long, guard: ArchiveExtractionGuard? = null) {
         var remaining = count.coerceAtLeast(0L)
         val discard = ByteArray(8192)
-        var skippedTotal = 0L
         while (remaining > 0L) {
             coroutineContext.ensureActive()
             val toRead = minOf(discard.size.toLong(), remaining).toInt()
             val n = stream.read(discard, 0, toRead)
-            if (n <= 0) break
+            if (n <= 0) {
+                throw EOFException("Unexpected end of TAR payload or padding ($remaining byte(s) missing).")
+            }
             remaining -= n
-            skippedTotal += n
-            guard?.recordBytesWritten(n, skippedTotal, -1L)
+            guard?.recordBytesScanned(n)
         }
     }
 

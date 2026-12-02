@@ -2,7 +2,9 @@ package com.example
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -43,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +59,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppModeCapabilities
 import com.example.data.FileFormatting
 import com.example.data.FileItem
@@ -99,19 +102,28 @@ import com.example.ui.utilities.RecursiveSearchSheet
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val fileManagerViewModel: FileManagerViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val viewModel: FileManagerViewModel = viewModel()
-            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            val prefs by fileManagerViewModel.preferences.collectAsStateWithLifecycle()
 
             BladeRunnerOtgTheme(
                 themeMode = prefs.themeMode,
                 appearanceMode = prefs.appearanceMode
             ) {
-                BladeRunnerOtgApp(viewModel = viewModel)
+                BladeRunnerOtgApp(viewModel = fileManagerViewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            fileManagerViewModel.refreshStorageAccessStatus()
         }
     }
 }
@@ -154,17 +166,17 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     val duplicateFinderState by viewModel.duplicateFinderState.collectAsStateWithLifecycle()
     val interruptedCheckpoint by viewModel.interruptedTransferCheckpoint.collectAsStateWithLifecycle()
 
-    var showSortSheet by remember { mutableStateOf(false) }
-    var showOverflowMenu by remember { mutableStateOf(false) }
-    var showAppearanceSettingsSheet by remember { mutableStateOf(false) }
-    var showSavedMountsSheet by remember { mutableStateOf(false) }
-    var showRecentLocationsSheet by remember { mutableStateOf(false) }
-    var showTransferQueueSheet by remember { mutableStateOf(false) }
-    var transferProgressMinimized by remember { mutableStateOf(false) }
-    var requestedNotificationPermOnce by remember { mutableStateOf(false) }
-    var pendingDualPaneMountSide by remember { mutableStateOf<PaneSide?>(null) }
-    var showStorageAccessDialog by remember { mutableStateOf(false) }
-    var showCreateDialog by remember { mutableStateOf(false) }
+    var showSortSheet by rememberSaveable { mutableStateOf(false) }
+    var showOverflowMenu by rememberSaveable { mutableStateOf(false) }
+    var showAppearanceSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showSavedMountsSheet by rememberSaveable { mutableStateOf(false) }
+    var showRecentLocationsSheet by rememberSaveable { mutableStateOf(false) }
+    var showTransferQueueSheet by rememberSaveable { mutableStateOf(false) }
+    var transferProgressMinimized by rememberSaveable { mutableStateOf(false) }
+    var requestedNotificationPermOnce by rememberSaveable { mutableStateOf(false) }
+    var pendingDualPaneMountSideName by rememberSaveable { mutableStateOf<String?>(null) }
+    var showStorageAccessDialog by rememberSaveable { mutableStateOf(false) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var splitJoinTarget by remember { mutableStateOf<FileItem?>(null) }
     var batchRenameTargets by remember { mutableStateOf<List<FileItem>>(emptyList()) }
@@ -226,8 +238,10 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     val dualPaneMountLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        val side = pendingDualPaneMountSide
-        pendingDualPaneMountSide = null
+        val side = pendingDualPaneMountSideName?.let { name ->
+            runCatching { PaneSide.valueOf(name) }.getOrNull()
+        }
+        pendingDualPaneMountSideName = null
         if (uri != null && side != null) viewModel.onSafTreePickedForDualPane(side, uri)
     }
 
@@ -485,7 +499,7 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                             onSelectActiveSide = viewModel::setDualPaneActiveSide,
                             onPickSavedRoot = viewModel::openRootInDualPane,
                             onMountSafForPane = { side ->
-                                pendingDualPaneMountSide = side
+                                pendingDualPaneMountSideName = side.name
                                 dualPaneMountLauncher.launch(null)
                             },
                             onOpenSubfolder = viewModel::openSubfolderInDualPane,

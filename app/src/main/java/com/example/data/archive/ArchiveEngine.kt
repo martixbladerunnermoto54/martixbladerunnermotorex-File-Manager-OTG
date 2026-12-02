@@ -11,11 +11,15 @@ import com.example.data.FileTypeClassifier
 import com.example.data.TransferMode
 import com.example.data.TransferProgressState
 import com.example.data.storage.OtgVolumeEngine
+import com.example.data.storage.TransferPreflightValidator
+import com.example.data.storage.UniversalStorageRouter
+import com.example.data.storage.UsbBlockStorageEngine
 import com.example.data.transfer.ConflictNameGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -36,14 +40,15 @@ data class ArchiveInspectionResult(
 )
 
 /**
- * Android `file://` + SAF `content://` facade over the pure-Kotlin archive engines
+ * Android `file://`, SAF `content://`, and Tier-3 `usb://` facade over the pure-Kotlin archive engines
  * ([ZipArchiveEngine], [TarGzipArchiveEngine]), [FileTypeClassifier], and [ArchiveExtractionGuard].
  */
 class ArchiveEngine(
-    private val context: Context,
+    context: Context,
     private val volumeEngine: OtgVolumeEngine
 ) {
-    private val resolver get() = context.contentResolver
+    private val appContext: Context = context.applicationContext
+    private val resolver get() = appContext.contentResolver
 
     suspend fun classifyFile(item: FileItem): FileTypeClassification = withContext(Dispatchers.IO) {
         if (item.isDirectory) {
@@ -337,11 +342,13 @@ class ArchiveEngine(
         val sources = mutableListOf<ArchiveSourceItem>()
         var totalBytes = 0L
         var totalFiles = 0
+        val visitedDirs = HashSet<String>()
 
         suspend fun collectRecursive(item: FileItem, prefix: String) {
             ensureActive()
             val relPath = if (prefix.isEmpty()) item.name else "$prefix/${item.name}"
             if (item.isDirectory) {
+                if (!visitedDirs.add(item.uri.toString())) return
                 sources.add(
                     ArchiveSourceItem(
                         relativePath = relPath,
@@ -355,7 +362,7 @@ class ArchiveEngine(
                     collectRecursive(child, relPath)
                 }
             } else {
-                totalBytes += item.sizeBytes.coerceAtLeast(0L)
+                totalBytes = TransferPreflightValidator.saturatedAdd(totalBytes, item.sizeBytes.coerceAtLeast(0L))
                 totalFiles++
                 sources.add(
                     ArchiveSourceItem(
@@ -417,6 +424,7 @@ class ArchiveEngine(
                     else -> throw UnsupportedOperationException(caps.supportNote)
                 }
             }
+            createdTarget.commit()
             Result.success(createdTarget.finalName)
         } catch (ce: CancellationException) {
             createdTarget.deletePartial()
@@ -447,118 +455,176 @@ class ArchiveEngine(
         suspend fun writeFile(segments: List<String>, writeBody: suspend (OutputStream) -> Unit)
     }
 
-    private fun createExtractionSink(
+    private suspend fun createExtractionSink(
         destinationDirUri: Uri,
         archiveName: String,
         createSubfolder: Boolean
     ): ExtractionSink {
         val baseFolderName = stripArchiveExtensions(archiveName)
-        return if (destinationDirUri.scheme == "file") {
-            val destRoot = File(destinationDirUri.path ?: throw IOException("Invalid destination path."))
-            if (!destRoot.exists() && !destRoot.mkdirs()) {
-                throw IOException("Destination folder is not writable.")
-            }
-            val effectiveRoot = if (createSubfolder) {
-                val existing = destRoot.list()?.toSet().orEmpty()
-                val unique = ConflictNameGenerator.generateUniqueName(baseFolderName, existing)
-                File(destRoot, unique).also { it.mkdirs() }
-            } else {
-                destRoot
-            }
-            val canonicalRoot = effectiveRoot.canonicalPath
-            object : ExtractionSink {
-                override val rootFolderLabel: String = effectiveRoot.name
-                override suspend fun ensureDirectory(segments: List<String>) {
-                    val dir = resolveSafeLocalTarget(effectiveRoot, canonicalRoot, segments)
-                    dir.mkdirs()
+        return when (destinationDirUri.scheme) {
+            "file" -> {
+                val destRoot = File(destinationDirUri.path ?: throw IOException("Invalid destination path."))
+                if (!destRoot.exists() && !destRoot.mkdirs()) {
+                    throw IOException("Destination folder is not writable.")
                 }
-
-                override suspend fun writeFile(segments: List<String>, writeBody: suspend (OutputStream) -> Unit) {
-                    val target = resolveSafeLocalTarget(effectiveRoot, canonicalRoot, segments)
-                    target.parentFile?.mkdirs()
-                    try {
-                        FileOutputStream(target).use { out -> writeBody(out) }
-                    } catch (t: Throwable) {
-                        runCatching { target.delete() }
-                        throw t
+                val effectiveRoot = if (createSubfolder) {
+                    val existing = destRoot.list()?.toSet().orEmpty()
+                    val unique = ConflictNameGenerator.generateUniqueName(baseFolderName, existing)
+                    File(destRoot, unique).also { it.mkdirs() }
+                } else {
+                    destRoot
+                }
+                val canonicalRoot = effectiveRoot.canonicalPath
+                object : ExtractionSink {
+                    override val rootFolderLabel: String = effectiveRoot.name
+                    override suspend fun ensureDirectory(segments: List<String>) {
+                        val dir = resolveSafeLocalTarget(effectiveRoot, canonicalRoot, segments)
+                        dir.mkdirs()
                     }
-                }
-            }
-        } else {
-            val baseDoc = resolveSafDirectory(destinationDirUri)
-                ?: throw IOException("Unable to access SAF destination folder.")
-            val effectiveDoc = if (createSubfolder) {
-                val existing = baseDoc.listFiles().mapNotNull { it.name }.toSet()
-                val unique = ConflictNameGenerator.generateUniqueName(baseFolderName, existing)
-                baseDoc.createDirectory(unique)
-                    ?: throw IOException("Unable to create extraction folder \"$unique\".")
-            } else {
-                baseDoc
-            }
-            val dirCache = HashMap<String, DocumentFile>()
-            dirCache[""] = effectiveDoc
-            object : ExtractionSink {
-                override val rootFolderLabel: String = effectiveDoc.name ?: baseFolderName
 
-                private fun getOrCreateDir(segments: List<String>): DocumentFile {
-                    var current = effectiveDoc
-                    val keyBuilder = StringBuilder()
-                    for (seg in segments) {
-                        if (keyBuilder.isNotEmpty()) keyBuilder.append('/')
-                        keyBuilder.append(seg)
-                        val key = keyBuilder.toString()
-                        current = dirCache[key] ?: run {
-                            val existing = current.findFile(seg)
-                            val nextDir = if (existing != null && existing.isDirectory) {
-                                existing
-                            } else {
-                                current.createDirectory(seg)
-                                    ?: throw IOException("Failed to create folder \"$seg\" on SAF storage.")
-                            }
-                            dirCache[key] = nextDir
-                            nextDir
+                    override suspend fun writeFile(segments: List<String>, writeBody: suspend (OutputStream) -> Unit) {
+                        val target = resolveSafeLocalTarget(effectiveRoot, canonicalRoot, segments)
+                        target.parentFile?.mkdirs()
+                        try {
+                            FileOutputStream(target).use { out -> writeBody(out) }
+                        } catch (t: Throwable) {
+                            runCatching { target.delete() }
+                            throw t
                         }
                     }
-                    return current
                 }
+            }
 
-                override suspend fun ensureDirectory(segments: List<String>) {
-                    getOrCreateDir(segments)
+            UsbBlockStorageEngine.USB_SCHEME -> {
+                val usbEngine = (volumeEngine as? UniversalStorageRouter)?.usbEngine
+                    ?: throw IOException("Direct USB OTG storage router is unavailable.")
+                val effectiveRootUri = if (createSubfolder) {
+                    val existing = usbEngine.listDirectoryNames(destinationDirUri)
+                    val unique = ConflictNameGenerator.generateUniqueName(baseFolderName, existing)
+                    usbEngine.ensureDirectoryPath(destinationDirUri, listOf(unique))
+                } else {
+                    destinationDirUri
                 }
+                val label = if (createSubfolder) {
+                    UsbBlockStorageEngine.parseUsbUri(effectiveRootUri)?.path?.substringAfterLast('/')?.ifBlank { baseFolderName }
+                        ?: baseFolderName
+                } else {
+                    UsbBlockStorageEngine.parseUsbUri(destinationDirUri)?.path?.substringAfterLast('/')?.ifBlank { "USB Drive" }
+                        ?: "USB Drive"
+                }
+                val dirCache = HashMap<String, Uri>()
+                dirCache[""] = effectiveRootUri
 
-                override suspend fun writeFile(segments: List<String>, writeBody: suspend (OutputStream) -> Unit) {
-                    val parentSegments = if (segments.size > 1) segments.dropLast(1) else emptyList()
-                    val fileName = segments.last()
-                    val parentDir = getOrCreateDir(parentSegments)
-                    val existingDoc = parentDir.findFile(fileName)?.takeIf { !it.isDirectory }
-                    val stagedName = if (existingDoc != null) {
-                        ".${fileName}.${System.nanoTime() and 0xFFFF}.br_arc_tmp"
-                    } else {
-                        fileName
+                object : ExtractionSink {
+                    override val rootFolderLabel: String = label
+
+                    private suspend fun getOrCreateUsbDir(segments: List<String>): Uri {
+                        if (segments.isEmpty()) return effectiveRootUri
+                        val key = segments.joinToString("/")
+                        dirCache[key]?.let { return it }
+                        val created = usbEngine.ensureDirectoryPath(effectiveRootUri, segments)
+                        dirCache[key] = created
+                        return created
                     }
-                    val created = parentDir.createFile("application/octet-stream", stagedName)
-                        ?: throw IOException("Unable to create extracted file \"$fileName\".")
-                    var deletedOld = false
-                    try {
-                        val out = resolver.openOutputStream(created.uri, "wt")
-                            ?: throw IOException("Unable to open output stream for \"$fileName\".")
-                        out.use { writeBody(it) }
-                        if (existingDoc != null) {
-                            if (!existingDoc.delete()) {
-                                throw IOException("Unable to replace existing \"$fileName\" on SAF volume.")
+
+                    override suspend fun ensureDirectory(segments: List<String>) {
+                        getOrCreateUsbDir(segments)
+                    }
+
+                    override suspend fun writeFile(segments: List<String>, writeBody: suspend (OutputStream) -> Unit) {
+                        val parentSegments = if (segments.size > 1) segments.dropLast(1) else emptyList()
+                        val fileName = FileFormatting.sanitizeName(segments.last())
+                        val parentDirUri = getOrCreateUsbDir(parentSegments)
+                        val tempStage = File(appContext.cacheDir, "arc_usb_extract_${System.nanoTime()}.tmp")
+                        try {
+                            FileOutputStream(tempStage).use { out -> writeBody(out) }
+                            val len = tempStage.length()
+                            BufferedInputStream(FileInputStream(tempStage), 65_536).use { input ->
+                                usbEngine.writeStreamToUsb(parentDirUri, fileName, input, len)
                             }
-                            deletedOld = true
-                            if (!created.renameTo(fileName)) {
-                                throw IOException(
-                                    "Extracted \"$fileName\" but SAF rename failed; output preserved as \"$stagedName\"."
-                                )
+                        } finally {
+                            runCatching { tempStage.delete() }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val baseDoc = resolveSafDirectory(destinationDirUri)
+                    ?: throw IOException("Unable to access SAF destination folder.")
+                val effectiveDoc = if (createSubfolder) {
+                    val existing = baseDoc.listFiles().mapNotNull { it.name }.toSet()
+                    val unique = ConflictNameGenerator.generateUniqueName(baseFolderName, existing)
+                    baseDoc.createDirectory(unique)
+                        ?: throw IOException("Unable to create extraction folder \"$unique\".")
+                } else {
+                    baseDoc
+                }
+                val dirCache = HashMap<String, DocumentFile>()
+                dirCache[""] = effectiveDoc
+                object : ExtractionSink {
+                    override val rootFolderLabel: String = effectiveDoc.name ?: baseFolderName
+
+                    private fun getOrCreateDir(segments: List<String>): DocumentFile {
+                        var current = effectiveDoc
+                        val keyBuilder = StringBuilder()
+                        for (seg in segments) {
+                            if (keyBuilder.isNotEmpty()) keyBuilder.append('/')
+                            keyBuilder.append(seg)
+                            val key = keyBuilder.toString()
+                            current = dirCache[key] ?: run {
+                                val existing = current.findFile(seg)
+                                val nextDir = if (existing != null && existing.isDirectory) {
+                                    existing
+                                } else {
+                                    current.createDirectory(seg)
+                                        ?: throw IOException("Failed to create folder \"$seg\" on SAF storage.")
+                                }
+                                dirCache[key] = nextDir
+                                nextDir
                             }
                         }
-                    } catch (t: Throwable) {
-                        if (!deletedOld) {
-                            runCatching { created.delete() }
+                        return current
+                    }
+
+                    override suspend fun ensureDirectory(segments: List<String>) {
+                        getOrCreateDir(segments)
+                    }
+
+                    override suspend fun writeFile(segments: List<String>, writeBody: suspend (OutputStream) -> Unit) {
+                        val parentSegments = if (segments.size > 1) segments.dropLast(1) else emptyList()
+                        val fileName = segments.last()
+                        val parentDir = getOrCreateDir(parentSegments)
+                        val existingDoc = parentDir.findFile(fileName)?.takeIf { !it.isDirectory }
+                        val stagedName = if (existingDoc != null) {
+                            ".${fileName}.${System.nanoTime() and 0xFFFF}.br_arc_tmp"
+                        } else {
+                            fileName
                         }
-                        throw t
+                        val created = parentDir.createFile("application/octet-stream", stagedName)
+                            ?: throw IOException("Unable to create extracted file \"$fileName\".")
+                        var deletedOld = false
+                        try {
+                            val out = resolver.openOutputStream(created.uri, "wt")
+                                ?: throw IOException("Unable to open output stream for \"$fileName\".")
+                            out.use { writeBody(it) }
+                            if (existingDoc != null) {
+                                if (!existingDoc.delete()) {
+                                    throw IOException("Unable to replace existing \"$fileName\" on SAF volume.")
+                                }
+                                deletedOld = true
+                                if (!created.renameTo(fileName)) {
+                                    throw IOException(
+                                        "Extracted \"$fileName\" but SAF rename failed; output preserved as \"$stagedName\"."
+                                    )
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            if (!deletedOld) {
+                                runCatching { created.delete() }
+                            }
+                            throw t
+                        }
                     }
                 }
             }
@@ -583,45 +649,73 @@ class ArchiveEngine(
     private data class OutputArchiveHandle(
         val finalName: String,
         val openOutput: () -> OutputStream,
+        val commit: suspend () -> Unit = {},
         val deletePartial: () -> Unit
     )
 
-    private fun createOutputArchiveFile(
+    private suspend fun createOutputArchiveFile(
         destinationDirUri: Uri,
         desiredName: String,
         mimeType: String
     ): OutputArchiveHandle {
-        return if (destinationDirUri.scheme == "file") {
-            val dir = File(destinationDirUri.path ?: throw IOException("Invalid destination path."))
-            if (!dir.exists() && !dir.mkdirs()) throw IOException("Cannot write to destination directory.")
-            val existing = dir.list()?.toSet().orEmpty()
-            val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
-            val file = File(dir, unique)
-            OutputArchiveHandle(
-                finalName = unique,
-                openOutput = { FileOutputStream(file) },
-                deletePartial = { runCatching { if (file.exists()) file.delete() } }
-            )
-        } else {
-            val parent = resolveSafDirectory(destinationDirUri)
-                ?: throw IOException("Unable to open SAF destination folder.")
-            val existing = parent.listFiles().mapNotNull { it.name }.toSet()
-            val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
-            val created = parent.createFile(mimeType, unique)
-                ?: throw IOException("Unable to create archive \"$unique\" on SAF storage.")
-            OutputArchiveHandle(
-                finalName = created.name ?: unique,
-                openOutput = {
-                    resolver.openOutputStream(created.uri, "wt")
-                        ?: throw IOException("Unable to write to \"$unique\".")
-                },
-                deletePartial = { runCatching { created.delete() } }
-            )
+        return when (destinationDirUri.scheme) {
+            "file" -> {
+                val dir = File(destinationDirUri.path ?: throw IOException("Invalid destination path."))
+                if (!dir.exists() && !dir.mkdirs()) throw IOException("Cannot write to destination directory.")
+                val existing = dir.list()?.toSet().orEmpty()
+                val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
+                val file = File(dir, unique)
+                OutputArchiveHandle(
+                    finalName = unique,
+                    openOutput = { FileOutputStream(file) },
+                    deletePartial = { runCatching { if (file.exists()) file.delete() } }
+                )
+            }
+
+            UsbBlockStorageEngine.USB_SCHEME -> {
+                val usbEngine = (volumeEngine as? UniversalStorageRouter)?.usbEngine
+                    ?: throw IOException("Direct USB OTG storage router is unavailable.")
+                val existing = usbEngine.listDirectoryNames(destinationDirUri)
+                val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
+                val tempStage = File(appContext.cacheDir, "arc_usb_create_${System.nanoTime()}.tmp")
+                OutputArchiveHandle(
+                    finalName = unique,
+                    openOutput = { FileOutputStream(tempStage) },
+                    commit = {
+                        try {
+                            val len = tempStage.length()
+                            BufferedInputStream(FileInputStream(tempStage), 65_536).use { input ->
+                                usbEngine.writeStreamToUsb(destinationDirUri, unique, input, len)
+                            }
+                        } finally {
+                            runCatching { tempStage.delete() }
+                        }
+                    },
+                    deletePartial = { runCatching { tempStage.delete() } }
+                )
+            }
+
+            else -> {
+                val parent = resolveSafDirectory(destinationDirUri)
+                    ?: throw IOException("Unable to open SAF destination folder.")
+                val existing = parent.listFiles().mapNotNull { it.name }.toSet()
+                val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
+                val created = parent.createFile(mimeType, unique)
+                    ?: throw IOException("Unable to create archive \"$unique\" on SAF storage.")
+                OutputArchiveHandle(
+                    finalName = created.name ?: unique,
+                    openOutput = {
+                        resolver.openOutputStream(created.uri, "wt")
+                            ?: throw IOException("Unable to write to \"$unique\".")
+                    },
+                    deletePartial = { runCatching { created.delete() } }
+                )
+            }
         }
     }
 
     private fun resolveSafDirectory(uri: Uri): DocumentFile? {
-        return DocumentFile.fromTreeUri(context, uri) ?: DocumentFile.fromSingleUri(context, uri)
+        return DocumentFile.fromTreeUri(appContext, uri) ?: DocumentFile.fromSingleUri(appContext, uri)
     }
 
     companion object {
