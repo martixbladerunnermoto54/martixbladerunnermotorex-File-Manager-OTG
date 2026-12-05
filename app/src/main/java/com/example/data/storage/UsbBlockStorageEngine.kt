@@ -76,7 +76,9 @@ data class MountedUsbPartitionSummary(
     val freeBytes: Long,
     val isReadOnly: Boolean,
     val isVirtualSandbox: Boolean,
-    val compatibilityReport: StorageCompatibilityReport
+    val compatibilityReport: StorageCompatibilityReport,
+    val isDirtyVolume: Boolean = false,
+    val canForceMountWritable: Boolean = false
 ) {
     val usedFraction: Float
         get() = if (totalBytes > 0L) (usedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
@@ -171,7 +173,8 @@ class UsbBlockStorageEngine(
                             hasOsKernelMount = hasOsKernelMount,
                             hasSafAccess = hasOsKernelMount,
                             isWriteProtectedHardware = session.isReadOnly,
-                            isVirtualSandbox = false
+                            isVirtualSandbox = false,
+                            isDirtyVolumeReadOnly = info.isDirtyVolume && info.isReadOnly
                         )
                         devSession.partitions[part.index] = MountedPartitionHandle(
                             deviceId = device.deviceId,
@@ -238,13 +241,13 @@ class UsbBlockStorageEngine(
 
             val ntfsFiles = mapOf(
                 "/README_NTFS.txt" to (
-                    "Virtual NTFS Pen Drive (Preview Sandbox)\nMounted via Pure-Kotlin Tier-3 Safe Read-Only NTFS Driver.\nIdeal for testing Micromax In Note 1 / Stock Android where kernel NTFS is missing.\n".toByteArray() to 176L
+                    "Virtual NTFS Pen Drive (Preview Sandbox)\nMounted via Pure-Kotlin Tier-3 Full Read/Write NTFS Driver.\nSupports creating, copying, moving, renaming, deleting, and files > 4 GiB without root.\n".toByteArray() to 176L
                 ),
                 "/Movies/BladeRunner_4K_Sample.mkv" to (
                     "SAMPLE_MKV_STREAM_PLACEHOLDER".toByteArray() to (5L * 1024L * 1024L * 1024L + 320L * 1024L * 1024L)
                 ),
                 "/Backups/Phone_Export_Notes.md" to (
-                    "# Offline Backup Notes\n- Filesystem: NTFS\n- Mode: Safe Read-Only Userspace\n".toByteArray() to 79L
+                    "# Offline Backup Notes\n- Filesystem: NTFS\n- Mode: Full Read/Write Userspace\n".toByteArray() to 79L
                 )
             )
             mountSandboxDrive(
@@ -257,9 +260,9 @@ class UsbBlockStorageEngine(
                     volumeLabel = "SANDBOX_NTFS_128G",
                     totalBytes = 128L * 1024L * 1024L * 1024L,
                     freeBytes = 46L * 1024L * 1024L * 1024L,
-                    isReadOnly = true,
+                    isReadOnly = false,
                     maxSingleFileBytes = null,
-                    warningNote = "Virtual NTFS Sandbox • Demonstrates Safe Read-Only Userspace bridge when Android lacks NTFS kernel support."
+                    warningNote = "Virtual NTFS Sandbox • Full Read/Write NTFS userspace bridge (>4 GiB file support)."
                 ),
                 files = ntfsFiles
             )
@@ -401,6 +404,74 @@ class UsbBlockStorageEngine(
         }
     }
 
+    /**
+     * Explicitly clears an NTFS dirty flag on user confirmation and switches the partition to Read/Write.
+     */
+    suspend fun remountPartitionWritable(
+        deviceId: Int,
+        partitionIndex: Int
+    ): Result<MountedUsbPartitionSummary> = withContext(Dispatchers.IO) {
+        StorageSafetyHelpers.runSuspendCatching {
+            val devSession = sessions[deviceId] ?: throw IOException("USB drive is no longer mounted.")
+            val handle = devSession.partitions[partitionIndex]
+                ?: throw IOException("USB partition ${partitionIndex + 1} is not mounted.")
+            val ntfsFs = handle.fs as? com.example.data.usb.NtfsUserspaceFileSystem
+                ?: throw UnsupportedOperationException("Only NTFS volumes with a dirty flag support Read-Write remounting.")
+            val ok = devSession.mutex.withLock {
+                val cleared = ntfsFs.clearDirtyFlagAndEnableWrite()
+                if (cleared) ntfsFs.sync()
+                cleared
+            }
+            if (!ok) {
+                throw IOException("Unable to enable Read/Write on this NTFS drive (hardware may be write-protected).")
+            }
+            val info = ntfsFs.volumeInfo
+            val updatedCompat = StorageCompatibilityEngine.evaluate(
+                driveLabel = info.volumeLabel,
+                detectedFs = info.fsType,
+                partitionScheme = handle.partition.scheme,
+                hasOsKernelMount = handle.hasOsKernelMount,
+                hasSafAccess = handle.hasOsKernelMount,
+                isWriteProtectedHardware = devSession.blockSession?.isReadOnly == true,
+                isVirtualSandbox = handle.isVirtualSandbox,
+                isDirtyVolumeReadOnly = info.isDirtyVolume && info.isReadOnly
+            )
+            devSession.partitions[partitionIndex] = handle.copy(compatibility = updatedCompat)
+            publishMountedSnapshot()
+            _mountedPartitions.value.firstOrNull { it.deviceId == deviceId && it.partitionIndex == partitionIndex }
+                ?: throw IOException("Partition summary unavailable after remount.")
+        }
+    }
+
+    /**
+     * Attempts an atomic same-partition move/rename without copying file bytes (e.g. NTFS/Sandbox).
+     * Returns `true` if moved atomically, or `false` if caller should fall back to copy + delete.
+     */
+    suspend fun moveSamePartition(
+        sourceUri: Uri,
+        destDirUri: Uri,
+        newName: String
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        StorageSafetyHelpers.runSuspendCatching {
+            val src = parseUsbUri(sourceUri) ?: return@runSuspendCatching false
+            val dst = parseUsbUri(destDirUri) ?: return@runSuspendCatching false
+            if (src.deviceId != dst.deviceId || src.partitionIndex != dst.partitionIndex) {
+                return@runSuspendCatching false
+            }
+            val devSession = sessions[src.deviceId] ?: throw IOException("USB drive ejected.")
+            val handle = devSession.partitions[src.partitionIndex] ?: throw IOException("USB partition missing.")
+            requireWritable(handle, "moving items")
+            val safeName = FileFormatting.sanitizeName(newName)
+            val moved = devSession.mutex.withLock {
+                val ok = handle.fs.move(src.path, dst.path, safeName)
+                if (ok) handle.fs.sync()
+                ok
+            }
+            if (moved) publishMountedSnapshot()
+            moved
+        }
+    }
+
     private fun publishMountedSnapshot() {
         val list = sessions.values.flatMap { devSession ->
             devSession.partitions.values.map { h ->
@@ -419,7 +490,9 @@ class UsbBlockStorageEngine(
                     freeBytes = info.freeBytes,
                     isReadOnly = info.isReadOnly,
                     isVirtualSandbox = h.isVirtualSandbox,
-                    compatibilityReport = h.compatibility
+                    compatibilityReport = h.compatibility,
+                    isDirtyVolume = info.isDirtyVolume,
+                    canForceMountWritable = info.canForceMountWritable
                 )
             }
         }.sortedWith(compareBy<MountedUsbPartitionSummary> { it.isVirtualSandbox }.thenBy { it.deviceId }.thenBy { it.partitionIndex })
@@ -435,6 +508,11 @@ class UsbBlockStorageEngine(
     private fun requireWritable(handle: MountedPartitionHandle, operationLabel: String) {
         val info = handle.fs.volumeInfo
         if (info.isReadOnly) {
+            if (info.canForceMountWritable) {
+                throw UnsupportedOperationException(
+                    "${info.fsType.label} has an unclean Windows eject flag and is mounted Read-Only. Tap 'Mount Read-Write' to allow $operationLabel."
+                )
+            }
             throw UnsupportedOperationException(buildReadOnlyMessage(info.fsType, operationLabel))
         }
     }

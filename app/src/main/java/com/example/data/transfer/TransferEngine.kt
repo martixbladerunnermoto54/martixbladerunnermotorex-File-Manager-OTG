@@ -502,6 +502,28 @@ class TransferEngine(
                 throw IOException("Cannot transfer folder \"$safeName\" into itself.")
             }
 
+            // Fast-path: Atomic O(1) rename/move when moving within the same local filesystem or same USB partition
+            if (request.mode == TransferMode.MOVE) {
+                val atomicHandled = tryAtomicSameFsMove(
+                    item = item,
+                    safeName = safeName,
+                    targetDirUri = targetDirUri,
+                    request = request,
+                    conflictSession = conflictSession,
+                    askConflict = ::askConflict,
+                    onMoved = { movedBytes ->
+                        bytesTransferred = TransferPreflightValidator.saturatedAdd(bytesTransferred, movedBytes)
+                        completedFiles++
+                        emitProgress(safeName, forceStatusRunning = true)
+                    },
+                    onSkipped = {
+                        skippedFiles++
+                        emitProgress(safeName, forceStatusRunning = true)
+                    }
+                )
+                if (atomicHandled != null) return atomicHandled
+            }
+
             if (item.isDirectory) {
                 val childDestUri = ensureChildDirectory(targetDirUri, safeName)
                 val children = volumeEngine.listFiles(item.uri).getOrThrow()
@@ -1033,13 +1055,17 @@ class TransferEngine(
                 usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)
             }
 
-            BufferedInputStream(FileInputStream(stageFile), buffer.size).use { stagedIn ->
+            val writtenEntry = BufferedInputStream(FileInputStream(stageFile), buffer.size).use { stagedIn ->
                 usbEngine.writeStreamToUsb(
                     parentDirUri = targetDirUri,
                     fileName = targetName,
                     inputStream = stagedIn,
                     expectedSizeBytes = stagedSize
                 )
+            }
+            if (writtenEntry.sizeBytes != stagedSize) {
+                runCatching { usbEngine.deleteEntryAt(targetDirUri, targetName) }
+                throw IOException("USB write verification failed for \"$targetName\" (expected $stagedSize B, wrote ${writtenEntry.sizeBytes} B).")
             }
 
             var verified = false
@@ -1073,6 +1099,136 @@ class TransferEngine(
         } finally {
             runCatching { stageFile.delete() }
         }
+    }
+
+    /**
+     * Attempts an instant O(1) atomic move when source and destination reside on the same
+     * local filesystem (`file://` -> `file://`) or the same writable USB OTG partition (`usb://`).
+     * Returns `true` if moved, `false` if skipped, or `null` to fall back to streaming copy+delete.
+     */
+    private suspend fun tryAtomicSameFsMove(
+        item: FileItem,
+        safeName: String,
+        targetDirUri: Uri,
+        request: TransferRequest,
+        conflictSession: ConflictSession,
+        askConflict: suspend (ConflictPrompt) -> ConflictResolution,
+        onMoved: (Long) -> Unit,
+        onSkipped: () -> Unit
+    ): Boolean? {
+        // 1. Local file:// -> file:// atomic renameTo
+        if (item.uri.scheme == "file" && targetDirUri.scheme == "file") {
+            val srcFile = uriToFile(item.uri) ?: return null
+            val destDir = uriToFile(targetDirUri) ?: return null
+            if (!srcFile.exists() || !destDir.exists() || !destDir.isDirectory) return null
+
+            var targetFile = File(destDir, safeName)
+            val isSamePath = runCatching { srcFile.canonicalPath == targetFile.canonicalPath }.getOrDefault(false)
+            if (isSamePath) {
+                onSkipped()
+                return false
+            }
+
+            if (targetFile.exists()) {
+                if (item.isDirectory || targetFile.isDirectory) {
+                    // Let recursive directory merge handle folder-on-folder conflicts safely
+                    return null
+                }
+                val action = conflictSession.resolve(
+                    prompt = ConflictPrompt(
+                        jobId = request.id,
+                        sourceName = safeName,
+                        sourceSizeBytes = item.sizeBytes,
+                        sourceModifiedMs = item.lastModifiedMs,
+                        existingSizeBytes = targetFile.length(),
+                        existingModifiedMs = targetFile.lastModified(),
+                        destinationLabel = request.destinationLabel
+                    ),
+                    askUser = askConflict
+                )
+                when (action) {
+                    ConflictAction.SKIP -> {
+                        onSkipped()
+                        return false
+                    }
+                    ConflictAction.CANCEL_TRANSFER -> throw CancellationException("Cancelled at conflict prompt")
+                    ConflictAction.KEEP_BOTH -> {
+                        val existingNames = destDir.list()?.toSet().orEmpty()
+                        targetFile = File(destDir, ConflictNameGenerator.generateUniqueName(safeName, existingNames))
+                    }
+                    ConflictAction.REPLACE -> {
+                        // Fall back to safe temp-file swap if replacing across potentially different mounts
+                        if (!targetFile.delete()) return null
+                    }
+                }
+            }
+
+            if (srcFile.renameTo(targetFile)) {
+                onMoved(if (item.isDirectory) 0L else item.sizeBytes.coerceAtLeast(0L))
+                return true
+            }
+            return null
+        }
+
+        // 2. USB OTG usb:// -> same deviceId & partitionIndex atomic move (e.g. NTFS MFT/index move)
+        if (item.uri.scheme == UsbBlockStorageEngine.USB_SCHEME &&
+            targetDirUri.scheme == UsbBlockStorageEngine.USB_SCHEME
+        ) {
+            val srcParsed = UsbBlockStorageEngine.parseUsbUri(item.uri) ?: return null
+            val dstParsed = UsbBlockStorageEngine.parseUsbUri(targetDirUri) ?: return null
+            if (srcParsed.deviceId != dstParsed.deviceId || srcParsed.partitionIndex != dstParsed.partitionIndex) {
+                return null
+            }
+            val usbEngine = (volumeEngine as? UniversalStorageRouter)?.usbEngine ?: return null
+            val existingItems = usbEngine.listFiles(targetDirUri).getOrDefault(emptyList())
+            val existingMatch = existingItems.firstOrNull { it.name.equals(safeName, ignoreCase = true) }
+            var targetName = safeName
+
+            if (existingMatch != null) {
+                if (existingMatch.uri == item.uri) {
+                    onSkipped()
+                    return false
+                }
+                if (item.isDirectory || existingMatch.isDirectory) {
+                    return null
+                }
+                val action = conflictSession.resolve(
+                    prompt = ConflictPrompt(
+                        jobId = request.id,
+                        sourceName = safeName,
+                        sourceSizeBytes = item.sizeBytes,
+                        sourceModifiedMs = item.lastModifiedMs,
+                        existingSizeBytes = existingMatch.sizeBytes,
+                        existingModifiedMs = existingMatch.lastModifiedMs,
+                        destinationLabel = request.destinationLabel
+                    ),
+                    askUser = askConflict
+                )
+                when (action) {
+                    ConflictAction.SKIP -> {
+                        onSkipped()
+                        return false
+                    }
+                    ConflictAction.CANCEL_TRANSFER -> throw CancellationException("Cancelled at conflict prompt")
+                    ConflictAction.KEEP_BOTH -> {
+                        val existingNames = existingItems.map { it.name }.toSet()
+                        targetName = ConflictNameGenerator.generateUniqueName(safeName, existingNames)
+                    }
+                    ConflictAction.REPLACE -> {
+                        if (!usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)) return null
+                    }
+                }
+            }
+
+            val moved = usbEngine.moveSamePartition(item.uri, targetDirUri, targetName).getOrDefault(false)
+            if (moved) {
+                onMoved(if (item.isDirectory) 0L else item.sizeBytes.coerceAtLeast(0L))
+                return true
+            }
+            return null
+        }
+
+        return null
     }
 
     private fun openSourceStream(item: FileItem): InputStream {

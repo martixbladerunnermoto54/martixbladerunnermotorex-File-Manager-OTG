@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
@@ -27,6 +28,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -157,6 +159,91 @@ fun MultiSelectBottomActionBar(
                 onClick = onDelete,
                 testTag = "bottom_action_delete"
             )
+        }
+    }
+}
+
+@Composable
+fun ClipboardPasteBar(
+    itemCount: Int,
+    mode: TransferMode,
+    sourceLabel: String,
+    pasteButtonLabel: String,
+    canPasteHere: Boolean,
+    onPasteHere: () -> Unit,
+    onPickDestination: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val glass = LocalCyberGlass.current
+    val verb = if (mode == TransferMode.MOVE) "Cut" else "Copied"
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("clipboard_paste_bar"),
+        color = glass.glassSurfaceElevated,
+        tonalElevation = 6.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (mode == TransferMode.MOVE) CyberIcons.MoveFile else CyberIcons.Copy,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$verb $itemCount item(s)",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "From $sourceLabel",
+                    style = TelemetryMonoSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = onPickDestination,
+                modifier = Modifier
+                    .height(44.dp)
+                    .testTag("clipboard_pick_dest_button")
+            ) {
+                Text("To…", style = TelemetryMonoSmall)
+            }
+            Button(
+                onClick = onPasteHere,
+                enabled = canPasteHere,
+                modifier = Modifier
+                    .height(44.dp)
+                    .testTag("clipboard_paste_here_button")
+            ) {
+                Text(pasteButtonLabel, style = TelemetryMonoSmall)
+            }
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("clipboard_clear_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Clear clipboard",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

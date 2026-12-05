@@ -13,6 +13,7 @@
 # Keep Android entry points declared in AndroidManifest.xml
 -keep public class com.example.MainActivity { *; }
 -keep public class com.example.data.transfer.TransferForegroundService { *; }
+-keep public class com.example.data.media.PlaybackMediaService { *; }
 -keep public class com.example.data.storage.OtgStreamContentProvider { *; }
 
 # Keep Parcelable implementations & CREATOR fields
@@ -41,7 +42,9 @@
 -keep enum com.example.data.RenameCaseMode { *; }
 -keep enum com.example.data.NodeSource { *; }
 -keep enum com.example.data.media.VideoAspectMode { *; }
+-keep enum com.example.data.media.VideoRepeatMode { *; }
 -keep enum com.example.data.media.AudioRepeatMode { *; }
+-keep enum com.example.data.storage.BrowseCategoryKind { *; }
 -keep enum com.example.data.transfer.TransferJobStatus { *; }
 -keep enum com.example.data.transfer.ConflictPolicy { *; }
 -keep enum com.example.data.archive.ArchiveFormat { *; }
@@ -62,9 +65,10 @@
 }
 -dontwarn kotlinx.coroutines.flow.**
 
-# AndroidX DataStore Preferences & DocumentFile
+# AndroidX DataStore Preferences, DocumentFile, and Media3 ExoPlayer/MediaSession
 -keep class androidx.datastore.preferences.** { *; }
 -keep class androidx.documentfile.provider.** { *; }
+-dontwarn androidx.media3.**
 
 # Strip debug/verbose Log calls in release builds if any transitive library emits them
 -assumenosideeffects class android.util.Log {

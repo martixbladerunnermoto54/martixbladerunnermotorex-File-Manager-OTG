@@ -11,7 +11,7 @@ enum class UserspaceFsType(
     FAT16("FAT16", true),
     FAT32("FAT32", true),
     EXFAT("exFAT", false),
-    NTFS("NTFS", false),
+    NTFS("NTFS", true),
     EXT2("ext2", false),
     EXT3("ext3", false),
     EXT4("ext4", false),
@@ -34,7 +34,9 @@ data class UserspaceVolumeInfo(
     val freeBytes: Long,
     val isReadOnly: Boolean,
     val maxSingleFileBytes: Long?,
-    val warningNote: String? = null
+    val warningNote: String? = null,
+    val isDirtyVolume: Boolean = false,
+    val canForceMountWritable: Boolean = false
 ) {
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0L)
 }
@@ -55,6 +57,7 @@ interface UserspaceFileSystem : AutoCloseable {
     ): UserspaceFsEntry
 
     fun rename(path: String, newName: String): Boolean
+    fun move(sourcePath: String, destParentPath: String, newName: String): Boolean = false
     fun delete(path: String): Boolean
     fun sync(): Boolean = true
     override fun close() {}

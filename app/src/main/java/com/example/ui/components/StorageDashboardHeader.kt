@@ -434,7 +434,7 @@ fun StorageDashboardHeader(
 
                                     DiagRow("ANDROID TIER", storageAccess.tier.label)
                                     Text(
-                                        text = "Filesystem Note: FAT32 works universally across Android. exFAT and NTFS mounting depend on your device's Android OS kernel; if stock Android does not mount an NTFS drive, formatting the drive as exFAT is recommended.",
+                                        text = "Filesystem Note: BladeRunner OTG supports direct user-space Read/Write for FAT12/16/32, exFAT, and NTFS USB drives without root. Use Safely Eject OTG before unplugging so write caches flush cleanly.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

@@ -115,6 +115,8 @@ data class UserPreferences(
     // Storage & File Operations
     val savedOtgTreeUris: Set<String> = emptySet(),
     val savedLocalTreeUris: Set<String> = emptySet(),
+    val savedCloudTreeUris: Set<String> = emptySet(),
+    val customPlaylistsRaw: String = "",
     val favoriteFolderEntries: Set<String> = emptySet(), // Encoded as "label|uriString"
     val recentLocationsRaw: String = "",
     val verifyTransfersSha256: Boolean = false,
@@ -165,6 +167,8 @@ class AppPreferencesRepository(private val context: Context) {
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden_files")
         val SAVED_OTG_URIS = stringSetPreferencesKey("saved_otg_tree_uris")
         val SAVED_LOCAL_URIS = stringSetPreferencesKey("saved_local_tree_uris")
+        val SAVED_CLOUD_URIS = stringSetPreferencesKey("saved_cloud_tree_uris")
+        val CUSTOM_PLAYLISTS_RAW = stringPreferencesKey("custom_playlists_raw")
         val FAVORITE_FOLDERS = stringSetPreferencesKey("favorite_folder_entries")
         val RECENT_LOCATIONS = stringPreferencesKey("recent_locations_history")
         val VERIFY_TRANSFERS_SHA256 = booleanPreferencesKey("verify_transfers_sha256")
@@ -221,6 +225,8 @@ class AppPreferencesRepository(private val context: Context) {
             showHiddenFiles = prefs[Keys.SHOW_HIDDEN] ?: false,
             savedOtgTreeUris = prefs[Keys.SAVED_OTG_URIS] ?: emptySet(),
             savedLocalTreeUris = prefs[Keys.SAVED_LOCAL_URIS] ?: emptySet(),
+            savedCloudTreeUris = prefs[Keys.SAVED_CLOUD_URIS] ?: emptySet(),
+            customPlaylistsRaw = prefs[Keys.CUSTOM_PLAYLISTS_RAW] ?: "",
             favoriteFolderEntries = prefs[Keys.FAVORITE_FOLDERS] ?: emptySet(),
             recentLocationsRaw = prefs[Keys.RECENT_LOCATIONS] ?: "",
             verifyTransfersSha256 = prefs[Keys.VERIFY_TRANSFERS_SHA256] ?: false,
@@ -317,6 +323,24 @@ class AppPreferencesRepository(private val context: Context) {
         context.bladerunnerPrefsDataStore.edit { prefs ->
             val key = if (isOtgSlot) Keys.SAVED_OTG_URIS else Keys.SAVED_LOCAL_URIS
             prefs[key] = (prefs[key] ?: emptySet()) - uriString
+        }
+    }
+
+    suspend fun addSavedCloudTreeUri(uriString: String) {
+        context.bladerunnerPrefsDataStore.edit { prefs ->
+            prefs[Keys.SAVED_CLOUD_URIS] = (prefs[Keys.SAVED_CLOUD_URIS] ?: emptySet()) + uriString
+        }
+    }
+
+    suspend fun removeSavedCloudTreeUri(uriString: String) {
+        context.bladerunnerPrefsDataStore.edit { prefs ->
+            prefs[Keys.SAVED_CLOUD_URIS] = (prefs[Keys.SAVED_CLOUD_URIS] ?: emptySet()) - uriString
+        }
+    }
+
+    suspend fun setCustomPlaylistsRaw(rawJson: String) {
+        context.bladerunnerPrefsDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_PLAYLISTS_RAW] = rawJson
         }
     }
 

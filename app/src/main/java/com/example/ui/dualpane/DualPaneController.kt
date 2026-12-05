@@ -213,7 +213,118 @@ class DualPaneController(
         updateRaw(side) { it.copy(selectedUris = emptySet()) }
     }
 
+    fun createFolder(side: PaneSide, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val slot = state.value.slot(side)
+        val dirUri = slot.breadcrumbs.lastOrNull()?.uri ?: slot.activeRoot?.treeUri
+        if (dirUri == null) {
+            onNotice("Mount a folder in ${side.label} first.")
+            return
+        }
+        if (!slot.canWrite) {
+            onNotice("${side.label} is read-only — cannot create folder.")
+            return
+        }
+        scope.launch {
+            volumeEngine.createDirectory(dirUri, trimmed).fold(
+                onSuccess = { created ->
+                    onNotice("Created folder \"$created\" in ${side.label}")
+                    refreshBothIfMounted()
+                },
+                onFailure = { err ->
+                    onNotice(storageCoordinator.explainStorageError(err, dirUri.toString()))
+                }
+            )
+        }
+    }
+
+    fun createTextFile(side: PaneSide, name: String, content: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val slot = state.value.slot(side)
+        val dirUri = slot.breadcrumbs.lastOrNull()?.uri ?: slot.activeRoot?.treeUri
+        if (dirUri == null) {
+            onNotice("Mount a folder in ${side.label} first.")
+            return
+        }
+        if (!slot.canWrite) {
+            onNotice("${side.label} is read-only — cannot create file.")
+            return
+        }
+        scope.launch {
+            volumeEngine.createFile(dirUri, trimmed, content).fold(
+                onSuccess = { created ->
+                    onNotice("Created \"$created\" in ${side.label}")
+                    refreshBothIfMounted()
+                },
+                onFailure = { err ->
+                    onNotice(storageCoordinator.explainStorageError(err, dirUri.toString()))
+                }
+            )
+        }
+    }
+
+    fun renameItem(side: PaneSide, item: FileItem, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed == item.name) return
+        val slot = state.value.slot(side)
+        if (!slot.canWrite) {
+            onNotice("${side.label} is read-only — cannot rename.")
+            return
+        }
+        scope.launch {
+            volumeEngine.rename(item.uri, trimmed).fold(
+                onSuccess = {
+                    onNotice("Renamed to \"$trimmed\"")
+                    clearSelection(side)
+                    refreshBothIfMounted()
+                },
+                onFailure = { err ->
+                    onNotice(storageCoordinator.explainStorageError(err, item.uriString))
+                }
+            )
+        }
+    }
+
+    fun deleteItems(side: PaneSide, items: List<FileItem>) {
+        if (items.isEmpty()) return
+        val slot = state.value.slot(side)
+        if (!slot.canWrite) {
+            onNotice("${side.label} is read-only — cannot delete.")
+            return
+        }
+        scope.launch {
+            volumeEngine.delete(items).fold(
+                onSuccess = { count ->
+                    onNotice("Deleted $count item(s) from ${side.label}")
+                    clearSelection(side)
+                    refreshBothIfMounted()
+                },
+                onFailure = { err ->
+                    onNotice(storageCoordinator.explainStorageError(err))
+                    refreshBothIfMounted()
+                }
+            )
+        }
+    }
+
+    fun getSelectedItems(side: PaneSide): List<FileItem> {
+        val slot = state.value.slot(side)
+        return slot.items.filter { it.uriString in slot.selectedUris }
+    }
+
     fun transferSelected(fromSide: PaneSide, mode: TransferMode) {
+        val selectedItems = getSelectedItems(fromSide)
+        if (selectedItems.isEmpty()) {
+            onNotice("Select one or more items in ${fromSide.label} first.")
+            return
+        }
+        transferItems(fromSide, selectedItems, mode)
+    }
+
+    fun transferItems(fromSide: PaneSide, items: List<FileItem>, mode: TransferMode) {
+        if (items.isEmpty()) return
         val sourceSlot = state.value.slot(fromSide)
         val destSlot = state.value.slot(fromSide.opposite())
         val destUri = destSlot.breadcrumbs.lastOrNull()?.uri ?: destSlot.activeRoot?.treeUri
@@ -231,17 +342,11 @@ class DualPaneController(
             return
         }
 
-        val selectedItems = sourceSlot.items.filter { it.uriString in sourceSlot.selectedUris }
-        if (selectedItems.isEmpty()) {
-            onNotice("Select one or more items in ${fromSide.label} first.")
-            return
-        }
-
         clearSelection(fromSide)
         val prefs = preferences.value
         transferEngine.enqueue(
             TransferRequest(
-                items = selectedItems,
+                items = items,
                 destinationDirUri = destUri,
                 destinationLabel = destSlot.currentLabel,
                 mode = mode,
@@ -249,6 +354,32 @@ class DualPaneController(
                 verifySha256 = prefs.verifyTransfersSha256
             )
         )
+    }
+
+    fun pasteInto(side: PaneSide, items: List<FileItem>, mode: TransferMode): Boolean {
+        if (items.isEmpty()) return false
+        val destSlot = state.value.slot(side)
+        val destUri = destSlot.breadcrumbs.lastOrNull()?.uri ?: destSlot.activeRoot?.treeUri
+        if (destUri == null) {
+            onNotice("Mount a folder in ${side.label} first to paste.")
+            return false
+        }
+        if (!destSlot.canWrite) {
+            onNotice("${side.label} is read-only — cannot paste here.")
+            return false
+        }
+        val prefs = preferences.value
+        transferEngine.enqueue(
+            TransferRequest(
+                items = items,
+                destinationDirUri = destUri,
+                destinationLabel = destSlot.currentLabel,
+                mode = mode,
+                conflictPolicy = prefs.conflictPolicy,
+                verifySha256 = prefs.verifyTransfersSha256
+            )
+        )
+        return true
     }
 
     fun openDirectoryCompare() {

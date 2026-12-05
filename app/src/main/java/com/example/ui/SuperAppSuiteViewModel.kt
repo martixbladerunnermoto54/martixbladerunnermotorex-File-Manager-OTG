@@ -25,6 +25,8 @@ import com.example.data.UnifiedNode
 import com.example.data.ViewMode
 import com.example.data.compat.PlatformCompat
 import com.example.data.compat.PlatformCompatSnapshot
+import com.example.data.media.CustomPlaylist
+import com.example.data.media.CustomPlaylistStore
 import com.example.data.media.MediaPlaybackController
 import com.example.data.media.MediaPlaybackUiState
 import com.example.data.media.SubtitleParser
@@ -32,7 +34,10 @@ import com.example.data.office.OfficeDocumentParser
 import com.example.data.security.SafeVaultEngine
 import com.example.data.security.VaultCrypto
 import com.example.data.security.VaultEntry
+import com.example.data.storage.MediaStoreCategoryRepository
+import com.example.data.storage.MusicLibrarySnapshot
 import com.example.data.storage.OtgStreamContentProvider
+import com.example.data.storage.StorageAccessCoordinator
 import com.example.data.storage.UsbBlockStorageEngine
 import com.example.data.tools.AppManagerEngine
 import com.example.data.tools.EmptyFolderScanner
@@ -78,12 +83,13 @@ data class AppManagerUiState(
 data class MediaHubLibraryState(
     val isScanning: Boolean = false,
     val videos: List<UnifiedNode> = emptyList(),
+    val musicLibrary: MusicLibrarySnapshot = MusicLibrarySnapshot(),
     val audioFolders: List<MediaFolderGroup> = emptyList()
 )
 
 /**
  * Modular, lazily-initialized Super-App Suite ViewModel owning:
- * - Universal Video & Audio Players + Media Hub Scanner
+ * - Universal Media3 Video & Audio Players + Music Library (Songs/Albums/Artists/Folders/Playlists)
  * - Offline Office (DOCX/XLSX/PPTX/ODF) & Paged PDF Reader
  * - AES-256-GCM Encrypted Safe Folder Vault
  * - Play-Compliant App Manager & Split-APK Exporter
@@ -93,6 +99,8 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
 
     private val appContext = application.applicationContext
     private val prefsRepo = AppPreferencesRepository(appContext)
+    private val storageAccessCoordinator = StorageAccessCoordinator(appContext)
+    private val mediaStoreRepo = MediaStoreCategoryRepository(appContext, storageAccessCoordinator)
     private val vaultEngine by lazy { SafeVaultEngine(appContext) }
     private val appManagerEngine by lazy { AppManagerEngine(appContext) }
     private val recycleBinEngine by lazy { RecycleBinEngine(appContext) }
@@ -111,6 +119,9 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
 
     private val _mediaHubState = MutableStateFlow(MediaHubLibraryState())
     val mediaHubState: StateFlow<MediaHubLibraryState> = _mediaHubState.asStateFlow()
+
+    private val _playlists = MutableStateFlow<List<CustomPlaylist>>(emptyList())
+    val playlists: StateFlow<List<CustomPlaylist>> = _playlists.asStateFlow()
 
     private val _officeReaderState = MutableStateFlow(OfficeReaderUiState())
     val officeReaderState: StateFlow<OfficeReaderUiState> = _officeReaderState.asStateFlow()
@@ -141,6 +152,11 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
 
     init {
         refreshTrashAndVaultCount()
+        viewModelScope.launch {
+            prefsRepo.preferencesFlow.collect { prefs ->
+                _playlists.value = CustomPlaylistStore.deserialize(prefs.customPlaylistsRaw)
+            }
+        }
     }
 
     private fun emitNotice(msg: String) {
@@ -186,70 +202,59 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
     // MEDIA HUB SCANNER & SUBTITLE LOADING
     // =========================================================================
 
-    fun scanMediaLibraries() {
+    fun scanMediaLibraries(extraUsbNodes: List<UnifiedNode> = emptyList()) {
         mediaScanJob?.cancel()
         mediaScanJob = viewModelScope.launch(Dispatchers.IO) {
             _mediaHubState.update { it.copy(isScanning = true) }
-            val discoveredVideos = mutableListOf<UnifiedNode>()
-            val audioByFolder = LinkedHashMap<String, MutableList<UnifiedNode>>()
-
-            val roots = listOfNotNull(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                appContext.getExternalFilesDir(null)
-            ).distinctBy { it.absolutePath }
-
-            val maxItems = if (compatSnapshot.memoryBudget.isLowRamProfile) 120 else 300
-
-            for (root in roots) {
-                if (!root.exists() || !root.canRead()) continue
-                root.walkTopDown()
-                    .maxDepth(4)
-                    .onEnter { dir -> !dir.name.startsWith(".") }
-                    .forEach { file ->
-                        if (!file.isFile) return@forEach
-                        val ext = file.extension.lowercase(Locale.ROOT)
-                        val isVideo = ext in UnifiedNode.VIDEO_EXTENSIONS
-                        val isAudio = ext in UnifiedNode.AUDIO_EXTENSIONS
-                        if (!isVideo && !isAudio) return@forEach
-
-                        val node = UnifiedNode(
-                            uriString = Uri.fromFile(file).toString(),
-                            name = file.name,
-                            sizeBytes = file.length(),
-                            lastModifiedMs = file.lastModified(),
-                            isDirectory = false,
-                            mimeType = if (isVideo) "video/*" else "audio/*",
-                            nodeSource = NodeSource.LOCAL,
-                            canRead = file.canRead(),
-                            canWrite = file.canWrite()
-                        )
-                        if (isVideo && discoveredVideos.size < maxItems) {
-                            discoveredVideos.add(node)
-                        } else if (isAudio) {
-                            val folderName = file.parentFile?.name ?: "Music"
-                            val bucket = audioByFolder.getOrPut(folderName) { mutableListOf() }
-                            if (bucket.size < 80) bucket.add(node)
-                        }
-                    }
-            }
-
-            val sortedVideos = discoveredVideos.sortedByDescending { it.lastModifiedMs }
-            val folderGroups = audioByFolder.entries.map { (folder, tracks) ->
+            val extraVideos = extraUsbNodes.filter { it.isVideoPlayable }
+            val extraAudio = extraUsbNodes.filter { it.isAudioPlayable }
+            val musicSnapshot = mediaStoreRepo.loadMusicLibrary(extraUsbAudioNodes = extraAudio)
+            val videos = mediaStoreRepo.loadVideoLibrary(extraUsbVideoNodes = extraVideos)
+            val legacyFolderGroups = musicSnapshot.folders.map { bucket ->
                 MediaFolderGroup(
-                    folderName = folder,
-                    sourceLabel = "Internal Storage",
-                    items = tracks.sortedBy { it.name.lowercase(Locale.ROOT) }
+                    folderName = bucket.folderName,
+                    sourceLabel = bucket.sourceLabel,
+                    items = bucket.tracks.map { it.node }
                 )
-            }.sortedByDescending { it.items.size }
-
+            }
             _mediaHubState.value = MediaHubLibraryState(
                 isScanning = false,
-                videos = sortedVideos,
-                audioFolders = folderGroups
+                videos = videos,
+                musicLibrary = musicSnapshot,
+                audioFolders = legacyFolderGroups
             )
+        }
+    }
+
+    fun createPlaylist(name: String, initialTracks: List<UnifiedNode> = emptyList()) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = CustomPlaylistStore.createPlaylist(_playlists.value, name, initialTracks)
+            prefsRepo.setCustomPlaylistsRaw(CustomPlaylistStore.serialize(updated))
+            emitNotice("Created playlist \"${updated.lastOrNull()?.name ?: name}\"")
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = CustomPlaylistStore.deletePlaylist(_playlists.value, playlistId)
+            prefsRepo.setCustomPlaylistsRaw(CustomPlaylistStore.serialize(updated))
+            emitNotice("Deleted playlist")
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, track: UnifiedNode) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = CustomPlaylistStore.addTracksToPlaylist(_playlists.value, playlistId, listOf(track))
+            prefsRepo.setCustomPlaylistsRaw(CustomPlaylistStore.serialize(updated))
+            emitNotice("Added \"${track.name.substringBeforeLast('.')}\" to playlist")
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackUriString: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = CustomPlaylistStore.removeTrackFromPlaylist(_playlists.value, playlistId, trackUriString)
+            prefsRepo.setCustomPlaylistsRaw(CustomPlaylistStore.serialize(updated))
+            emitNotice("Removed track from playlist")
         }
     }
 

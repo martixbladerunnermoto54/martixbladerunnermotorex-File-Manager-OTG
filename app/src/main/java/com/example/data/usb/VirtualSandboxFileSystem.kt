@@ -154,6 +154,31 @@ class VirtualSandboxFileSystem(
     }
 
     @Synchronized
+    override fun move(sourcePath: String, destParentPath: String, newName: String): Boolean {
+        if (volumeInfo.isReadOnly) throw UnsupportedOperationException("Sandbox drive is Read-Only.")
+        val normSrc = normalizePath(sourcePath)
+        val normDstParent = normalizePath(destParentPath)
+        val node = nodes[normSrc] ?: return false
+        val newPath = joinPath(normDstParent, newName.trim())
+        if (newPath == normSrc) return true
+        if (node.isDirectory && newPath.startsWith("$normSrc/")) {
+            throw IOException("Cannot move folder into itself.")
+        }
+        nodes.remove(normSrc)
+        nodes[newPath] = node.copy(path = newPath)
+        if (node.isDirectory) {
+            val oldPrefix = "$normSrc/"
+            val descendants = nodes.keys.filter { it.startsWith(oldPrefix) }.toList()
+            for (childPath in descendants) {
+                val child = nodes.remove(childPath) ?: continue
+                val updatedPath = "$newPath/${childPath.removePrefix(oldPrefix)}"
+                nodes[updatedPath] = child.copy(path = updatedPath)
+            }
+        }
+        return true
+    }
+
+    @Synchronized
     override fun delete(path: String): Boolean {
         if (volumeInfo.isReadOnly) throw UnsupportedOperationException("Sandbox drive is Read-Only.")
         val norm = normalizePath(path)

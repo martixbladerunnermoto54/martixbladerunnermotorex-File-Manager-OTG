@@ -3,18 +3,27 @@ package com.example.data.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
-import android.media.PlaybackParams
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
-import android.os.Build
-import android.view.SurfaceHolder
+import android.view.TextureView
+import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
-import androidx.core.net.toUri
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import com.example.data.EqualizerPreset
 import com.example.data.UnifiedNode
 import kotlinx.coroutines.CoroutineScope
@@ -30,10 +39,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class VideoAspectMode(val label: String) {
-    FIT("Fit"),
-    FILL("Fill / Crop"),
-    STRETCH("Stretch"),
-    ORIGINAL_100("100%")
+    FIT("Fit to Screen"),
+    FILL("Crop to Fill"),
+    ORIGINAL_100("Original (1:1)"),
+    CENTERED("Centered"),
+    STRETCH("Stretch")
+}
+
+enum class VideoRepeatMode(val label: String) {
+    OFF("Loop Off"),
+    REPEAT_ONE("Loop Video"),
+    REPEAT_ALL("Loop Folder")
 }
 
 enum class AudioRepeatMode(val label: String) {
@@ -44,6 +60,14 @@ enum class AudioRepeatMode(val label: String) {
 
 @Immutable
 data class MediaAudioTrackOption(
+    val trackIndex: Int,
+    val label: String,
+    val groupIndex: Int = -1
+)
+
+@Immutable
+data class EmbeddedSubtitleTrackOption(
+    val groupIndex: Int,
     val trackIndex: Int,
     val label: String
 )
@@ -57,28 +81,64 @@ data class EqBandState(
     val maxLevelMb: Short
 )
 
+/**
+ * Pure-Kotlin helper for video zoom & subtitle sync math (100% JVM unit-testable).
+ */
+object VideoViewportMath {
+    const val MIN_ZOOM = 0.5f
+    const val MAX_ZOOM = 4.0f
+    const val ZOOM_STEP = 0.15f
+    const val MIN_SUBTITLE_OFFSET_MS = -5000L
+    const val MAX_SUBTITLE_OFFSET_MS = 5000L
+
+    fun clampZoom(scale: Float): Float = scale.coerceIn(MIN_ZOOM, MAX_ZOOM)
+
+    fun stepZoomIn(current: Float): Float = clampZoom(current + ZOOM_STEP)
+
+    fun stepZoomOut(current: Float): Float = clampZoom(current - ZOOM_STEP)
+
+    fun clampSubtitleOffset(offsetMs: Long): Long =
+        offsetMs.coerceIn(MIN_SUBTITLE_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS)
+
+    fun effectiveSubtitleLookupMs(positionMs: Long, offsetMs: Long): Long =
+        (positionMs + offsetMs).coerceAtLeast(0L)
+}
+
 @Immutable
 data class MediaPlaybackUiState(
-    // Active Video Session
+    // Active Video Session (Media3 ExoPlayer)
     val isVideoPlayerOpen: Boolean = false,
+    val videoQueue: List<UnifiedNode> = emptyList(),
+    val videoQueueIndex: Int = -1,
     val activeVideoNode: UnifiedNode? = null,
     val activeVideoStreamUri: Uri? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val isVideoPlaying: Boolean = false,
+    val isVideoBuffering: Boolean = false,
     val videoPositionMs: Long = 0L,
     val videoDurationMs: Long = 0L,
     val videoSpeed: Float = 1.0f,
     val videoAspectMode: VideoAspectMode = VideoAspectMode.FIT,
+    val videoZoomScale: Float = 1.0f,
+    val videoPanX: Float = 0f,
+    val videoPanY: Float = 0f,
+    val videoRepeatMode: VideoRepeatMode = VideoRepeatMode.OFF,
+    val videoSleepTimerRemainingSec: Int = 0,
+    val videoBackgroundPlayEnabled: Boolean = false,
     val isVideoControlsLocked: Boolean = false,
     val videoAudioTracks: List<MediaAudioTrackOption> = emptyList(),
     val selectedVideoAudioTrackIndex: Int = -1,
+    val embeddedSubtitleTracks: List<EmbeddedSubtitleTrackOption> = emptyList(),
+    val selectedEmbeddedSubtitleGroup: Int = -1,
     val subtitleCues: List<SubtitleCue> = emptyList(),
     val activeSubtitleText: String = "",
     val subtitleLabel: String? = null,
+    val subtitleSyncOffsetMs: Long = 0L,
+    val subtitleSizeMultiplier: Float = 1.0f,
     val videoErrorMessage: String? = null,
 
-    // Active Audio Session + Persistent Mini-Player
+    // Active Audio Session + Persistent Mini-Player + Media3 MediaSession
     val isFullAudioPlayerOpen: Boolean = false,
     val isEqualizerSheetOpen: Boolean = false,
     val audioQueue: List<UnifiedNode> = emptyList(),
@@ -112,11 +172,17 @@ data class MediaPlaybackUiState(
 }
 
 /**
- * Pure-Kotlin hardware-accelerated offline Video & Audio Playback Controller.
- * Streams directly from Internal Storage, SAF, and USB OTG via [streamUriResolver],
- * attaches Android SDK Equalizer/BassBoost/LoudnessEnhancer to the active audioSessionId,
- * and cleans up all native MediaPlayer/AudioEffect resources safely.
+ * BladeRunner OTG v3.0 Media3 ExoPlayer + MediaSession Playback Controller.
+ *
+ * - Full HD / 4K hardware-accelerated video via AndroidX Media3 [ExoPlayer] on [TextureView]
+ *   with Pinch-to-Zoom, Zoom In/Out, Original (1:1), Centered, Fit, Crop, multi-audio tracks,
+ *   embedded + external (.srt/.vtt/.ass) subtitles with live size & sync offset, loop, sleep timer,
+ *   PiP, and Background Play handoff.
+ * - Full-featured Audio / Music Player integrated with [PlaybackMediaService] (MediaSession)
+ *   for lock-screen & notification controls, queue management, speed/pitch, sleep timer,
+ *   and live 5-band Equalizer + Bass Boost + Loudness Enhancer.
  */
+@OptIn(UnstableApi::class)
 class MediaPlaybackController(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -125,35 +191,200 @@ class MediaPlaybackController(
     private val _state = MutableStateFlow(MediaPlaybackUiState())
     val state: StateFlow<MediaPlaybackUiState> = _state.asStateFlow()
 
-    private var videoPlayer: MediaPlayer? = null
+    private var videoPlayer: ExoPlayer? = null
+    private var videoTextureView: TextureView? = null
     private var videoProgressJob: Job? = null
+    private var videoSleepTimerJob: Job? = null
+    private var currentVideoTracks: Tracks = Tracks.EMPTY
+    private var lastEmbeddedCueText: String = ""
 
-    private var audioPlayer: MediaPlayer? = null
+    private var audioPlayer: ExoPlayer? = null
     private var audioProgressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
 
+    private val videoPlayerListener = object : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                _state.update { it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height) }
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isVideoPlaying = isPlaying) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val player = videoPlayer
+            val dur = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: _state.value.videoDurationMs
+            _state.update {
+                it.copy(
+                    isVideoBuffering = playbackState == Player.STATE_BUFFERING,
+                    videoDurationMs = dur
+                )
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                handleVideoEnded()
+            }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            currentVideoTracks = tracks
+            val audioOpts = mutableListOf<MediaAudioTrackOption>()
+            val subOpts = mutableListOf<EmbeddedSubtitleTrackOption>()
+            var selectedAudioIdx = -1
+            var selectedSubGroup = -1
+
+            tracks.groups.forEachIndexed { groupIdx, group ->
+                when (group.type) {
+                    C.TRACK_TYPE_AUDIO -> {
+                        for (tIdx in 0 until group.length) {
+                            val fmt = group.getTrackFormat(tIdx)
+                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                                ?: "Audio ${audioOpts.size + 1}"
+                            val channels = when (fmt.channelCount) {
+                                1 -> "Mono"
+                                2 -> "Stereo"
+                                6 -> "5.1"
+                                8 -> "7.1"
+                                else -> ""
+                            }
+                            val label = listOfNotNull(
+                                fmt.label?.takeIf { it.isNotBlank() },
+                                lang,
+                                channels.takeIf { it.isNotBlank() }
+                            ).distinct().joinToString(" • ")
+                            val flatIndex = audioOpts.size
+                            audioOpts.add(
+                                MediaAudioTrackOption(
+                                    trackIndex = tIdx,
+                                    label = label,
+                                    groupIndex = groupIdx
+                                )
+                            )
+                            if (group.isTrackSelected(tIdx)) {
+                                selectedAudioIdx = flatIndex
+                            }
+                        }
+                    }
+
+                    C.TRACK_TYPE_TEXT -> {
+                        for (tIdx in 0 until group.length) {
+                            val fmt = group.getTrackFormat(tIdx)
+                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                                ?: "Sub ${subOpts.size + 1}"
+                            val label = fmt.label?.takeIf { it.isNotBlank() }?.let { "$it ($lang)" } ?: lang
+                            subOpts.add(
+                                EmbeddedSubtitleTrackOption(
+                                    groupIndex = groupIdx,
+                                    trackIndex = tIdx,
+                                    label = label
+                                )
+                            )
+                            if (group.isTrackSelected(tIdx)) {
+                                selectedSubGroup = groupIdx
+                            }
+                        }
+                    }
+                }
+            }
+            _state.update {
+                it.copy(
+                    videoAudioTracks = audioOpts,
+                    selectedVideoAudioTrackIndex = selectedAudioIdx,
+                    embeddedSubtitleTracks = subOpts,
+                    selectedEmbeddedSubtitleGroup = selectedSubGroup
+                )
+            }
+        }
+
+        override fun onCues(cueGroup: CueGroup) {
+            val text = cueGroup.cues.mapNotNull { it.text?.toString()?.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+            lastEmbeddedCueText = text
+            // Only overwrite activeSubtitleText if external cues aren't currently overriding it
+            if (_state.value.subtitleCues.isEmpty()) {
+                _state.update { it.copy(activeSubtitleText = text) }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _state.update {
+                it.copy(
+                    isVideoPlaying = false,
+                    isVideoBuffering = false,
+                    videoErrorMessage = "Media3 playback error (${error.errorCodeName}): ${error.localizedMessage ?: "Unsupported codec or stream interrupted."}"
+                )
+            }
+        }
+    }
+
+    private val audioPlayerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isAudioPlaying = isPlaying) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val player = audioPlayer ?: return
+            val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: _state.value.audioDurationMs
+            _state.update { it.copy(audioDurationMs = dur) }
+            if (playbackState == Player.STATE_READY) {
+                val sid = player.audioSessionId
+                if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0 && equalizer == null) {
+                    attachAudioEffects(sid)
+                }
+            } else if (playbackState == Player.STATE_ENDED) {
+                handleAudioTrackCompleted()
+            }
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                attachAudioEffects(audioSessionId)
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _state.update {
+                it.copy(
+                    isAudioPlaying = false,
+                    audioErrorMessage = "Audio error (${error.errorCodeName}): ${error.localizedMessage ?: "Cannot decode track."}"
+                )
+            }
+        }
+    }
+
     // =========================================================================
-    // VIDEO PLAYER ENGINE
+    // VIDEO PLAYER ENGINE (MEDIA3 EXOPLAYER)
     // =========================================================================
 
     fun openVideo(
         node: UnifiedNode,
+        siblingVideos: List<UnifiedNode> = emptyList(),
         defaultSpeed: Float = 1.0f,
+        defaultSubtitleScale: Float = 1.0f,
         subtitleCues: List<SubtitleCue> = emptyList(),
         subtitleLabel: String? = null
     ) {
-        // Pause background audio when video starts
         if (_state.value.isAudioPlaying) {
             toggleAudioPlayPause()
         }
+        val queue = if (siblingVideos.any { it.uriString == node.uriString }) {
+            siblingVideos
+        } else {
+            listOf(node)
+        }
+        val startIdx = queue.indexOfFirst { it.uriString == node.uriString }.coerceAtLeast(0)
         val streamUri = streamUriResolver(node)
         if (streamUri == null) {
             _state.update {
                 it.copy(
                     isVideoPlayerOpen = true,
+                    videoQueue = queue,
+                    videoQueueIndex = startIdx,
                     activeVideoNode = node,
                     videoErrorMessage = "Unable to open stream for ${node.name}. Try opening in an external player."
                 )
@@ -161,121 +392,133 @@ class MediaPlaybackController(
             return
         }
         recordRecentMedia(node)
+        lastEmbeddedCueText = ""
         _state.update {
             it.copy(
                 isVideoPlayerOpen = true,
+                videoQueue = queue,
+                videoQueueIndex = startIdx,
                 activeVideoNode = node,
                 activeVideoStreamUri = streamUri,
+                videoWidth = 0,
+                videoHeight = 0,
                 isVideoPlaying = false,
+                isVideoBuffering = true,
                 videoPositionMs = 0L,
                 videoDurationMs = 0L,
                 videoSpeed = defaultSpeed.coerceIn(0.25f, 4.0f),
+                videoZoomScale = 1.0f,
+                videoPanX = 0f,
+                videoPanY = 0f,
                 isVideoControlsLocked = false,
                 subtitleCues = subtitleCues,
                 activeSubtitleText = "",
                 subtitleLabel = subtitleLabel,
+                subtitleSyncOffsetMs = 0L,
+                subtitleSizeMultiplier = defaultSubtitleScale.coerceIn(0.7f, 2.0f),
                 videoAudioTracks = emptyList(),
                 selectedVideoAudioTrackIndex = -1,
+                embeddedSubtitleTracks = emptyList(),
+                selectedEmbeddedSubtitleGroup = -1,
                 videoErrorMessage = null
             )
         }
+        // If TextureView is already attached (e.g. Next/Previous video), prepare immediately
+        videoTextureView?.let { prepareVideoOnTexture(it) }
     }
 
-    fun attachVideoSurface(holder: SurfaceHolder) {
+    fun attachVideoTextureView(textureView: TextureView) {
+        videoTextureView = textureView
+        prepareVideoOnTexture(textureView)
+    }
+
+    private fun prepareVideoOnTexture(textureView: TextureView) {
         val uri = _state.value.activeVideoStreamUri ?: return
+        val existing = videoPlayer
+        if (existing != null && existing.currentMediaItem?.localConfiguration?.uri == uri) {
+            existing.setVideoTextureView(textureView)
+            return
+        }
         releaseVideoPlayerOnly()
         try {
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
+            val player = ExoPlayer.Builder(context.applicationContext)
+                .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build()
-                )
-                setDataSource(context, uri)
-                setDisplay(holder)
-                setScreenOnWhilePlaying(true)
-                setOnVideoSizeChangedListener { _, width, height ->
-                    _state.update { it.copy(videoWidth = width, videoHeight = height) }
-                }
-                setOnPreparedListener { player ->
-                    val tracks = extractAudioTracks(player)
-                    val targetSpeed = _state.value.videoSpeed
-                    applyPlaybackParamsSafe(player, targetSpeed, 1.0f)
-                    val resumePos = _state.value.videoPositionMs.toInt()
-                    if (resumePos > 0 && resumePos < player.duration) {
-                        player.seekTo(resumePos)
-                    }
-                    player.start()
-                    _state.update {
-                        it.copy(
-                            isVideoPlaying = true,
-                            videoDurationMs = player.duration.toLong().coerceAtLeast(0L),
-                            videoAudioTracks = tracks,
-                            selectedVideoAudioTrackIndex = tracks.firstOrNull()?.trackIndex ?: -1,
-                            videoErrorMessage = null
-                        )
-                    }
-                    startVideoProgressLoop()
-                }
-                setOnCompletionListener {
-                    _state.update { it.copy(isVideoPlaying = false, videoPositionMs = it.videoDurationMs) }
-                }
-                setOnErrorListener { _, what, extra ->
-                    _state.update {
-                        it.copy(
-                            isVideoPlaying = false,
-                            videoErrorMessage = "Hardware decoder error ($what/$extra). This codec may require an external player."
-                        )
-                    }
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
                     true
-                }
-                prepareAsync()
+                )
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+
+            player.addListener(videoPlayerListener)
+            player.setVideoTextureView(textureView)
+            val title = _state.value.activeVideoNode?.name?.substringBeforeLast('.').orEmpty()
+            val mediaItem = MediaItem.Builder()
+                .setUri(uri)
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+                .build()
+            player.setMediaItem(mediaItem)
+            player.playbackParameters = PlaybackParameters(_state.value.videoSpeed)
+            player.repeatMode = when (_state.value.videoRepeatMode) {
+                VideoRepeatMode.REPEAT_ONE -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
             }
-            videoPlayer = mp
+            val resumePos = _state.value.videoPositionMs
+            if (resumePos > 0L) {
+                player.seekTo(resumePos)
+            }
+            player.playWhenReady = true
+            player.prepare()
+            videoPlayer = player
+            startVideoProgressLoop()
         } catch (e: Exception) {
             _state.update {
                 it.copy(
                     isVideoPlaying = false,
-                    videoErrorMessage = e.message ?: "Failed to initialize video stream."
+                    isVideoBuffering = false,
+                    videoErrorMessage = e.message ?: "Failed to initialize Media3 video player."
                 )
             }
         }
     }
 
-    fun detachVideoSurface() {
-        val currentPos = runCatching { videoPlayer?.currentPosition?.toLong() }.getOrNull()
+    fun detachVideoTextureView() {
+        val currentPos = runCatching { videoPlayer?.currentPosition }.getOrNull()
         if (currentPos != null && currentPos > 0L) {
             _state.update { it.copy(videoPositionMs = currentPos) }
         }
-        releaseVideoPlayerOnly()
+        videoTextureView = null
+        if (_state.value.videoBackgroundPlayEnabled && _state.value.isVideoPlaying) {
+            // Keep audio running smoothly in background; clear only video surface
+            runCatching { videoPlayer?.clearVideoTextureView(null) }
+        } else {
+            releaseVideoPlayerOnly()
+        }
     }
 
     fun toggleVideoPlayPause() {
-        val mp = videoPlayer ?: return
+        val player = videoPlayer ?: return
         runCatching {
-            if (mp.isPlaying) {
-                mp.pause()
-                _state.update { it.copy(isVideoPlaying = false) }
+            if (player.isPlaying) {
+                player.pause()
             } else {
-                mp.start()
-                _state.update { it.copy(isVideoPlaying = true) }
+                if (player.playbackState == Player.STATE_ENDED) {
+                    player.seekTo(0L)
+                }
+                player.play()
             }
         }
     }
 
     fun seekVideoTo(positionMs: Long) {
-        val mp = videoPlayer ?: return
-        val clamped = positionMs.coerceIn(0L, _state.value.videoDurationMs.coerceAtLeast(0L))
+        val player = videoPlayer ?: return
+        val maxDur = _state.value.videoDurationMs.coerceAtLeast(0L)
+        val clamped = if (maxDur > 0L) positionMs.coerceIn(0L, maxDur) else positionMs.coerceAtLeast(0L)
         runCatching {
-            mp.seekTo(clamped.toInt())
-            val cue = SubtitleParser.findCueAt(_state.value.subtitleCues, clamped)
-            _state.update {
-                it.copy(
-                    videoPositionMs = clamped,
-                    activeSubtitleText = cue?.text.orEmpty()
-                )
-            }
+            player.seekTo(clamped)
+            updateVideoPositionAndSubtitles(clamped)
         }
     }
 
@@ -283,57 +526,302 @@ class MediaPlaybackController(
         seekVideoTo(_state.value.videoPositionMs + deltaMs)
     }
 
+    fun playNextVideoInQueue() {
+        val cur = _state.value
+        if (cur.videoQueue.size <= 1) return
+        val nextIdx = (cur.videoQueueIndex + 1) % cur.videoQueue.size
+        openVideo(
+            node = cur.videoQueue[nextIdx],
+            siblingVideos = cur.videoQueue,
+            defaultSpeed = cur.videoSpeed,
+            defaultSubtitleScale = cur.subtitleSizeMultiplier
+        )
+    }
+
+    fun playPreviousVideoInQueue() {
+        val cur = _state.value
+        if (cur.videoPositionMs > 3000L) {
+            seekVideoTo(0L)
+            return
+        }
+        if (cur.videoQueue.size <= 1) return
+        val prevIdx = if (cur.videoQueueIndex <= 0) cur.videoQueue.lastIndex else cur.videoQueueIndex - 1
+        openVideo(
+            node = cur.videoQueue[prevIdx],
+            siblingVideos = cur.videoQueue,
+            defaultSpeed = cur.videoSpeed,
+            defaultSubtitleScale = cur.subtitleSizeMultiplier
+        )
+    }
+
     fun setVideoSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 4.0f)
         _state.update { it.copy(videoSpeed = clamped) }
-        videoPlayer?.let { applyPlaybackParamsSafe(it, clamped, 1.0f) }
+        runCatching { videoPlayer?.playbackParameters = PlaybackParameters(clamped) }
+    }
+
+    fun setVideoAspectMode(mode: VideoAspectMode) {
+        _state.update {
+            it.copy(
+                videoAspectMode = mode,
+                videoZoomScale = 1.0f,
+                videoPanX = 0f,
+                videoPanY = 0f
+            )
+        }
     }
 
     fun cycleVideoAspectMode() {
         val entries = VideoAspectMode.entries
         val next = entries[(_state.value.videoAspectMode.ordinal + 1) % entries.size]
-        _state.update { it.copy(videoAspectMode = next) }
+        setVideoAspectMode(next)
+    }
+
+    fun zoomVideoIn() {
+        _state.update {
+            it.copy(videoZoomScale = VideoViewportMath.stepZoomIn(it.videoZoomScale))
+        }
+    }
+
+    fun zoomVideoOut() {
+        _state.update { current ->
+            val next = VideoViewportMath.stepZoomOut(current.videoZoomScale)
+            current.copy(
+                videoZoomScale = next,
+                videoPanX = if (next <= 1.0f) 0f else current.videoPanX,
+                videoPanY = if (next <= 1.0f) 0f else current.videoPanY
+            )
+        }
+    }
+
+    fun applyVideoPinchTransform(zoomFactor: Float, panDeltaX: Float, panDeltaY: Float) {
+        _state.update { current ->
+            val nextZoom = VideoViewportMath.clampZoom(current.videoZoomScale * zoomFactor)
+            val maxPan = ((nextZoom - 1f).coerceAtLeast(0f)) * 420f
+            val nextPanX = if (nextZoom <= 1.01f) 0f else (current.videoPanX + panDeltaX).coerceIn(-maxPan, maxPan)
+            val nextPanY = if (nextZoom <= 1.01f) 0f else (current.videoPanY + panDeltaY).coerceIn(-maxPan, maxPan)
+            current.copy(
+                videoZoomScale = nextZoom,
+                videoPanX = nextPanX,
+                videoPanY = nextPanY
+            )
+        }
+    }
+
+    fun resetVideoZoom() {
+        _state.update { it.copy(videoZoomScale = 1.0f, videoPanX = 0f, videoPanY = 0f) }
+    }
+
+    fun cycleVideoRepeatMode() {
+        val entries = VideoRepeatMode.entries
+        val next = entries[(_state.value.videoRepeatMode.ordinal + 1) % entries.size]
+        _state.update { it.copy(videoRepeatMode = next) }
+        videoPlayer?.repeatMode = when (next) {
+            VideoRepeatMode.REPEAT_ONE -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+    }
+
+    fun setVideoSleepTimerMinutes(minutes: Int) {
+        videoSleepTimerJob?.cancel()
+        if (minutes <= 0) {
+            _state.update { it.copy(videoSleepTimerRemainingSec = 0) }
+            return
+        }
+        val totalSec = minutes * 60
+        _state.update { it.copy(videoSleepTimerRemainingSec = totalSec) }
+        videoSleepTimerJob = scope.launch {
+            var remaining = totalSec
+            while (remaining > 0 && isActive) {
+                delay(1000L)
+                remaining--
+                _state.update { it.copy(videoSleepTimerRemainingSec = remaining) }
+            }
+            if (remaining <= 0 && _state.value.isVideoPlaying) {
+                videoPlayer?.pause()
+            }
+        }
+    }
+
+    fun toggleVideoBackgroundPlay() {
+        val next = !_state.value.videoBackgroundPlayEnabled
+        _state.update { it.copy(videoBackgroundPlayEnabled = next) }
+    }
+
+    /**
+     * Hands the active video's audio track off to the persistent MediaSessionService Audio Engine
+     * so the user gets full lock-screen & notification controls while continuing in the background.
+     */
+    fun switchActiveVideoToBackgroundAudio() {
+        val currentNode = _state.value.activeVideoNode ?: return
+        val resumePos = _state.value.videoPositionMs
+        val speed = _state.value.videoSpeed
+        val preset = _state.value.equalizerPreset
+        closeVideoPlayer()
+        openAudioQueue(
+            tracks = listOf(currentNode),
+            startIndex = 0,
+            openFullPlayer = false,
+            defaultSpeed = speed,
+            defaultPreset = preset,
+            initialSeekMs = resumePos
+        )
     }
 
     fun toggleVideoLock() {
         _state.update { it.copy(isVideoControlsLocked = !it.isVideoControlsLocked) }
     }
 
-    fun selectVideoAudioTrack(trackIndex: Int) {
-        val mp = videoPlayer ?: return
+    fun selectVideoAudioTrack(optionIndex: Int) {
+        val player = videoPlayer ?: return
+        val opt = _state.value.videoAudioTracks.getOrNull(optionIndex) ?: return
+        val group = currentVideoTracks.groups.getOrNull(opt.groupIndex) ?: return
         runCatching {
-            mp.selectTrack(trackIndex)
-            _state.update { it.copy(selectedVideoAudioTrackIndex = trackIndex) }
+            val builder = player.trackSelectionParameters.buildUpon()
+            builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, opt.trackIndex))
+            player.trackSelectionParameters = builder.build()
+            _state.update { it.copy(selectedVideoAudioTrackIndex = optionIndex) }
+        }
+    }
+
+    fun selectEmbeddedSubtitleTrack(option: EmbeddedSubtitleTrackOption?) {
+        val player = videoPlayer ?: return
+        runCatching {
+            val builder = player.trackSelectionParameters.buildUpon()
+            if (option == null) {
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                _state.update {
+                    it.copy(
+                        selectedEmbeddedSubtitleGroup = -1,
+                        subtitleCues = emptyList(),
+                        subtitleLabel = null,
+                        activeSubtitleText = ""
+                    )
+                }
+            } else {
+                val group = currentVideoTracks.groups.getOrNull(option.groupIndex) ?: return
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
+                _state.update {
+                    it.copy(
+                        selectedEmbeddedSubtitleGroup = option.groupIndex,
+                        subtitleCues = emptyList(),
+                        subtitleLabel = "Embedded: ${option.label}"
+                    )
+                }
+            }
+            player.trackSelectionParameters = builder.build()
         }
     }
 
     fun loadExternalSubtitles(cues: List<SubtitleCue>, label: String) {
-        val currentCue = SubtitleParser.findCueAt(cues, _state.value.videoPositionMs)
+        // Disable embedded text rendering when external file is active to avoid double captions
+        videoPlayer?.let { p ->
+            runCatching {
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            }
+        }
+        val lookupMs = VideoViewportMath.effectiveSubtitleLookupMs(
+            _state.value.videoPositionMs,
+            _state.value.subtitleSyncOffsetMs
+        )
+        val currentCue = SubtitleParser.findCueAt(cues, lookupMs)
         _state.update {
             it.copy(
                 subtitleCues = cues,
                 subtitleLabel = label,
+                selectedEmbeddedSubtitleGroup = -1,
                 activeSubtitleText = currentCue?.text.orEmpty()
             )
         }
     }
 
+    fun adjustSubtitleSyncOffset(deltaMs: Long) {
+        val nextOffset = VideoViewportMath.clampSubtitleOffset(_state.value.subtitleSyncOffsetMs + deltaMs)
+        _state.update { it.copy(subtitleSyncOffsetMs = nextOffset) }
+        updateVideoPositionAndSubtitles(_state.value.videoPositionMs)
+    }
+
+    fun resetSubtitleSyncOffset() {
+        _state.update { it.copy(subtitleSyncOffsetMs = 0L) }
+        updateVideoPositionAndSubtitles(_state.value.videoPositionMs)
+    }
+
+    fun setSubtitleSizeMultiplier(scale: Float) {
+        _state.update { it.copy(subtitleSizeMultiplier = scale.coerceIn(0.7f, 2.0f)) }
+    }
+
     fun clearSubtitles() {
-        _state.update { it.copy(subtitleCues = emptyList(), subtitleLabel = null, activeSubtitleText = "") }
+        selectEmbeddedSubtitleTrack(null)
+        _state.update {
+            it.copy(
+                subtitleCues = emptyList(),
+                subtitleLabel = null,
+                activeSubtitleText = "",
+                subtitleSyncOffsetMs = 0L
+            )
+        }
     }
 
     fun closeVideoPlayer() {
+        videoSleepTimerJob?.cancel()
         releaseVideoPlayerOnly()
+        videoTextureView = null
+        lastEmbeddedCueText = ""
         _state.update {
             it.copy(
                 isVideoPlayerOpen = false,
                 activeVideoNode = null,
                 activeVideoStreamUri = null,
                 isVideoPlaying = false,
+                isVideoBuffering = false,
                 videoPositionMs = 0L,
                 videoDurationMs = 0L,
+                videoZoomScale = 1.0f,
+                videoPanX = 0f,
+                videoPanY = 0f,
+                videoSleepTimerRemainingSec = 0,
                 activeSubtitleText = "",
                 videoErrorMessage = null
+            )
+        }
+    }
+
+    private fun handleVideoEnded() {
+        val cur = _state.value
+        when (cur.videoRepeatMode) {
+            VideoRepeatMode.REPEAT_ONE -> {
+                videoPlayer?.seekTo(0L)
+                videoPlayer?.play()
+            }
+            VideoRepeatMode.REPEAT_ALL -> {
+                if (cur.videoQueue.size > 1) {
+                    playNextVideoInQueue()
+                } else {
+                    videoPlayer?.seekTo(0L)
+                    videoPlayer?.play()
+                }
+            }
+            VideoRepeatMode.OFF -> {
+                _state.update { it.copy(isVideoPlaying = false, videoPositionMs = it.videoDurationMs) }
+            }
+        }
+    }
+
+    private fun updateVideoPositionAndSubtitles(posMs: Long) {
+        val cur = _state.value
+        val activeText = if (cur.subtitleCues.isNotEmpty()) {
+            val lookupMs = VideoViewportMath.effectiveSubtitleLookupMs(posMs, cur.subtitleSyncOffsetMs)
+            SubtitleParser.findCueAt(cur.subtitleCues, lookupMs)?.text.orEmpty()
+        } else {
+            lastEmbeddedCueText
+        }
+        _state.update {
+            it.copy(
+                videoPositionMs = posMs,
+                activeSubtitleText = activeText
             )
         }
     }
@@ -342,54 +830,38 @@ class MediaPlaybackController(
         videoProgressJob?.cancel()
         videoProgressJob = scope.launch {
             while (isActive) {
-                val mp = videoPlayer
-                if (mp != null) {
-                    val playing = runCatching { mp.isPlaying }.getOrDefault(false)
-                    if (playing) {
-                        val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
-                        val cue = SubtitleParser.findCueAt(_state.value.subtitleCues, pos)
-                        _state.update {
-                            it.copy(
-                                videoPositionMs = pos,
-                                activeSubtitleText = cue?.text.orEmpty()
-                            )
-                        }
+                val player = videoPlayer
+                if (player != null) {
+                    val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                    val dur = runCatching { player.duration.takeIf { it != C.TIME_UNSET && it > 0L } }.getOrNull()
+                    if (dur != null && dur != _state.value.videoDurationMs) {
+                        _state.update { it.copy(videoDurationMs = dur) }
+                    }
+                    if (player.isPlaying) {
+                        updateVideoPositionAndSubtitles(pos)
                     }
                 }
-                delay(250L)
+                delay(200L)
             }
         }
-    }
-
-    private fun extractAudioTracks(player: MediaPlayer): List<MediaAudioTrackOption> {
-        return runCatching {
-            val info = player.trackInfo
-            info.mapIndexedNotNull { idx, track ->
-                if (track.trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
-                    val lang = track.language?.takeIf { it.isNotBlank() && it != "und" } ?: "Track ${idx + 1}"
-                    MediaAudioTrackOption(trackIndex = idx, label = lang.uppercase())
-                } else {
-                    null
-                }
-            }
-        }.getOrDefault(emptyList())
     }
 
     private fun releaseVideoPlayerOnly() {
         videoProgressJob?.cancel()
         videoProgressJob = null
-        videoPlayer?.let { mp ->
+        videoPlayer?.let { p ->
             runCatching {
-                if (mp.isPlaying) mp.stop()
-                mp.reset()
-                mp.release()
+                p.removeListener(videoPlayerListener)
+                p.stop()
+                p.release()
             }
         }
         videoPlayer = null
+        currentVideoTracks = Tracks.EMPTY
     }
 
     // =========================================================================
-    // AUDIO PLAYER ENGINE (QUEUE + MINI-PLAYER + EQUALIZER + SLEEP TIMER)
+    // AUDIO / MUSIC PLAYER ENGINE (MEDIA3 EXOPLAYER + MEDIASESSION SERVICE)
     // =========================================================================
 
     fun openAudioQueue(
@@ -397,7 +869,8 @@ class MediaPlaybackController(
         startIndex: Int = 0,
         openFullPlayer: Boolean = true,
         defaultSpeed: Float = 1.0f,
-        defaultPreset: EqualizerPreset = EqualizerPreset.FLAT
+        defaultPreset: EqualizerPreset = EqualizerPreset.FLAT,
+        initialSeekMs: Long = 0L
     ) {
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
@@ -411,10 +884,32 @@ class MediaPlaybackController(
                 audioErrorMessage = null
             )
         }
-        playQueueTrackAt(safeIndex)
+        playQueueTrackAt(safeIndex, initialSeekMs = initialSeekMs)
     }
 
-    fun playQueueTrackAt(index: Int) {
+    fun enqueuePlayNext(track: UnifiedNode) {
+        val current = _state.value
+        if (current.audioQueue.isEmpty()) {
+            openAudioQueue(listOf(track), startIndex = 0, openFullPlayer = false)
+            return
+        }
+        val mutable = current.audioQueue.toMutableList()
+        val insertIndex = (current.audioQueueIndex + 1).coerceIn(0, mutable.size)
+        mutable.add(insertIndex, track)
+        _state.update { it.copy(audioQueue = mutable) }
+    }
+
+    fun enqueueAppend(tracks: List<UnifiedNode>) {
+        if (tracks.isEmpty()) return
+        val current = _state.value
+        if (current.audioQueue.isEmpty()) {
+            openAudioQueue(tracks, startIndex = 0, openFullPlayer = false)
+            return
+        }
+        _state.update { it.copy(audioQueue = it.audioQueue + tracks) }
+    }
+
+    fun playQueueTrackAt(index: Int, initialSeekMs: Long = 0L) {
         val queue = _state.value.audioQueue
         val node = queue.getOrNull(index) ?: return
         val streamUri = streamUriResolver(node)
@@ -429,57 +924,48 @@ class MediaPlaybackController(
             return
         }
         recordRecentMedia(node)
+        val fallbackTitle = node.name.substringBeforeLast('.')
         _state.update {
             it.copy(
                 audioQueueIndex = index,
-                activeAudioTitle = node.name.substringBeforeLast('.'),
+                activeAudioTitle = fallbackTitle,
                 activeAudioArtist = node.nodeSource.label,
                 activeAudioAlbum = "",
                 activeAudioArt = null,
-                audioPositionMs = 0L,
+                audioPositionMs = initialSeekMs.coerceAtLeast(0L),
                 audioDurationMs = 0L,
                 audioErrorMessage = null
             )
         }
         loadAudioMetadataAsync(streamUri, node)
-        releaseAudioPlayerOnly()
         try {
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            val player = ensureAudioPlayer()
+            Media3SessionHost.startServiceIfNeeded(context)
+            val mediaItem = MediaItem.Builder()
+                .setUri(streamUri)
+                .setMediaId(node.uriString)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(fallbackTitle)
+                        .setArtist(node.nodeSource.label)
                         .build()
                 )
-                setDataSource(context, streamUri)
-                setOnPreparedListener { player ->
-                    attachAudioEffects(player.audioSessionId)
-                    applyPlaybackParamsSafe(player, _state.value.audioSpeed, _state.value.audioPitch)
-                    player.start()
-                    _state.update {
-                        it.copy(
-                            isAudioPlaying = true,
-                            audioDurationMs = player.duration.toLong().coerceAtLeast(0L),
-                            audioErrorMessage = null
-                        )
-                    }
-                    startAudioProgressLoop()
-                }
-                setOnCompletionListener {
-                    handleAudioTrackCompleted()
-                }
-                setOnErrorListener { _, what, extra ->
-                    _state.update {
-                        it.copy(
-                            isAudioPlaying = false,
-                            audioErrorMessage = "Audio playback error ($what/$extra)."
-                        )
-                    }
-                    true
-                }
-                prepareAsync()
+                .build()
+            player.setMediaItem(mediaItem)
+            player.playbackParameters = PlaybackParameters(
+                _state.value.audioSpeed.coerceIn(0.25f, 4.0f),
+                _state.value.audioPitch.coerceIn(0.5f, 2.0f)
+            )
+            if (initialSeekMs > 0L) {
+                player.seekTo(initialSeekMs)
             }
-            audioPlayer = mp
+            player.playWhenReady = true
+            player.prepare()
+            val sid = player.audioSessionId
+            if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
+                attachAudioEffects(sid)
+            }
+            startAudioProgressLoop()
         } catch (e: Exception) {
             _state.update {
                 it.copy(
@@ -488,6 +974,16 @@ class MediaPlaybackController(
                 )
             }
         }
+    }
+
+    private fun ensureAudioPlayer(): ExoPlayer {
+        val existing = audioPlayer
+        if (existing != null) return existing
+        val shared = Media3SessionHost.getOrCreateAudioPlayer(context)
+        shared.removeListener(audioPlayerListener)
+        shared.addListener(audioPlayerListener)
+        audioPlayer = shared
+        return shared
     }
 
     private fun loadAudioMetadataAsync(uri: Uri, node: UnifiedNode) {
@@ -519,6 +1015,26 @@ class MediaPlaybackController(
                                 activeAudioArt = bitmap
                             )
                         }
+                        // Push updated title/artist/artwork bytes to MediaSession notification
+                        audioPlayer?.let { player ->
+                            val curItem = player.currentMediaItem
+                            if (curItem != null) {
+                                val updatedMeta = MediaMetadata.Builder()
+                                    .setTitle(title)
+                                    .setArtist(artist)
+                                    .setAlbumTitle(album)
+                                    .apply {
+                                        if (artBytes != null) {
+                                            setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                                        }
+                                    }
+                                    .build()
+                                val updatedItem = curItem.buildUpon()
+                                    .setMediaMetadata(updatedMeta)
+                                    .build()
+                                runCatching { player.replaceMediaItem(player.currentMediaItemIndex, updatedItem) }
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -530,23 +1046,25 @@ class MediaPlaybackController(
     }
 
     fun toggleAudioPlayPause() {
-        val mp = audioPlayer ?: return
+        val player = audioPlayer ?: return
         runCatching {
-            if (mp.isPlaying) {
-                mp.pause()
-                _state.update { it.copy(isAudioPlaying = false) }
+            if (player.isPlaying) {
+                player.pause()
             } else {
-                mp.start()
-                _state.update { it.copy(isAudioPlaying = true) }
+                if (player.playbackState == Player.STATE_ENDED) {
+                    player.seekTo(0L)
+                }
+                player.play()
             }
         }
     }
 
     fun seekAudioTo(positionMs: Long) {
-        val mp = audioPlayer ?: return
-        val clamped = positionMs.coerceIn(0L, _state.value.audioDurationMs.coerceAtLeast(0L))
+        val player = audioPlayer ?: return
+        val maxDur = _state.value.audioDurationMs.coerceAtLeast(0L)
+        val clamped = if (maxDur > 0L) positionMs.coerceIn(0L, maxDur) else positionMs.coerceAtLeast(0L)
         runCatching {
-            mp.seekTo(clamped.toInt())
+            player.seekTo(clamped)
             _state.update { it.copy(audioPositionMs = clamped) }
         }
     }
@@ -589,13 +1107,17 @@ class MediaPlaybackController(
     fun setAudioSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 4.0f)
         _state.update { it.copy(audioSpeed = clamped) }
-        audioPlayer?.let { applyPlaybackParamsSafe(it, clamped, _state.value.audioPitch) }
+        runCatching {
+            audioPlayer?.playbackParameters = PlaybackParameters(clamped, _state.value.audioPitch)
+        }
     }
 
     fun setAudioPitch(pitch: Float) {
         val clamped = pitch.coerceIn(0.5f, 2.0f)
         _state.update { it.copy(audioPitch = clamped) }
-        audioPlayer?.let { applyPlaybackParamsSafe(it, _state.value.audioSpeed, clamped) }
+        runCatching {
+            audioPlayer?.playbackParameters = PlaybackParameters(_state.value.audioSpeed, clamped)
+        }
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
@@ -614,7 +1136,7 @@ class MediaPlaybackController(
                 _state.update { it.copy(sleepTimerRemainingSec = remaining) }
             }
             if (remaining <= 0 && _state.value.isAudioPlaying) {
-                toggleAudioPlayPause()
+                audioPlayer?.pause()
             }
         }
     }
@@ -697,7 +1219,16 @@ class MediaPlaybackController(
 
     fun stopAndClearAudio() {
         sleepTimerJob?.cancel()
-        releaseAudioPlayerOnly()
+        audioProgressJob?.cancel()
+        audioProgressJob = null
+        releaseAudioEffects()
+        audioPlayer?.let { player ->
+            runCatching {
+                player.stop()
+                player.clearMediaItems()
+            }
+        }
+        Media3SessionHost.stopServiceIfRunning(context)
         _state.update {
             it.copy(
                 isFullAudioPlayerOpen = false,
@@ -772,15 +1303,21 @@ class MediaPlaybackController(
         audioProgressJob?.cancel()
         audioProgressJob = scope.launch {
             while (isActive) {
-                val mp = audioPlayer
-                if (mp != null) {
-                    val playing = runCatching { mp.isPlaying }.getOrDefault(false)
+                val player = audioPlayer
+                if (player != null) {
+                    val playing = runCatching { player.isPlaying }.getOrDefault(false)
                     if (playing) {
-                        val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
-                        _state.update { it.copy(audioPositionMs = pos) }
+                        val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                        val dur = runCatching { player.duration.takeIf { it != C.TIME_UNSET && it > 0L } }.getOrNull()
+                        _state.update {
+                            it.copy(
+                                audioPositionMs = pos,
+                                audioDurationMs = dur ?: it.audioDurationMs
+                            )
+                        }
                     }
                 }
-                delay(400L)
+                delay(350L)
             }
         }
     }
@@ -794,43 +1331,21 @@ class MediaPlaybackController(
         loudnessEnhancer = null
     }
 
-    private fun releaseAudioPlayerOnly() {
-        audioProgressJob?.cancel()
-        audioProgressJob = null
-        releaseAudioEffects()
-        audioPlayer?.let { mp ->
-            runCatching {
-                if (mp.isPlaying) mp.stop()
-                mp.reset()
-                mp.release()
-            }
-        }
-        audioPlayer = null
-    }
-
-    private fun applyPlaybackParamsSafe(player: MediaPlayer, speed: Float, pitch: Float) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            runCatching {
-                val params = PlaybackParams().apply {
-                    this.speed = speed.coerceIn(0.25f, 4.0f)
-                    this.pitch = pitch.coerceIn(0.5f, 2.0f)
-                }
-                player.playbackParams = params
-            }
-        }
-    }
-
     private fun recordRecentMedia(node: UnifiedNode) {
         _state.update { current ->
             val deduped = listOf(node) + current.recentMedia.filterNot { it.uriString == node.uriString }
-            current.copy(recentMedia = deduped.take(25))
+            current.copy(recentMedia = deduped.take(30))
         }
     }
 
     fun releaseAll() {
         sleepTimerJob?.cancel()
+        videoSleepTimerJob?.cancel()
         releaseVideoPlayerOnly()
-        releaseAudioPlayerOnly()
+        audioProgressJob?.cancel()
+        releaseAudioEffects()
+        audioPlayer?.removeListener(audioPlayerListener)
+        audioPlayer = null
     }
 }
 

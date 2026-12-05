@@ -56,6 +56,8 @@ import com.example.data.RecentLocation
 import com.example.data.SavedFolderRoot
 import com.example.data.WorkspaceTab
 import com.example.data.analysis.StorageAnalysisReport
+import com.example.data.storage.BrowseCategoryKind
+import com.example.data.storage.DeviceBrowseSnapshot
 import com.example.data.storage.DiscoveredExternalVolume
 import com.example.data.storage.InternalDeviceStorageSummary
 import com.example.data.storage.MountedUsbPartitionSummary
@@ -84,6 +86,8 @@ import com.example.ui.theme.TelemetryMonoSmall
 @Composable
 fun HomeDashboardScreen(
     appMode: AppMode,
+    browseSnapshot: DeviceBrowseSnapshot,
+    savedCloudRootsCount: Int,
     internalStorage: InternalDeviceStorageSummary?,
     externalVolumes: List<DiscoveredExternalVolume>,
     usbDevices: List<UsbHardwareTelemetry>,
@@ -96,6 +100,13 @@ fun HomeDashboardScreen(
     recentLocations: List<RecentLocation>,
     onSearchClick: () -> Unit,
     onToggleAppMode: (AppMode) -> Unit,
+    onOpenBrowseCategory: (BrowseCategoryKind) -> Unit,
+    onOpenRecentFileItem: (FileItem, List<FileItem>) -> Unit,
+    onOpenMusicHub: () -> Unit,
+    onOpenCleanTools: () -> Unit,
+    onOpenDualPane: () -> Unit,
+    onOpenCloudTab: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenInternalStorage: () -> Unit,
     onOpenExternalVolume: (DiscoveredExternalVolume) -> Unit,
     onMountDirectUsb: (Int) -> Unit,
@@ -105,9 +116,6 @@ fun HomeDashboardScreen(
     onOpenSavedRoot: (SavedFolderRoot, WorkspaceTab) -> Unit,
     onMountExternalSaf: () -> Unit,
     onOpenStorageAccessHelper: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    onOpenRecentFiles: () -> Unit,
-    onOpenCategory: (FileCategory) -> Unit,
     onOpenFavorite: (FavoriteFolder) -> Unit,
     onOpenRecentLocation: (RecentLocation) -> Unit,
     onClearRecentLocations: () -> Unit,
@@ -119,20 +127,23 @@ fun HomeDashboardScreen(
     val glass = LocalCyberGlass.current
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("home_browse_screen"),
         contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Familiar Quick Search Pill ("Files by Google" inspired)
+        // 1. Google Files-style Search Pill
         item(key = "home_search_bar") {
             GlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .tvFocusOutline(RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
+                    .tvFocusOutline(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .clickable(onClick = onSearchClick)
                     .testTag("home_search_bar"),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(24.dp),
+                elevated = true
             ) {
                 Row(
                     modifier = Modifier
@@ -148,7 +159,7 @@ fun HomeDashboardScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Search files, folders, APKs, or archives…",
+                        text = "Search files, music, videos, or USB…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -159,64 +170,205 @@ fun HomeDashboardScreen(
             }
         }
 
-        // 2. Simple Mode / Advanced Mode Compact Selector
-        item(key = "mode_switcher_strip") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AppMode.entries.forEach { mode ->
-                    val selected = appMode == mode
-                    Surface(
+        // 2. Quick Suite Shortcuts (Music & Video Hub, Clean & Tools, Dual-Pane, Settings)
+        item(key = "quick_suite_strip") {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(key = "chip_music") {
+                    QuickActionPill(
+                        label = "Music & Video",
+                        icon = CyberIcons.AudioFile,
+                        tint = CategoryAudioTint,
+                        testTag = "home_quick_music_hub",
+                        onClick = onOpenMusicHub
+                    )
+                }
+                item(key = "chip_clean") {
+                    QuickActionPill(
+                        label = "Clean & Tools",
+                        icon = CyberIcons.SplitPane,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        testTag = "home_quick_clean_tools",
+                        onClick = onOpenCleanTools
+                    )
+                }
+                item(key = "chip_dual_pane") {
+                    QuickActionPill(
+                        label = "Dual-Pane",
+                        icon = CyberIcons.GridView,
+                        tint = MaterialTheme.colorScheme.primary,
+                        testTag = "home_quick_dual_pane",
+                        onClick = onOpenDualPane
+                    )
+                }
+                item(key = "chip_settings") {
+                    QuickActionPill(
+                        label = "Settings",
+                        icon = CyberIcons.Palette,
+                        tint = CategoryDocumentTint,
+                        testTag = "home_quick_settings",
+                        onClick = onOpenSettings
+                    )
+                }
+            }
+        }
+
+        // 3. Google Files "Recent" Horizontal Preview Strip
+        if (browseSnapshot.recentFiles.isNotEmpty()) {
+            item(key = "section_recent_files") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "RECENT",
+                        style = TelemetryMonoSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    Text(
+                        text = "SEE ALL",
+                        style = TelemetryMonoSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
-                            .weight(1f)
-                            .tvFocusOutline(RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onToggleAppMode(mode) }
-                            .testTag("app_mode_${mode.name.lowercase()}"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                        else glass.glassSurface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-                            else glass.hairlineBorder
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpenBrowseCategory(BrowseCategoryKind.RECENT) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("home_recent_see_all")
+                    )
+                }
+            }
+
+            item(key = "recent_files_strip") {
+                val recentList = browseSnapshot.recentFiles.take(12)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(recentList, key = { it.uriString }) { file ->
+                        RecentFilePreviewCard(
+                            item = file,
+                            onClick = { onOpenRecentFileItem(file, recentList) }
                         )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (mode == AppMode.SIMPLE) "Clean & guided" else "Power tools & telemetry",
-                                style = TelemetryMonoSmall,
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
             }
         }
 
-        // 3. Storage Locations Section Header
+        // 4. Google Files "Categories" 2-Column Grid with Live Counts & Sizes
+        item(key = "section_categories") {
+            SectionHeader(
+                title = "CATEGORIES",
+                trailing = if (!browseSnapshot.isIndexed) "Indexing…" else "Direct access • Local & OTG"
+            )
+        }
+
+        item(key = "categories_grid") {
+            val metrics = browseSnapshot.categoryMetrics
+            fun subtitleFor(kind: BrowseCategoryKind, fallback: String): String {
+                val m = metrics[kind]
+                return when {
+                    m != null && m.itemCount > 0 -> {
+                        val sizePart = if (m.totalBytes > 0L) " • ${FileFormatting.formatFileSize(m.totalBytes)}" else ""
+                        "${m.itemCount} items$sizePart"
+                    }
+                    !browseSnapshot.isIndexed -> "Scanning…"
+                    else -> fallback
+                }
+            }
+
+            val tiles = listOf(
+                HomeTileSpec(
+                    title = "Downloads",
+                    subtitle = subtitleFor(BrowseCategoryKind.DOWNLOADS, "Saved downloads"),
+                    icon = CyberIcons.DownloadArrow,
+                    tint = CategoryFolderTint,
+                    testTag = "home_tile_downloads",
+                    onClick = { onOpenBrowseCategory(BrowseCategoryKind.DOWNLOADS) }
+                ),
+                HomeTileSpec(
+                    title = "Images",
+                    subtitle = subtitleFor(BrowseCategoryKind.IMAGES, "Photos & RAW"),
+                    icon = CyberIcons.ImageFile,
+                    tint = CategoryImageTint,
+                    testTag = "home_tile_images",
+                    onClick = { onOpenBrowseCategory(BrowseCategoryKind.IMAGES) }
+                ),
+                HomeTileSpec(
+                    title = "Videos",
+                    subtitle = subtitleFor(BrowseCategoryKind.VIDEOS, "Full HD & 4K"),
+                    icon = CyberIcons.VideoFile,
+                    tint = CategoryVideoTint,
+                    testTag = "home_tile_videos",
+                    onClick = { onOpenBrowseCategory(BrowseCategoryKind.VIDEOS) }
+                ),
+                HomeTileSpec(
+                    title = "Audio",
+                    subtitle = subtitleFor(BrowseCategoryKind.AUDIO, "Music & recordings"),
+                    icon = CyberIcons.AudioFile,
+                    tint = CategoryAudioTint,
+                    testTag = "home_tile_audio",
+                    onClick = { onOpenBrowseCategory(BrowseCategoryKind.AUDIO) }
+                ),
+                HomeTileSpec(
+                    title = "Documents",
+                    subtitle = subtitleFor(BrowseCategoryKind.DOCUMENTS, "PDF, Office, TXT"),
+                    icon = CyberIcons.FileDoc,
+                    tint = CategoryDocumentTint,
+                    testTag = "home_tile_documents",
+                    onClick = { onOpenBrowseCategory(BrowseCategoryKind.DOCUMENTS) }
+                ),
+                HomeTileSpec(
+                    title = "Archives",
+                    subtitle = subtitleFor(BrowseCategoryKind.ARCHIVES, "ZIP, TAR, 7Z"),
+                    icon = CyberIcons.ArchiveZip,
+                    tint = CategoryArchiveTint,
+                    testTag = "home_tile_archives",
+                    onClick = { onOpenBrowseCategory(BrowseCategoryKind.ARCHIVES) }
+                ),
+                HomeTileSpec(
+                    title = "Apps (APKs)",
+                    subtitle = subtitleFor(BrowseCategoryKind.APKS, "Installer packages"),
+                    icon = CyberIcons.ApkPackage,
+                    tint = CategoryApkTint,
+                    testTag = "home_tile_apks",
+                    onClick = { onOpenBrowseCategory(BrowseCategoryKind.APKS) }
+                ),
+                HomeTileSpec(
+                    title = "Large Files",
+                    subtitle = subtitleFor(BrowseCategoryKind.LARGE_FILES, "Over 50 MB"),
+                    icon = CyberIcons.LargeFileBolt,
+                    tint = CategoryLargeTint,
+                    testTag = "home_tile_large",
+                    onClick = { onOpenBrowseCategory(BrowseCategoryKind.LARGE_FILES) }
+                )
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                tiles.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { spec ->
+                            HomeCategoryTile(spec = spec, modifier = Modifier.weight(1f))
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        // 5. Storage Devices Section Header (Google Files bottom section: Device, Connected USB, Cloud/Other)
         item(key = "section_storage") {
             SectionHeader(
-                title = "STORAGE VOLUMES",
+                title = "STORAGE DEVICES",
                 trailing = internalStorage?.androidVersionLabel ?: storageAccess.tier.label
             )
         }
 
-        // 4. Internal Storage Card (Genuine device manufacturer + model + real StatFs capacity)
+        // 6. Internal Storage Card (Main Device)
         item(key = "internal_storage_card") {
             InternalStorageCard(
                 summary = internalStorage,
@@ -226,7 +378,7 @@ fun HomeDashboardScreen(
             )
         }
 
-        // 5. External & USB OTG Storage Card(s)
+        // 7. Connected & USB OTG Storage Card(s)
         item(key = "external_storage_card") {
             val modeCaps = AppModeCapabilities.forMode(appMode)
             ExternalStorageSectionCard(
@@ -247,73 +399,108 @@ fun HomeDashboardScreen(
             )
         }
 
-        // 6. Categories & Quick Access ("Files by Google" + "Solid Explorer" inspired)
-        item(key = "section_categories") {
-            SectionHeader(title = "BROWSE & CATEGORIES", trailing = "Local & OTG")
-        }
-
-        item(key = "categories_grid") {
-            val tiles = listOf(
-                HomeTileSpec("Downloads", "Saved downloads", CyberIcons.DownloadArrow, CategoryFolderTint, "home_tile_downloads", onOpenDownloads),
-                HomeTileSpec("Recent Files", "Latest modified", CyberIcons.ClockRecent, MaterialTheme.colorScheme.primary, "home_tile_recent", onOpenRecentFiles),
-                HomeTileSpec("Images", "Photos & RAW", CyberIcons.ImageFile, CategoryImageTint, "home_tile_images") { onOpenCategory(FileCategory.IMAGES) },
-                HomeTileSpec("Videos", "Clips & 4K", CyberIcons.VideoFile, CategoryVideoTint, "home_tile_videos") { onOpenCategory(FileCategory.VIDEOS) },
-                HomeTileSpec("Audio", "Music & voice", CyberIcons.AudioFile, CategoryAudioTint, "home_tile_audio") { onOpenCategory(FileCategory.AUDIO) },
-                HomeTileSpec("Documents", "PDF, Docs, Code", CyberIcons.FileDoc, CategoryDocumentTint, "home_tile_documents") { onOpenCategory(FileCategory.DOCUMENTS) },
-                HomeTileSpec("Archives", "ZIP & packages", CyberIcons.ArchiveZip, CategoryArchiveTint, "home_tile_archives") { onOpenCategory(FileCategory.ARCHIVES) },
-                HomeTileSpec("APKs", "Android apps", CyberIcons.ApkPackage, CategoryApkTint, "home_tile_apks") { onOpenCategory(FileCategory.APKS) },
-                HomeTileSpec("Large Files", "Over 50 MB", CyberIcons.LargeFileBolt, CategoryLargeTint, "home_tile_large") { onOpenCategory(FileCategory.LARGE_FILES) },
-                HomeTileSpec("Storage Analysis", "Breakdown & cleanup", CyberIcons.StorageChart, MaterialTheme.colorScheme.secondary, "home_tile_analysis", onOpenStorageAnalysis),
-                HomeTileSpec("Duplicate Finder", "SHA-256 exact match", CyberIcons.HashShield, CategoryArchiveTint, "home_tile_duplicates", onOpenDuplicateFinder)
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                tiles.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // 8. Other & Cloud Storage Card (Google Drive / OneDrive / Dropbox via Android Document Providers)
+        item(key = "cloud_storage_card") {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusOutline(MaterialTheme.shapes.large)
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(onClick = onOpenCloudTab)
+                    .testTag("home_cloud_storage_card"),
+                shape = MaterialTheme.shapes.large
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                        contentAlignment = Alignment.Center
                     ) {
-                        pair.forEach { spec ->
-                            HomeCategoryTile(spec = spec, modifier = Modifier.weight(1f))
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        Icon(
+                            imageVector = CyberIcons.CloudDrive,
+                            contentDescription = "Other and cloud storage",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Other & Cloud Storage",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (savedCloudRootsCount > 0) {
+                                "$savedCloudRootsCount cloud folder(s) pinned • Google Drive, OneDrive, SMB"
+                            } else {
+                                "Connect Google Drive, OneDrive, Dropbox via Android Storage Providers"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open cloud storage",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
 
-        // 7. Favorites / Bookmarks Section
-        item(key = "section_favorites") {
-            SectionHeader(
-                title = "FAVORITES & BOOKMARKS",
-                trailing = if (favorites.isEmpty()) "Star folders in Browser" else "${favorites.size} pinned"
-            )
+        // 9. Smart Cleanup & Analysis Row
+        item(key = "cleanup_analysis_row") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HomeCategoryTile(
+                    spec = HomeTileSpec(
+                        title = "Storage Analysis",
+                        subtitle = "Breakdown & cleanup",
+                        icon = CyberIcons.StorageChart,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        testTag = "home_tile_analysis",
+                        onClick = onOpenStorageAnalysis
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                HomeCategoryTile(
+                    spec = HomeTileSpec(
+                        title = "Duplicates",
+                        subtitle = "SHA-256 exact match",
+                        icon = CyberIcons.HashShield,
+                        tint = CategoryArchiveTint,
+                        testTag = "home_tile_duplicates",
+                        onClick = onOpenDuplicateFinder
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
 
-        item(key = "favorites_strip") {
-            if (favorites.isEmpty()) {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = CyberIcons.StarFilled,
-                            contentDescription = null,
-                            tint = CategoryArchiveTint,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "No favorite folders pinned yet. Open any folder in the File Browser and tap the Star icon to pin it here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
+        // 10. Favorites / Bookmarks Section
+        if (favorites.isNotEmpty()) {
+            item(key = "section_favorites") {
+                SectionHeader(
+                    title = "FAVORITES & BOOKMARKS",
+                    trailing = "${favorites.size} pinned"
+                )
+            }
+
+            item(key = "favorites_strip") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(favorites, key = { it.uriString }) { fav ->
                         GlassCard(
@@ -346,7 +533,7 @@ fun HomeDashboardScreen(
             }
         }
 
-        // 8. Recent Locations Quick-Jump Strip
+        // 11. Recent Locations Quick-Jump Strip
         if (recentLocations.isNotEmpty()) {
             item(key = "section_recent_locations") {
                 Row(
@@ -357,7 +544,7 @@ fun HomeDashboardScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "RECENT LOCATIONS",
+                        text = "RECENT FOLDERS",
                         style = TelemetryMonoSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
@@ -407,6 +594,151 @@ fun HomeDashboardScreen(
                     }
                 }
             }
+        }
+
+        // 12. Simple Mode / Advanced Mode Compact Selector
+        item(key = "mode_switcher_strip") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AppMode.entries.forEach { mode ->
+                    val selected = appMode == mode
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .tvFocusOutline(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onToggleAppMode(mode) }
+                            .testTag("app_mode_${mode.name.lowercase()}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else glass.glassSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                            else glass.hairlineBorder
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (mode == AppMode.SIMPLE) "Clean Google Files view" else "Power tools & telemetry",
+                                style = TelemetryMonoSmall,
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionPill(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    GlassCard(
+        modifier = Modifier
+            .tvFocusOutline(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentFilePreviewCard(
+    item: FileItem,
+    onClick: () -> Unit
+) {
+    val (icon, tint) = when (item.category) {
+        FileCategory.IMAGES -> CyberIcons.ImageFile to CategoryImageTint
+        FileCategory.VIDEOS -> CyberIcons.VideoFile to CategoryVideoTint
+        FileCategory.AUDIO -> CyberIcons.AudioFile to CategoryAudioTint
+        FileCategory.DOCUMENTS -> CyberIcons.FileDoc to CategoryDocumentTint
+        FileCategory.ARCHIVES -> CyberIcons.ArchiveZip to CategoryArchiveTint
+        FileCategory.APKS -> CyberIcons.ApkPackage to CategoryApkTint
+        else -> CyberIcons.FileDoc to MaterialTheme.colorScheme.primary
+    }
+
+    GlassCard(
+        modifier = Modifier
+            .width(142.dp)
+            .tvFocusOutline(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("home_recent_file_${item.name}"),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tint.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = item.name,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = FileFormatting.formatFileSize(item.sizeBytes),
+                style = TelemetryMonoSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
         }
     }
 }
@@ -465,9 +797,9 @@ private fun InternalStorageCard(
                     )
                     Text(
                         text = when {
-                            summary?.canBrowseDirectly == true -> "Internal Storage • Direct Read/Write Ready"
-                            savedLocalCount > 0 -> "Internal Storage • $savedLocalCount SAF folder(s) authorized"
-                            else -> "Internal Storage • Tap to browse via SAF or enable access"
+                            summary?.canBrowseDirectly == true -> "Direct Storage Ready • Tap to browse all folders"
+                            savedLocalCount > 0 -> "$savedLocalCount folder(s) ready • Tap to open or enable full access"
+                            else -> "One-time access lets you browse all folders directly"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -513,7 +845,7 @@ private fun InternalStorageCard(
             }
 
             if (summary != null && !summary.canBrowseDirectly) {
-                OutlinedButton(
+                Button(
                     onClick = onRequestAccess,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -521,8 +853,9 @@ private fun InternalStorageCard(
                         .testTag("home_enable_internal_access_button")
                 ) {
                     Text(
-                        text = "Enable Full Internal Storage Access (Optional)",
-                        style = TelemetryMonoSmall
+                        text = "Allow Direct Internal Storage Access (One-Time)",
+                        style = TelemetryMonoSmall,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -592,7 +925,7 @@ private fun ExternalStorageSectionCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "External & USB OTG Storage",
+                            text = "Connected & USB OTG",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -603,7 +936,7 @@ private fun ExternalStorageSectionCard(
                             color = if (hasHardwareOrVolumes) glass.statusOnlineBg else MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             Text(
-                                text = if (hasHardwareOrVolumes) "DETECTED" else "NONE",
+                                text = if (hasHardwareOrVolumes) "DETECTED" else "READY",
                                 style = TelemetryMonoSmall,
                                 color = if (hasHardwareOrVolumes) glass.statusOnline else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -612,10 +945,10 @@ private fun ExternalStorageSectionCard(
                     }
                     Text(
                         text = when {
-                            mountedUsbPartitions.isNotEmpty() -> "${mountedUsbPartitions.size} Tier-3 Direct USB / Sandbox volume(s) ready"
+                            mountedUsbPartitions.isNotEmpty() -> "${mountedUsbPartitions.size} Direct USB / Sandbox volume(s) ready"
                             externalVolumes.isNotEmpty() -> "${externalVolumes.size} OS removable volume(s) detected"
                             usbDevices.isNotEmpty() -> "${usbDevices.size} USB OTG device(s) on bus"
-                            else -> "Connect a USB OTG pen drive, SD card reader, or toggle Virtual Sandbox below"
+                            else -> "Connect a USB OTG drive, SD card, or toggle Virtual Sandbox below"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -623,7 +956,6 @@ private fun ExternalStorageSectionCard(
                 }
             }
 
-            // Prominent "Do NOT Tap Format" Warning whenever physical USB is attached without an OS mount
             if (hasUnmountedPhysicalUsb) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -642,7 +974,6 @@ private fun ExternalStorageSectionCard(
                 }
             }
 
-            // OS-Mounted Removable Volumes (SD cards / OTG drives) with Compatibility Card
             externalVolumes.forEach { vol ->
                 val compat = StorageCompatibilityEngine.evaluateOsMountedVolume(
                     driveLabel = vol.displayName,
@@ -706,7 +1037,6 @@ private fun ExternalStorageSectionCard(
                 }
             }
 
-            // Tier-3 Mounted USB OTG & Virtual Sandbox Partitions (with Live Capacity + Compatibility + Safe Eject)
             mountedUsbPartitions.forEach { part ->
                 MountedUsbCompatibilityCard(
                     partition = part,
@@ -715,7 +1045,6 @@ private fun ExternalStorageSectionCard(
                 )
             }
 
-            // Live Physical USB OTG Hardware Devices — Direct Tier-3 Mount CTA + Diagnostics
             usbDevices.forEach { dev ->
                 val alreadyMounted = mountedUsbPartitions.any { it.deviceId == dev.deviceId }
                 if (showUsbBusDiagnostics || (dev.isMassStorage && !alreadyMounted)) {
@@ -763,7 +1092,6 @@ private fun ExternalStorageSectionCard(
                 }
             }
 
-            // Previously Authorized External SAF Mounts
             if (savedOtgRoots.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(savedOtgRoots, key = { it.uriString }) { root ->
@@ -781,60 +1109,47 @@ private fun ExternalStorageSectionCard(
                 }
             }
 
-            Button(
-                onClick = onMountExternalSaf,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .tvFocusOutline(RoundedCornerShape(24.dp))
-                    .testTag("home_mount_external_saf_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(CyberIcons.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "MOUNT / OPEN EXTERNAL DRIVE (SAF)",
-                    style = TelemetryMonoSmall,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            val emphasizeHealthCheck = (!hasHardwareOrVolumes) || hasUnmountedPhysicalUsb || usbDevices.any { it.isMassStorage && !it.hasUsbPermission }
-            if (emphasizeHealthCheck) {
                 FilledTonalButton(
-                    onClick = onOpenOtgHealthCheck,
+                    onClick = onMountExternalSaf,
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .height(48.dp)
                         .tvFocusOutline(RoundedCornerShape(24.dp))
-                        .testTag("home_otg_health_check_button")
+                        .testTag("home_mount_external_saf_button")
                 ) {
-                    Icon(CyberIcons.HashShield, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Icon(CyberIcons.Usb, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "OTG HEALTH CHECK & DIAGNOSTICS",
+                        text = "Mount USB (SAF)",
                         style = TelemetryMonoSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else {
                 OutlinedButton(
                     onClick = onOpenOtgHealthCheck,
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .height(48.dp)
                         .tvFocusOutline(RoundedCornerShape(24.dp))
                         .testTag("home_otg_health_check_button")
                 ) {
                     Icon(CyberIcons.HashShield, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "OTG Health Check",
-                        style = TelemetryMonoSmall
+                        text = "OTG Diagnostics",
+                        style = TelemetryMonoSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            // Toggleable Virtual OTG Test Sandbox (AI Studio Emulator / Preview Mode)
             VirtualOtgSandboxToggleRow(
                 enabled = isVirtualSandboxEnabled,
                 onToggle = onToggleVirtualSandbox
@@ -979,6 +1294,15 @@ fun StorageAnalysisSheet(
                     )
                 }
             }
+
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Close")
+            }
         }
     }
 }
@@ -988,64 +1312,61 @@ private fun StorageAnalysisReportBody(
     report: StorageAnalysisReport,
     onInspectFile: (FileItem) -> Unit
 ) {
-    val total = report.totalScannedBytes.coerceAtLeast(1L)
-
+    val totalSafe = report.totalScannedBytes.coerceAtLeast(1L).toFloat()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(report.rootLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "${FileFormatting.formatFileSize(report.totalScannedBytes)} across ${report.scannedFiles} files & ${report.scannedFolders} folders",
-                    style = TelemetryMonoSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (report.emptyFoldersCount > 0) {
+        Text(
+            text = "${report.rootLabel} • ${report.scannedFiles} files, ${report.scannedFolders} folders • ${FileFormatting.formatFileSize(report.totalScannedBytes)}",
+            style = TelemetryMonoSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+        if (report.truncatedByDepthOrLimit) {
+            Text(
+                text = "Scan capped for responsiveness; showing top folders and largest files.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        report.categories.forEach { bucket ->
+            val fraction = (bucket.totalBytes.toFloat() / totalSafe).coerceIn(0f, 1f)
+            val pct = (fraction * 100f).toInt().coerceIn(0, 100)
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("${bucket.category.label} (${bucket.fileCount})", style = MaterialTheme.typography.bodySmall)
                     Text(
-                        text = "${report.emptyFoldersCount} empty subfolder(s) detected",
+                        "${FileFormatting.formatFileSize(bucket.totalBytes)} ($pct%)",
                         style = TelemetryMonoSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-                if (report.truncatedByDepthOrLimit) {
-                    Text(
-                        text = "Scan bounded to 6 levels / 6,000 entries to protect low-RAM responsiveness.",
-                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
-        }
-
-        if (report.categories.isNotEmpty()) {
-            Text("CATEGORY BREAKDOWN", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
-            report.categories.take(6).forEach { cat ->
-                val frac = (cat.totalBytes.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${cat.category.label} (${cat.fileCount})", style = MaterialTheme.typography.bodySmall)
-                        Text(FileFormatting.formatFileSize(cat.totalBytes), style = TelemetryMonoSmall)
-                    }
-                    LinearProgressIndicator(
-                        progress = { frac },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape)
-                    )
-                }
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape)
+                )
             }
         }
 
         if (report.largestFiles.isNotEmpty()) {
-            HorizontalDivider(color = LocalCyberGlass.current.hairlineBorder)
-            Text("LARGEST FILES", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
-            report.largestFiles.take(5).forEach { file ->
+            HorizontalDivider()
+            Text(
+                text = "LARGEST FILES",
+                style = TelemetryMonoSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            report.largestFiles.take(6).forEach { file ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onInspectFile(file) }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1060,7 +1381,7 @@ private fun StorageAnalysisReportBody(
                     Text(
                         text = FileFormatting.formatFileSize(file.sizeBytes),
                         style = TelemetryMonoSmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }

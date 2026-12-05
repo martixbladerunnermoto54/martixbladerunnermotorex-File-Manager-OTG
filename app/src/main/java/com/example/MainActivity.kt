@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -77,6 +78,7 @@ import com.example.ui.browser.RecentLocationsSheet
 import com.example.ui.browser.SortBottomSheet
 import com.example.ui.components.BatchRenameDialog
 import com.example.ui.components.BuiltInImageViewerDialog
+import com.example.ui.components.ClipboardPasteBar
 import com.example.ui.components.CreateFolderOrTextDialog
 import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.DestinationFolderSheet
@@ -89,6 +91,9 @@ import com.example.ui.diagnostics.OtgHealthCheckSheet
 import com.example.ui.dualpane.DirectoryCompareSyncSheet
 import com.example.ui.dualpane.DualPaneScreen
 import com.example.ui.dualpane.PaneSide
+import com.example.data.storage.BrowseCategoryKind
+import com.example.ui.cloud.CloudStorageScreen
+import com.example.ui.home.CategoryExplorerScreen
 import com.example.ui.home.HomeDashboardScreen
 import com.example.ui.home.StorageAnalysisSheet
 import com.example.ui.media.AudioEqualizerSheet
@@ -175,6 +180,9 @@ private fun BladeRunnerOtgApp(
     val storageAccess by viewModel.storageAccess.collectAsStateWithLifecycle()
     val savedOtgRoots by viewModel.savedOtgRoots.collectAsStateWithLifecycle()
     val savedLocalRoots by viewModel.savedLocalRoots.collectAsStateWithLifecycle()
+    val savedCloudRoots by viewModel.savedCloudRoots.collectAsStateWithLifecycle()
+    val browseSnapshot by viewModel.browseSnapshot.collectAsStateWithLifecycle()
+    val categoryBrowserState by viewModel.categoryBrowserState.collectAsStateWithLifecycle()
     val browserState by viewModel.browserState.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val transferProgress by viewModel.transferProgress.collectAsStateWithLifecycle()
@@ -192,9 +200,11 @@ private fun BladeRunnerOtgApp(
     val duplicateFinderState by viewModel.duplicateFinderState.collectAsStateWithLifecycle()
     val healthCheckState by viewModel.healthCheckState.collectAsStateWithLifecycle()
     val interruptedCheckpoint by viewModel.interruptedTransferCheckpoint.collectAsStateWithLifecycle()
+    val clipboardState by viewModel.clipboardState.collectAsStateWithLifecycle()
 
     val mediaState by superSuiteViewModel.mediaState.collectAsStateWithLifecycle()
     val mediaHubState by superSuiteViewModel.mediaHubState.collectAsStateWithLifecycle()
+    val playlists by superSuiteViewModel.playlists.collectAsStateWithLifecycle()
     val officeReaderState by superSuiteViewModel.officeReaderState.collectAsStateWithLifecycle()
     val vaultState by superSuiteViewModel.vaultState.collectAsStateWithLifecycle()
     val appManagerState by superSuiteViewModel.appManagerState.collectAsStateWithLifecycle()
@@ -215,17 +225,20 @@ private fun BladeRunnerOtgApp(
     var pendingDualPaneMountSideName by rememberSaveable { mutableStateOf<String?>(null) }
     var showStorageAccessDialog by rememberSaveable { mutableStateOf(false) }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var dualPaneCreateSide by remember { mutableStateOf<PaneSide?>(null) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
+    var dualPaneRenameTarget by remember { mutableStateOf<Pair<PaneSide, FileItem>?>(null) }
     var splitJoinTarget by remember { mutableStateOf<FileItem?>(null) }
     var batchRenameTargets by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var zipTargets by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var deleteTargets by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var dualPaneDeleteTargets by remember { mutableStateOf<Pair<PaneSide, List<FileItem>>?>(null) }
     var destinationSheetPayload by remember { mutableStateOf<Pair<List<FileItem>, TransferMode>?>(null) }
 
     val modeCaps = remember(preferences.appMode) { AppModeCapabilities.forMode(preferences.appMode) }
     val canWriteCurrentDir = activeCapabilities?.canWrite != false
     val activeQueueCount = remember(transferQueueJobs) { transferQueueJobs.count { !it.status.isTerminal } }
-    val allSavedRoots = remember(savedOtgRoots, savedLocalRoots) { viewModel.allSavedRoots() }
+    val allSavedRoots = remember(savedOtgRoots, savedLocalRoots, savedCloudRoots) { viewModel.allSavedRoots() }
     val dualPaneRoots = remember(internalStorage, externalVolumes, mountedUsbPartitions, savedOtgRoots, savedLocalRoots) {
         viewModel.allDualPaneRoots()
     }
@@ -304,6 +317,27 @@ private fun BladeRunnerOtgApp(
         }
     }
 
+    val cloudTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) viewModel.onCloudTreeUriGranted(uri)
+    }
+
+    var pendingCloudSingleFileUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val cloudSingleFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            pendingCloudSingleFileUri = uri
+        }
+    }
+
     val vaultImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -327,6 +361,8 @@ private fun BladeRunnerOtgApp(
             browserState.isMultiSelectActive ||
             browserState.isSearchActive ||
             browserState.breadcrumbs.size > 1 ||
+            activeDestination == AppDestination.CATEGORY_BROWSER ||
+            activeDestination == AppDestination.CLOUD_OTHER ||
             activeDestination == AppDestination.BROWSER ||
             activeDestination == AppDestination.DUAL_PANE ||
             activeDestination == AppDestination.CLEAN_TOOLS ||
@@ -393,19 +429,25 @@ private fun BladeRunnerOtgApp(
         }
     }
 
-    fun handlePrimaryFileTap(item: FileItem) {
+    fun handlePrimaryFileTap(item: FileItem, siblingItems: List<FileItem> = browserState.items) {
         val node = item.toUnifiedNode()
         when {
             item.isDirectory -> viewModel.openSubfolder(item)
             item.isArchiveContainer -> viewModel.openArchiveBrowser(item)
             node.isVideoPlayable && preferences.useBuiltInMediaPlayers -> {
+                val siblingVideos = siblingItems
+                    .filter { !it.isDirectory }
+                    .map { it.toUnifiedNode() }
+                    .filter { it.isVideoPlayable }
                 superSuiteViewModel.mediaController.openVideo(
                     node = node,
-                    defaultSpeed = preferences.defaultPlaybackSpeed
+                    siblingVideos = siblingVideos,
+                    defaultSpeed = preferences.defaultPlaybackSpeed,
+                    defaultSubtitleScale = preferences.subtitleFontScale
                 )
             }
             node.isAudioPlayable && preferences.useBuiltInMediaPlayers -> {
-                val siblingAudio = browserState.items
+                val siblingAudio = siblingItems
                     .filter { !it.isDirectory }
                     .map { it.toUnifiedNode() }
                     .filter { it.isAudioPlayable }
@@ -432,6 +474,43 @@ private fun BladeRunnerOtgApp(
         }
     }
 
+    LaunchedEffect(pendingCloudSingleFileUri) {
+        val uri = pendingCloudSingleFileUri ?: return@LaunchedEffect
+        pendingCloudSingleFileUri = null
+        var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Cloud File"
+        var sizeBytes = 0L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) displayName = cursor.getString(nameIdx)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        val mime = context.contentResolver.getType(uri) ?: "*/*"
+        val item = FileItem(
+            uri = uri,
+            uriString = uri.toString(),
+            name = displayName,
+            mimeType = mime,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = System.currentTimeMillis(),
+            isDirectory = false,
+            category = FileFormatting.classifyCategory(displayName, mime, false),
+            canRead = true,
+            canWrite = false
+        )
+        handlePrimaryFileTap(item, listOf(item))
+    }
+
     val activeTabSavedRoots = if (browserState.activeTab == WorkspaceTab.OTG_DRIVE) savedOtgRoots else savedLocalRoots
 
     BoxWithConstraints(
@@ -447,10 +526,12 @@ private fun BladeRunnerOtgApp(
                 AppAdaptiveNavigationRail(
                     activeDestination = activeDestination,
                     activeTab = browserState.activeTab,
-                    showDualPane = modeCaps.showDualPaneNavigation,
-                    onNavigateHome = viewModel::navigateToHome,
-                    onNavigateCleanTools = viewModel::navigateToCleanTools,
+                    onNavigateBrowse = viewModel::navigateToHome,
+                    onNavigateStorage = viewModel::navigateToStorageTab,
+                    onNavigateUsbOtg = viewModel::navigateToUsbOtgTab,
+                    onNavigateCloud = viewModel::navigateToCloudTab,
                     onNavigateMediaHub = viewModel::navigateToMediaHub,
+                    onNavigateCleanTools = viewModel::navigateToCleanTools,
                     onNavigateSettings = viewModel::navigateToSettings
                 )
             }
@@ -482,6 +563,9 @@ private fun BladeRunnerOtgApp(
                         onToggleFavoriteFolder = viewModel::toggleFavoriteCurrentFolder,
                         onToggleViewMode = viewModel::toggleViewMode,
                         onOpenSortSheet = { showSortSheet = true },
+                        onNavigateMediaHub = viewModel::navigateToMediaHub,
+                        onNavigateCleanTools = viewModel::navigateToCleanTools,
+                        onNavigateSettings = viewModel::navigateToSettings,
                         onOpenAppearanceSheet = { showAppearanceSettingsSheet = true },
                         onToggleShowHiddenFiles = viewModel::toggleShowHiddenFiles,
                         onOpenSavedMountsSheet = { showSavedMountsSheet = true },
@@ -520,6 +604,51 @@ private fun BladeRunnerOtgApp(
                                 onStopAndClose = superSuiteViewModel.mediaController::stopAndClearAudio
                             )
                         }
+                        val activeClipboard = clipboardState
+                        if (activeClipboard != null &&
+                            !(browserState.isMultiSelectActive && activeDestination == AppDestination.BROWSER) &&
+                            activeDestination in setOf(
+                                AppDestination.HOME,
+                                AppDestination.CATEGORY_BROWSER,
+                                AppDestination.BROWSER,
+                                AppDestination.DUAL_PANE
+                            )
+                        ) {
+                            val canPasteDirect = when (activeDestination) {
+                                AppDestination.BROWSER -> browserState.activeRoot != null && canWriteCurrentDir
+                                AppDestination.DUAL_PANE -> {
+                                    val slot = dualPaneState.slot(dualPaneState.activeSide)
+                                    slot.activeRoot != null && slot.canWrite
+                                }
+                                else -> true
+                            }
+                            val pasteLabel = when (activeDestination) {
+                                AppDestination.BROWSER -> "Paste Here"
+                                AppDestination.DUAL_PANE -> "Paste → ${dualPaneState.activeSide.shortLabel}"
+                                else -> "Open Folder"
+                            }
+                            ClipboardPasteBar(
+                                itemCount = activeClipboard.items.size,
+                                mode = activeClipboard.mode,
+                                sourceLabel = activeClipboard.sourceLabel,
+                                pasteButtonLabel = pasteLabel,
+                                canPasteHere = canPasteDirect,
+                                onPasteHere = {
+                                    when (activeDestination) {
+                                        AppDestination.BROWSER -> viewModel.pasteClipboardToCurrentDir()
+                                        AppDestination.DUAL_PANE -> viewModel.pasteClipboardInDualPane(dualPaneState.activeSide)
+                                        else -> viewModel.navigateToStorageTab()
+                                    }
+                                },
+                                onPickDestination = {
+                                    destinationSheetPayload = activeClipboard.items to activeClipboard.mode
+                                    if (activeClipboard.mode == TransferMode.MOVE) {
+                                        viewModel.clearClipboard()
+                                    }
+                                },
+                                onClear = viewModel::clearClipboard
+                            )
+                        }
                         if (browserState.isMultiSelectActive && activeDestination == AppDestination.BROWSER) {
                             AnimatedVisibility(
                                 visible = true,
@@ -538,8 +667,8 @@ private fun BladeRunnerOtgApp(
                                             onNeedPickOtherTabFolder = { transferTargetLauncher.launch(null) }
                                         )
                                     },
-                                    onCopy = { destinationSheetPayload = selectedItems to TransferMode.COPY },
-                                    onMove = { destinationSheetPayload = selectedItems to TransferMode.MOVE },
+                                    onCopy = { viewModel.copyToClipboard(selectedItems) },
+                                    onMove = { viewModel.cutToClipboard(selectedItems) },
                                     onCompressZip = { zipTargets = selectedItems },
                                     onExtractZip = { selectedItems.singleOrNull()?.let { viewModel.openArchiveBrowser(it) } },
                                     onRenameOrBatch = {
@@ -554,11 +683,10 @@ private fun BladeRunnerOtgApp(
                             AppAdaptiveNavigationBar(
                                 activeDestination = activeDestination,
                                 activeTab = browserState.activeTab,
-                                showDualPane = modeCaps.showDualPaneNavigation,
-                                onNavigateHome = viewModel::navigateToHome,
-                                onNavigateCleanTools = viewModel::navigateToCleanTools,
-                                onNavigateMediaHub = viewModel::navigateToMediaHub,
-                                onNavigateSettings = viewModel::navigateToSettings
+                                onNavigateBrowse = viewModel::navigateToHome,
+                                onNavigateStorage = viewModel::navigateToStorageTab,
+                                onNavigateUsbOtg = viewModel::navigateToUsbOtgTab,
+                                onNavigateCloud = viewModel::navigateToCloudTab
                             )
                         }
                     }
@@ -575,6 +703,8 @@ private fun BladeRunnerOtgApp(
                     when (activeDestination) {
                         AppDestination.HOME -> HomeDashboardScreen(
                             appMode = preferences.appMode,
+                            browseSnapshot = browseSnapshot,
+                            savedCloudRootsCount = savedCloudRoots.size,
                             internalStorage = internalStorage,
                             externalVolumes = externalVolumes,
                             usbDevices = usbDevices,
@@ -587,9 +717,14 @@ private fun BladeRunnerOtgApp(
                             recentLocations = recentLocations,
                             onSearchClick = viewModel::openRecursiveSearch,
                             onToggleAppMode = viewModel::setAppMode,
-                            onOpenInternalStorage = {
-                                viewModel.openInternalStorage(onNeedAccessOrSaf = { mountTabTreeLauncher.launch(null) })
-                            },
+                            onOpenBrowseCategory = viewModel::openBrowseCategory,
+                            onOpenRecentFileItem = { item, siblings -> handlePrimaryFileTap(item, siblings) },
+                            onOpenMusicHub = viewModel::navigateToMediaHub,
+                            onOpenCleanTools = viewModel::navigateToCleanTools,
+                            onOpenDualPane = viewModel::navigateToDualPane,
+                            onOpenCloudTab = viewModel::navigateToCloudTab,
+                            onOpenSettings = viewModel::navigateToSettings,
+                            onOpenInternalStorage = viewModel::openInternalStorage,
                             onOpenExternalVolume = { vol ->
                                 viewModel.openExternalVolume(vol, onNeedSafMount = { mountTabTreeLauncher.launch(null) })
                             },
@@ -602,16 +737,7 @@ private fun BladeRunnerOtgApp(
                                 viewModel.selectTab(WorkspaceTab.OTG_DRIVE)
                                 mountTabTreeLauncher.launch(null)
                             },
-                            onOpenStorageAccessHelper = { showStorageAccessDialog = true },
-                            onOpenDownloads = {
-                                viewModel.openDownloads(onNeedAccessOrSaf = { mountTabTreeLauncher.launch(null) })
-                            },
-                            onOpenRecentFiles = {
-                                viewModel.openRecentFilesFromHome(onNeedMount = { mountTabTreeLauncher.launch(null) })
-                            },
-                            onOpenCategory = { cat ->
-                                viewModel.openCategoryFromHome(cat, onNeedMount = { mountTabTreeLauncher.launch(null) })
-                            },
+                            onOpenStorageAccessHelper = ::launchStorageAccessRequest,
                             onOpenFavorite = viewModel::openFavorite,
                             onOpenRecentLocation = viewModel::openRecentLocation,
                             onClearRecentLocations = viewModel::clearRecentLocations,
@@ -624,9 +750,46 @@ private fun BladeRunnerOtgApp(
                                 .padding(horizontal = 14.dp)
                         )
 
+                        AppDestination.CATEGORY_BROWSER -> CategoryExplorerScreen(
+                            state = categoryBrowserState,
+                            storageAccess = storageAccess,
+                            onBack = viewModel::navigateToHome,
+                            onRefresh = viewModel::refreshActiveCategory,
+                            onRequestAllFilesAccess = ::launchStorageAccessRequest,
+                            onItemClick = { item, siblings -> handlePrimaryFileTap(item, siblings) },
+                            onCopyItem = { item ->
+                                viewModel.copyToClipboard(listOf(item), categoryBrowserState.kind.label)
+                            },
+                            onCutItem = { item ->
+                                viewModel.cutToClipboard(listOf(item), categoryBrowserState.kind.label)
+                            },
+                            onRenameItem = { renameTarget = it },
+                            onDeleteItem = { deleteTargets = listOf(it) },
+                            onInspectItem = viewModel::openInspector,
+                            onShareItem = ::shareExternally,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
+                                .padding(horizontal = 14.dp)
+                        )
+
+                        AppDestination.CLOUD_OTHER -> CloudStorageScreen(
+                            savedCloudRoots = savedCloudRoots,
+                            onConnectCloudProvider = { cloudTreeLauncher.launch(null) },
+                            onOpenCloudRoot = viewModel::openCloudRoot,
+                            onRemoveCloudRoot = viewModel::removeSavedCloudRoot,
+                            onOpenExternalSingleFile = { cloudSingleFileLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
+                                .padding(horizontal = 14.dp)
+                        )
+
                         AppDestination.DUAL_PANE -> DualPaneScreen(
                             state = dualPaneState,
                             availableRoots = dualPaneRoots,
+                            hasClipboard = clipboardState != null,
+                            clipboardCount = clipboardState?.items?.size ?: 0,
                             onSelectActiveSide = viewModel::setDualPaneActiveSide,
                             onPickSavedRoot = viewModel::openRootInDualPane,
                             onMountSafForPane = { side ->
@@ -634,7 +797,7 @@ private fun BladeRunnerOtgApp(
                                 dualPaneMountLauncher.launch(null)
                             },
                             onOpenSubfolder = viewModel::openSubfolderInDualPane,
-                            onOpenFile = ::handlePrimaryFileTap,
+                            onOpenFile = { item -> handlePrimaryFileTap(item, listOf(item)) },
                             onNavigateBreadcrumb = viewModel::navigateDualPaneBreadcrumb,
                             onNavigateUp = viewModel::navigateDualPaneUp,
                             onRefreshPane = viewModel::refreshDualPane,
@@ -643,6 +806,27 @@ private fun BladeRunnerOtgApp(
                             onClearSelection = viewModel::clearDualPaneSelection,
                             onSwapPanes = viewModel::swapDualPanes,
                             onTransferSelected = viewModel::transferBetweenDualPanes,
+                            onTransferSingleItem = { side, item, mode ->
+                                viewModel.transferItemsBetweenDualPanes(side, listOf(item), mode)
+                            },
+                            onCopyItemToClipboard = { side, item ->
+                                viewModel.copyToClipboard(
+                                    items = listOf(item),
+                                    sourceLabel = dualPaneState.slot(side).currentLabel
+                                )
+                            },
+                            onCutItemToClipboard = { side, item ->
+                                viewModel.cutToClipboard(
+                                    items = listOf(item),
+                                    sourceLabel = dualPaneState.slot(side).currentLabel
+                                )
+                            },
+                            onPasteClipboardIntoPane = viewModel::pasteClipboardInDualPane,
+                            onRequestNewFolder = { side -> dualPaneCreateSide = side },
+                            onRequestRenameItem = { side, item -> dualPaneRenameTarget = side to item },
+                            onRequestDeleteItems = { side, items -> dualPaneDeleteTargets = side to items },
+                            onInspectItem = viewModel::openInspector,
+                            onShareItem = ::shareExternally,
                             onCompareAndSync = viewModel::openDirectoryCompare,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -662,12 +846,17 @@ private fun BladeRunnerOtgApp(
                             canWriteCurrentDir = canWriteCurrentDir,
                             showPowerFileTools = modeCaps.showPowerFileUtilities,
                             loadThumbnail = viewModel::loadThumbnail,
-                            onSelectTab = viewModel::selectTab,
+                            onSelectTab = { tab ->
+                                if (tab == WorkspaceTab.LOCAL_STORAGE) viewModel.navigateToStorageTab()
+                                else viewModel.navigateToUsbOtgTab()
+                            },
                             onMountFolder = { mountTabTreeLauncher.launch(null) },
                             onMountDirectUsb = viewModel::mountDirectUsbDevice,
+                            onRemountNtfsWritable = viewModel::remountNtfsWritable,
                             onSafelyEjectUsb = viewModel::safelyEjectUsbDevice,
                             onRequestUsbPermission = viewModel::requestUsbHardwarePermission,
                             onOpenStorageAccessHelper = { showStorageAccessDialog = true },
+                            onRequestDirectStorageAccess = ::launchStorageAccessRequest,
                             onSelectSavedRoot = { viewModel.openSavedRoot(it, browserState.activeTab) },
                             onRemoveSavedRoot = { viewModel.removeSavedRoot(it, browserState.activeTab) },
                             onDismissRecoveryBanner = viewModel::dismissStorageRecoveryBanner,
@@ -677,7 +866,7 @@ private fun BladeRunnerOtgApp(
                             onRetryScan = viewModel::refreshCurrentDirectory,
                             onItemClick = { item ->
                                 if (browserState.isMultiSelectActive) viewModel.toggleItemSelection(item)
-                                else handlePrimaryFileTap(item)
+                                else handlePrimaryFileTap(item, browserState.items)
                             },
                             onItemLongClick = viewModel::toggleItemSelection,
                             onOpenExternal = ::openExternally,
@@ -689,6 +878,8 @@ private fun BladeRunnerOtgApp(
                                     onNeedPickOtherTabFolder = { transferTargetLauncher.launch(null) }
                                 )
                             },
+                            onCopyClipboard = { item -> viewModel.copyToClipboard(listOf(item)) },
+                            onCutClipboard = { item -> viewModel.cutToClipboard(listOf(item)) },
                             onCopyItem = { destinationSheetPayload = listOf(it) to TransferMode.COPY },
                             onMoveItem = { destinationSheetPayload = listOf(it) to TransferMode.MOVE },
                             onCompressItem = { zipTargets = listOf(it) },
@@ -728,17 +919,20 @@ private fun BladeRunnerOtgApp(
 
                         AppDestination.MEDIA_HUB -> MediaHubScreen(
                             mediaState = mediaState,
+                            musicLibrary = mediaHubState.musicLibrary,
+                            playlists = playlists,
                             videoItems = mediaHubState.videos,
-                            audioFolders = mediaHubState.audioFolders,
                             isScanning = mediaHubState.isScanning,
-                            onRefreshScan = superSuiteViewModel::scanMediaLibraries,
-                            onPlayVideo = { node ->
+                            onRefreshScan = { superSuiteViewModel.scanMediaLibraries() },
+                            onPlayVideo = { node, siblings ->
                                 superSuiteViewModel.mediaController.openVideo(
                                     node = node,
-                                    defaultSpeed = preferences.defaultPlaybackSpeed
+                                    siblingVideos = siblings,
+                                    defaultSpeed = preferences.defaultPlaybackSpeed,
+                                    defaultSubtitleScale = preferences.subtitleFontScale
                                 )
                             },
-                            onPlayAudioFolder = { tracks, index ->
+                            onPlayAudioQueue = { tracks, index, shuffle ->
                                 superSuiteViewModel.mediaController.openAudioQueue(
                                     tracks = tracks,
                                     startIndex = index,
@@ -746,14 +940,22 @@ private fun BladeRunnerOtgApp(
                                     defaultSpeed = preferences.defaultPlaybackSpeed,
                                     defaultPreset = preferences.equalizerPreset
                                 )
+                                if (shuffle && !mediaState.shuffleEnabled) {
+                                    superSuiteViewModel.mediaController.toggleShuffle()
+                                }
                             },
+                            onPlayNextAudio = superSuiteViewModel.mediaController::enqueuePlayNext,
+                            onCreatePlaylist = superSuiteViewModel::createPlaylist,
+                            onDeletePlaylist = superSuiteViewModel::deletePlaylist,
+                            onAddTrackToPlaylist = superSuiteViewModel::addTrackToPlaylist,
+                            onRemoveTrackFromPlaylist = superSuiteViewModel::removeTrackFromPlaylist,
                             onOpenFullAudioPlayer = { superSuiteViewModel.mediaController.setFullAudioPlayerOpen(true) },
                             onOpenEqualizer = { superSuiteViewModel.mediaController.setEqualizerSheetOpen(true) },
                             onBrowseVideosInExplorer = {
-                                viewModel.openCategoryFromHome(FileCategory.VIDEOS, onNeedMount = { mountTabTreeLauncher.launch(null) })
+                                viewModel.openBrowseCategory(BrowseCategoryKind.VIDEOS)
                             },
                             onBrowseAudioInExplorer = {
-                                viewModel.openCategoryFromHome(FileCategory.AUDIO, onNeedMount = { mountTabTreeLauncher.launch(null) })
+                                viewModel.openBrowseCategory(BrowseCategoryKind.AUDIO)
                             },
                             modifier = Modifier
                                 .fillMaxSize()
@@ -889,11 +1091,27 @@ private fun BladeRunnerOtgApp(
         )
     }
 
+    dualPaneCreateSide?.let { side ->
+        CreateFolderOrTextDialog(
+            onCreateFolder = { name -> viewModel.createFolderInDualPane(side, name) },
+            onCreateTextFile = { name, text -> viewModel.createTextFileInDualPane(side, name, text) },
+            onDismiss = { dualPaneCreateSide = null }
+        )
+    }
+
     renameTarget?.let { target ->
         RenameItemDialog(
             item = target,
             onRename = { newName -> viewModel.renameItem(target, newName) },
             onDismiss = { renameTarget = null }
+        )
+    }
+
+    dualPaneRenameTarget?.let { (side, target) ->
+        RenameItemDialog(
+            item = target,
+            onRename = { newName -> viewModel.renameInDualPane(side, target, newName) },
+            onDismiss = { dualPaneRenameTarget = null }
         )
     }
 
@@ -926,11 +1144,21 @@ private fun BladeRunnerOtgApp(
         )
     }
 
+    dualPaneDeleteTargets?.let { (side, items) ->
+        if (items.isNotEmpty()) {
+            DeleteConfirmDialog(
+                items = items,
+                onConfirm = { viewModel.deleteInDualPane(side, items) },
+                onDismiss = { dualPaneDeleteTargets = null }
+            )
+        }
+    }
+
     destinationSheetPayload?.let { (items, mode) ->
         DestinationFolderSheet(
             mode = mode,
             itemCount = items.size,
-            savedRoots = allSavedRoots,
+            savedRoots = dualPaneRoots,
             onSelectSavedRoot = { dest -> viewModel.startTransferToUri(items, dest.treeUri, mode) },
             onPickOtherFolder = {
                 viewModel.stageExternalDestinationPicker(items, mode)
@@ -1072,17 +1300,31 @@ private fun BladeRunnerOtgApp(
         UniversalVideoPlayerOverlay(
             state = mediaState,
             doubleTapSeekSeconds = preferences.doubleTapSeekSeconds,
-            subtitleFontScale = preferences.subtitleFontScale,
-            onAttachSurface = superSuiteViewModel.mediaController::attachVideoSurface,
-            onDetachSurface = superSuiteViewModel.mediaController::detachVideoSurface,
+            onAttachTextureView = superSuiteViewModel.mediaController::attachVideoTextureView,
+            onDetachTextureView = superSuiteViewModel.mediaController::detachVideoTextureView,
             onTogglePlayPause = superSuiteViewModel.mediaController::toggleVideoPlayPause,
             onSeekTo = superSuiteViewModel.mediaController::seekVideoTo,
             onSeekBy = superSuiteViewModel.mediaController::seekVideoBy,
+            onNextVideo = superSuiteViewModel.mediaController::playNextVideoInQueue,
+            onPreviousVideo = superSuiteViewModel.mediaController::playPreviousVideoInQueue,
             onSelectSpeed = superSuiteViewModel.mediaController::setVideoSpeed,
+            onSelectAspectMode = superSuiteViewModel.mediaController::setVideoAspectMode,
             onCycleAspectMode = superSuiteViewModel.mediaController::cycleVideoAspectMode,
+            onZoomIn = superSuiteViewModel.mediaController::zoomVideoIn,
+            onZoomOut = superSuiteViewModel.mediaController::zoomVideoOut,
+            onPinchTransform = superSuiteViewModel.mediaController::applyVideoPinchTransform,
+            onResetZoom = superSuiteViewModel.mediaController::resetVideoZoom,
+            onCycleRepeatMode = superSuiteViewModel.mediaController::cycleVideoRepeatMode,
+            onSelectSleepTimerMinutes = superSuiteViewModel.mediaController::setVideoSleepTimerMinutes,
+            onToggleBackgroundPlay = superSuiteViewModel.mediaController::toggleVideoBackgroundPlay,
+            onSwitchToBackgroundAudio = superSuiteViewModel.mediaController::switchActiveVideoToBackgroundAudio,
             onToggleLock = superSuiteViewModel.mediaController::toggleVideoLock,
             onSelectAudioTrack = superSuiteViewModel.mediaController::selectVideoAudioTrack,
+            onSelectEmbeddedSubtitle = superSuiteViewModel.mediaController::selectEmbeddedSubtitleTrack,
             onPickSubtitleFile = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
+            onAdjustSubtitleSync = superSuiteViewModel.mediaController::adjustSubtitleSyncOffset,
+            onResetSubtitleSync = superSuiteViewModel.mediaController::resetSubtitleSyncOffset,
+            onChangeSubtitleSize = superSuiteViewModel.mediaController::setSubtitleSizeMultiplier,
             onClearSubtitles = superSuiteViewModel.mediaController::clearSubtitles,
             onOpenExternalFallback = { mediaState.activeVideoNode?.let(::openNodeExternally) },
             onClose = superSuiteViewModel.mediaController::closeVideoPlayer

@@ -4,7 +4,7 @@ import java.io.IOException
 
 /**
  * Probes a partition's boot sector / superblock and constructs the matching pure-Kotlin
- * [UserspaceFileSystem] driver (FAT12/16/32 R/W, exFAT R/O, NTFS R/O, ext2/3/4 R/O).
+ * [UserspaceFileSystem] driver (FAT12/16/32 R/W, NTFS R/W, exFAT R/O, ext2/3/4 R/O).
  */
 object UserspaceFilesystemDetector {
 
@@ -22,7 +22,7 @@ object UserspaceFilesystemDetector {
 
             when {
                 oem == "EXFAT   " -> ExFatReadOnlyFileSystem.mount(slice)
-                oem == "NTFS    " -> NtfsReadOnlyFileSystem.mount(slice)
+                oem == "NTFS    " -> NtfsUserspaceFileSystem.mount(slice)
                 isValidFatBootSector(boot) -> FatUserspaceFileSystem.mount(slice)
                 else -> {
                     val sb = slice.readBytes(1024L, 256)

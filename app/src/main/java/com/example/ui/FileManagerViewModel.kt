@@ -28,14 +28,18 @@ import com.example.data.UserPreferences
 import com.example.data.ViewMode
 import com.example.data.WorkspaceTab
 import com.example.data.analysis.StorageAnalysisReport
+import com.example.data.storage.BrowseCategoryKind
+import com.example.data.storage.DeviceBrowseSnapshot
 import com.example.data.storage.DiscoveredExternalVolume
 import com.example.data.storage.InternalDeviceStorageSummary
+import com.example.data.storage.MediaStoreCategoryRepository
 import com.example.data.storage.MountedUsbPartitionSummary
 import com.example.data.storage.OtgVolumeEngine
 import com.example.data.storage.StorageAccessCoordinator
 import com.example.data.storage.StorageAccessSnapshot
 import com.example.data.storage.StorageCapabilities
 import com.example.data.storage.StorageProviderRegistry
+import com.example.ui.home.CategoryBrowserUiState
 import com.example.data.transfer.ConflictPolicy
 import com.example.data.transfer.ConflictPrompt
 import com.example.data.transfer.ConflictResolution
@@ -135,6 +139,12 @@ data class PendingExternalTransfer(
     val saveAsOtherTab: WorkspaceTab? = null
 )
 
+data class FileClipboardState(
+    val items: List<FileItem>,
+    val mode: TransferMode,
+    val sourceLabel: String
+)
+
 data class InspectorUiState(
     val item: FileItem,
     val classification: FileTypeClassification? = null,
@@ -175,7 +185,9 @@ data class ImageViewerState(
 
 enum class AppDestination {
     HOME,
+    CATEGORY_BROWSER,
     BROWSER,
+    CLOUD_OTHER,
     DUAL_PANE,
     CLEAN_TOOLS,
     MEDIA_HUB,
@@ -208,6 +220,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val storageRegistry = StorageProviderRegistry(appContext)
     private val volumeEngine: OtgVolumeEngine = storageRegistry.router
     private val storageCoordinator = StorageAccessCoordinator(appContext)
+    private val mediaStoreRepo = MediaStoreCategoryRepository(appContext, storageCoordinator)
     private val archiveEngine = ArchiveEngine(appContext, volumeEngine)
     private val fileSearchEngine = FileSearchEngine(volumeEngine)
     private val duplicateDetector = DuplicateDetector(appContext, volumeEngine)
@@ -254,9 +267,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             viewModelScope.launch {
                 prefsRepo.recordTransferHistory(historyEntry)
             }
-            refreshTabIfMounted(WorkspaceTab.OTG_DRIVE)
-            refreshTabIfMounted(WorkspaceTab.LOCAL_STORAGE)
-            dualPaneController.refreshBothIfMounted()
+            refreshAfterMutation()
         },
         onNotice = { msg -> emitMessage(msg) },
         onCheckpointUpdate = { checkpoint ->
@@ -269,6 +280,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val _interruptedTransferCheckpoint = MutableStateFlow<InterruptedTransferCheckpoint?>(null)
     val interruptedTransferCheckpoint: StateFlow<InterruptedTransferCheckpoint?> =
         _interruptedTransferCheckpoint.asStateFlow()
+
+    private val _clipboardState = MutableStateFlow<FileClipboardState?>(null)
+    val clipboardState: StateFlow<FileClipboardState?> = _clipboardState.asStateFlow()
 
     private val storageDiscoveryController: StorageDiscoveryController = StorageDiscoveryController(
         context = appContext,
@@ -289,7 +303,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             hadAuxTransfer || hadQueuedTransfer
         },
         isViewingOtgTab = { _activeTab.value == WorkspaceTab.OTG_DRIVE },
-        onRefreshActiveDirectory = { refreshCurrentDirectory() },
+        onRefreshActiveDirectory = {
+            refreshCurrentDirectory()
+            dualPaneController.refreshBothIfMounted()
+        },
         onMountedUsbPartitionReady = { summary -> openMountedUsbPartition(summary) },
         onUsbStateChanged = {
             if (_healthCheckState.value != null) {
@@ -392,6 +409,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _savedLocalRoots = MutableStateFlow<List<SavedFolderRoot>>(emptyList())
     val savedLocalRoots: StateFlow<List<SavedFolderRoot>> = _savedLocalRoots.asStateFlow()
+
+    private val _savedCloudRoots = MutableStateFlow<List<SavedFolderRoot>>(emptyList())
+    val savedCloudRoots: StateFlow<List<SavedFolderRoot>> = _savedCloudRoots.asStateFlow()
+
+    private val _browseSnapshot = MutableStateFlow(DeviceBrowseSnapshot(isIndexed = false))
+    val browseSnapshot: StateFlow<DeviceBrowseSnapshot> = _browseSnapshot.asStateFlow()
+
+    private val _categoryBrowserState = MutableStateFlow(CategoryBrowserUiState())
+    val categoryBrowserState: StateFlow<CategoryBrowserUiState> = _categoryBrowserState.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     private val _isSearchActive = MutableStateFlow(false)
@@ -538,9 +564,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var otgLoadJob: Job? = null
     private var localLoadJob: Job? = null
     private var capabilitiesJob: Job? = null
+    private var browseOverviewJob: Job? = null
+    private var categoryLoadJob: Job? = null
 
     init {
         storageDiscoveryController.start()
+        refreshBrowseOverview()
         viewModelScope.launch {
             val initialPrefs = prefsRepo.preferencesFlow.first()
             if (!transferEngine.hasActiveTransfer()) {
@@ -553,6 +582,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             preferences.collect { prefs ->
                 refreshSavedRootsForTab(WorkspaceTab.OTG_DRIVE, prefs.savedOtgTreeUris)
                 refreshSavedRootsForTab(WorkspaceTab.LOCAL_STORAGE, prefs.savedLocalTreeUris)
+                refreshSavedCloudRoots(prefs.savedCloudTreeUris)
             }
         }
     }
@@ -561,6 +591,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         capabilitiesJob?.cancel()
         otgLoadJob?.cancel()
         localLoadJob?.cancel()
+        browseOverviewJob?.cancel()
+        categoryLoadJob?.cancel()
         healthCheckJob?.cancel()
         storageDiscoveryController.stop()
         transferEngine.shutdown()
@@ -699,7 +731,70 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _healthCheckState.value = null
     }
 
-    fun refreshStorageAccessStatus() = storageDiscoveryController.refreshAll()
+    fun refreshStorageAccessStatus() {
+        storageDiscoveryController.refreshAll()
+        refreshBrowseOverview()
+        // If user just returned from granting All Files Access, open Internal Storage directly!
+        val internal = internalStorage.value
+        val directUri = internal?.rootDirectoryUri
+        if (directUri != null && _localTabState.value.activeRoot == null) {
+            openDirectVolumeUri(
+                uri = directUri,
+                displayName = internal.deviceDisplayName,
+                tab = WorkspaceTab.LOCAL_STORAGE,
+                isRemovable = false
+            )
+        }
+        if (_activeDestination.value == AppDestination.CATEGORY_BROWSER) {
+            refreshActiveCategory()
+        }
+    }
+
+    fun refreshBrowseOverview() {
+        browseOverviewJob?.cancel()
+        browseOverviewJob = viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = mediaStoreRepo.loadBrowseOverview()
+            _browseSnapshot.value = snapshot
+        }
+    }
+
+    private suspend fun collectMountedUsbTopLevelItems(): List<FileItem> {
+        val result = mutableListOf<FileItem>()
+        for (part in mountedUsbPartitions.value) {
+            val entries = volumeEngine.listFiles(part.rootUri).getOrElse { emptyList() }
+            result.addAll(entries.filter { !it.isDirectory })
+        }
+        return result
+    }
+
+    fun openBrowseCategory(kind: BrowseCategoryKind) {
+        clearSelection()
+        if (_isSearchActive.value) toggleSearch(false)
+        _activeDestination.value = AppDestination.CATEGORY_BROWSER
+        loadCategoryItems(kind)
+    }
+
+    fun refreshActiveCategory() {
+        loadCategoryItems(_categoryBrowserState.value.kind)
+    }
+
+    private fun loadCategoryItems(kind: BrowseCategoryKind) {
+        categoryLoadJob?.cancel()
+        _categoryBrowserState.value = CategoryBrowserUiState(
+            kind = kind,
+            items = if (_categoryBrowserState.value.kind == kind) _categoryBrowserState.value.items else emptyList(),
+            isLoading = true
+        )
+        categoryLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val extraOtgItems = collectMountedUsbTopLevelItems()
+            val loaded = mediaStoreRepo.loadFilesForCategory(kind, extraExternalItems = extraOtgItems)
+            _categoryBrowserState.value = CategoryBrowserUiState(
+                kind = kind,
+                items = loaded,
+                isLoading = false
+            )
+        }
+    }
 
     fun legacyPermissionsToRequest(): Array<String> = storageDiscoveryController.legacyPermissionsToRequest()
 
@@ -707,6 +802,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun requestUsbHardwarePermission(deviceId: Int) = storageDiscoveryController.requestUsbHardwarePermission(deviceId)
     fun mountDirectUsbDevice(deviceId: Int) = storageDiscoveryController.mountDirectUsbDevice(deviceId)
+    fun remountNtfsWritable(deviceId: Int, partitionIndex: Int) =
+        storageDiscoveryController.remountNtfsWritable(deviceId, partitionIndex)
     fun safelyEjectUsbDevice(deviceId: Int) = storageDiscoveryController.safelyEjectUsbDevice(deviceId)
     fun toggleVirtualOtgSandbox(enabled: Boolean) = storageDiscoveryController.toggleVirtualOtgSandbox(enabled)
 
@@ -726,21 +823,107 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (_isSearchActive.value) toggleSearch(false)
         _activeDestination.value = AppDestination.HOME
         storageDiscoveryController.refreshVolumesOnly()
+        refreshBrowseOverview()
+    }
+
+    fun navigateToStorageTab() {
+        clearSelection()
+        if (_isSearchActive.value) toggleSearch(false)
+        _activeTab.value = WorkspaceTab.LOCAL_STORAGE
+        _selectedCategory.value = FileCategory.ALL
+        _activeDestination.value = AppDestination.BROWSER
+        val currentLocal = _localTabState.value
+        val directUri = internalStorage.value?.rootDirectoryUri
+        when {
+            currentLocal.activeRoot != null -> {
+                currentLocal.breadcrumbs.lastOrNull()?.uri?.let { refreshCapabilitiesFor(it) }
+            }
+            directUri != null -> {
+                openDirectVolumeUri(
+                    uri = directUri,
+                    displayName = internalStorage.value?.deviceDisplayName ?: "Internal Storage",
+                    tab = WorkspaceTab.LOCAL_STORAGE,
+                    isRemovable = false
+                )
+            }
+            _savedLocalRoots.value.isNotEmpty() -> {
+                openSavedRoot(_savedLocalRoots.value.first(), WorkspaceTab.LOCAL_STORAGE)
+            }
+            // Otherwise stay cleanly on Browser LOCAL_STORAGE where the one-time All Files Access card is displayed
+        }
+    }
+
+    fun navigateToUsbOtgTab() {
+        clearSelection()
+        if (_isSearchActive.value) toggleSearch(false)
+        _activeTab.value = WorkspaceTab.OTG_DRIVE
+        _selectedCategory.value = FileCategory.ALL
+        _activeDestination.value = AppDestination.BROWSER
+        val currentOtg = _otgTabState.value
+        when {
+            currentOtg.activeRoot != null -> {
+                currentOtg.breadcrumbs.lastOrNull()?.uri?.let { refreshCapabilitiesFor(it) }
+            }
+            mountedUsbPartitions.value.isNotEmpty() -> {
+                openMountedUsbPartition(mountedUsbPartitions.value.first())
+            }
+            _savedOtgRoots.value.isNotEmpty() -> {
+                openSavedRoot(_savedOtgRoots.value.first(), WorkspaceTab.OTG_DRIVE)
+            }
+        }
+    }
+
+    fun navigateToCloudTab() {
+        clearSelection()
+        if (_isSearchActive.value) toggleSearch(false)
+        _activeDestination.value = AppDestination.CLOUD_OTHER
+    }
+
+    fun onCloudTreeUriGranted(treeUri: Uri) {
+        viewModelScope.launch {
+            volumeEngine.takePersistablePermission(treeUri)
+            prefsRepo.addSavedCloudTreeUri(treeUri.toString())
+            val resolved = volumeEngine.resolveSavedRoot(treeUri)
+            if (resolved != null) {
+                openCloudRoot(resolved)
+                emitMessage("Pinned cloud folder \"${resolved.displayName}\"")
+            } else {
+                emitMessage("Unable to access selected cloud folder.")
+            }
+        }
+    }
+
+    fun openCloudRoot(root: SavedFolderRoot) {
+        _activeTab.value = WorkspaceTab.LOCAL_STORAGE
+        openSavedRoot(root, WorkspaceTab.LOCAL_STORAGE)
+        _activeDestination.value = AppDestination.BROWSER
+    }
+
+    fun removeSavedCloudRoot(root: SavedFolderRoot) {
+        viewModelScope.launch {
+            prefsRepo.removeSavedCloudTreeUri(root.uriString)
+            if (_localTabState.value.activeRoot?.uriString == root.uriString) {
+                _localTabState.value = TabBrowserState()
+            }
+            emitMessage("Unpinned cloud folder \"${root.displayName}\"")
+        }
+    }
+
+    private suspend fun refreshSavedCloudRoots(uriStrings: Set<String>) {
+        val resolved = uriStrings.mapNotNull { str ->
+            val uri = str.toUri()
+            if (volumeEngine.hasPersistedPermission(uri)) volumeEngine.resolveSavedRoot(uri) else null
+        }.sortedBy { it.displayName.lowercase() }
+        _savedCloudRoots.value = resolved
     }
 
     fun navigateToBrowser(tab: WorkspaceTab? = null) {
-        if (tab != null && _activeTab.value != tab) {
-            _activeTab.value = tab
-            clearSelection()
-            _selectedCategory.value = FileCategory.ALL
-        }
-        _activeDestination.value = AppDestination.BROWSER
-        val activeUri = currentTabState().breadcrumbs.lastOrNull()?.uri
-        if (activeUri != null) {
-            refreshCapabilitiesFor(activeUri)
-        } else if (tab == WorkspaceTab.LOCAL_STORAGE) {
-            internalStorage.value?.rootDirectoryUri?.let { uri ->
-                openDirectVolumeUri(uri, internalStorage.value?.deviceDisplayName ?: "Internal Storage", WorkspaceTab.LOCAL_STORAGE, isRemovable = false)
+        when (tab) {
+            WorkspaceTab.LOCAL_STORAGE -> navigateToStorageTab()
+            WorkspaceTab.OTG_DRIVE -> navigateToUsbOtgTab()
+            null -> {
+                _activeDestination.value = AppDestination.BROWSER
+                currentTabState().breadcrumbs.lastOrNull()?.uri?.let { refreshCapabilitiesFor(it) }
             }
         }
     }
@@ -808,6 +991,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun clearDualPaneSelection(side: PaneSide) = dualPaneController.clearSelection(side)
     fun transferBetweenDualPanes(fromSide: PaneSide, mode: TransferMode) =
         dualPaneController.transferSelected(fromSide, mode)
+    fun transferItemsBetweenDualPanes(fromSide: PaneSide, items: List<FileItem>, mode: TransferMode) =
+        dualPaneController.transferItems(fromSide, items, mode)
+    fun createFolderInDualPane(side: PaneSide, name: String) = dualPaneController.createFolder(side, name)
+    fun createTextFileInDualPane(side: PaneSide, name: String, content: String) =
+        dualPaneController.createTextFile(side, name, content)
+    fun renameInDualPane(side: PaneSide, item: FileItem, newName: String) =
+        dualPaneController.renameItem(side, item, newName)
+    fun deleteInDualPane(side: PaneSide, items: List<FileItem>) = dualPaneController.deleteItems(side, items)
+    fun getDualPaneSelectedItems(side: PaneSide): List<FileItem> = dualPaneController.getSelectedItems(side)
     fun openDirectoryCompare() = dualPaneController.openDirectoryCompare()
     fun closeDirectoryCompare() = dualPaneController.closeDirectoryCompare()
     fun executeSafeSyncPlan(plan: SafeSyncPlan) = dualPaneController.executeSafeSyncPlan(plan)
@@ -862,53 +1054,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         return list.distinctBy { it.uriString }
     }
 
-    fun openInternalStorage(onNeedAccessOrSaf: () -> Unit) {
-        val summary = internalStorage.value
-        val directUri = summary?.rootDirectoryUri
-        when {
-            directUri != null -> {
-                openDirectVolumeUri(
-                    uri = directUri,
-                    displayName = summary.deviceDisplayName,
-                    tab = WorkspaceTab.LOCAL_STORAGE,
-                    isRemovable = false
-                )
-                _activeDestination.value = AppDestination.BROWSER
-            }
-            _savedLocalRoots.value.isNotEmpty() -> {
-                jumpToSavedRoot(_savedLocalRoots.value.first(), WorkspaceTab.LOCAL_STORAGE)
-                _activeDestination.value = AppDestination.BROWSER
-            }
-            else -> {
-                _activeTab.value = WorkspaceTab.LOCAL_STORAGE
-                onNeedAccessOrSaf()
-            }
-        }
+    fun openInternalStorage() {
+        navigateToStorageTab()
     }
 
-    fun openDownloads(onNeedAccessOrSaf: () -> Unit) {
-        val summary = internalStorage.value
-        val downloadsUri = summary?.downloadsDirectoryUri ?: summary?.rootDirectoryUri
-        when {
-            downloadsUri != null -> {
-                val label = if (summary?.downloadsDirectoryUri != null) "Downloads" else summary?.deviceDisplayName ?: "Internal Storage"
-                openDirectVolumeUri(
-                    uri = downloadsUri,
-                    displayName = label,
-                    tab = WorkspaceTab.LOCAL_STORAGE,
-                    isRemovable = false
-                )
-                _activeDestination.value = AppDestination.BROWSER
-            }
-            _savedLocalRoots.value.isNotEmpty() -> {
-                jumpToSavedRoot(_savedLocalRoots.value.first(), WorkspaceTab.LOCAL_STORAGE)
-                _activeDestination.value = AppDestination.BROWSER
-            }
-            else -> {
-                _activeTab.value = WorkspaceTab.LOCAL_STORAGE
-                onNeedAccessOrSaf()
-            }
-        }
+    fun openDownloads() {
+        openBrowseCategory(BrowseCategoryKind.DOWNLOADS)
     }
 
     fun openExternalVolume(volume: DiscoveredExternalVolume, onNeedSafMount: () -> Unit) {
@@ -928,24 +1079,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openCategoryFromHome(category: FileCategory, onNeedMount: () -> Unit) {
-        if (!ensureAnyRootActiveForBrowse()) {
-            onNeedMount()
-            return
-        }
-        _selectedCategory.value = category
-        _activeDestination.value = AppDestination.BROWSER
+    fun openCategoryFromHome(category: FileCategory) {
+        openBrowseCategory(BrowseCategoryKind.fromFileCategory(category))
     }
 
-    fun openRecentFilesFromHome(onNeedMount: () -> Unit) {
-        if (!ensureAnyRootActiveForBrowse()) {
-            onNeedMount()
-            return
-        }
-        _selectedCategory.value = FileCategory.ALL
-        updateSort(SortField.DATE_MODIFIED, SortDirection.DESC, foldersFirst = false)
-        _activeDestination.value = AppDestination.BROWSER
-        emitMessage("Showing most recently modified files first")
+    fun openRecentFilesFromHome() {
+        openBrowseCategory(BrowseCategoryKind.RECENT)
     }
 
     fun openSearchFromHome(onNeedMount: () -> Unit) {
@@ -1190,7 +1329,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             navigateToBreadcrumb(crumbs.lastIndex - 1)
             return true
         }
-        if (_activeDestination.value == AppDestination.BROWSER ||
+        if (_activeDestination.value == AppDestination.CATEGORY_BROWSER ||
+            _activeDestination.value == AppDestination.CLOUD_OTHER ||
+            _activeDestination.value == AppDestination.BROWSER ||
             _activeDestination.value == AppDestination.CLEAN_TOOLS ||
             _activeDestination.value == AppDestination.MEDIA_HUB ||
             _activeDestination.value == AppDestination.SETTINGS
@@ -1364,6 +1505,74 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         return true
     }
 
+    private fun currentLocationLabel(): String {
+        return when (_activeDestination.value) {
+            AppDestination.CATEGORY_BROWSER -> _categoryBrowserState.value.kind.label
+            AppDestination.DUAL_PANE -> dualPaneState.value.slot(dualPaneState.value.activeSide).currentLabel
+            else -> currentTabState().breadcrumbs.lastOrNull()?.label
+                ?: currentTabState().activeRoot?.displayName
+                ?: "Storage"
+        }
+    }
+
+    private fun refreshAfterMutation() {
+        refreshTabIfMounted(WorkspaceTab.OTG_DRIVE)
+        refreshTabIfMounted(WorkspaceTab.LOCAL_STORAGE)
+        dualPaneController.refreshBothIfMounted()
+        if (_activeDestination.value == AppDestination.CATEGORY_BROWSER) {
+            refreshActiveCategory()
+        }
+        refreshBrowseOverview()
+    }
+
+    fun copyToClipboard(items: List<FileItem>, sourceLabel: String = currentLocationLabel()) {
+        if (items.isEmpty()) return
+        _clipboardState.value = FileClipboardState(
+            items = items,
+            mode = TransferMode.COPY,
+            sourceLabel = sourceLabel
+        )
+        clearSelection()
+        emitMessage("Copied ${items.size} item(s) — open any folder and tap Paste Here")
+    }
+
+    fun cutToClipboard(items: List<FileItem>, sourceLabel: String = currentLocationLabel()) {
+        if (items.isEmpty()) return
+        _clipboardState.value = FileClipboardState(
+            items = items,
+            mode = TransferMode.MOVE,
+            sourceLabel = sourceLabel
+        )
+        clearSelection()
+        emitMessage("Cut ${items.size} item(s) — open destination folder and tap Paste Here")
+    }
+
+    fun clearClipboard() {
+        _clipboardState.value = null
+    }
+
+    fun pasteClipboardToCurrentDir() {
+        val clip = _clipboardState.value ?: return
+        if (!ensureCurrentDirWritable()) return
+        val destUri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: currentTabState().activeRoot?.treeUri
+        if (destUri == null) {
+            emitMessage("Open a destination folder first to paste.")
+            return
+        }
+        if (clip.mode == TransferMode.MOVE) {
+            _clipboardState.value = null
+        }
+        executeTransfer(clip.items, destUri, clip.mode)
+    }
+
+    fun pasteClipboardInDualPane(side: PaneSide) {
+        val clip = _clipboardState.value ?: return
+        val enqueued = dualPaneController.pasteInto(side, clip.items, clip.mode)
+        if (enqueued && clip.mode == TransferMode.MOVE) {
+            _clipboardState.value = null
+        }
+    }
+
     // Create / Rename / Batch Rename / Delete
     fun createNewFolder(name: String) {
         if (!ensureCurrentDirWritable()) return
@@ -1372,7 +1581,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             volumeEngine.createDirectory(uri, name).fold(
                 onSuccess = { created ->
                     emitMessage("Created folder \"$created\"")
-                    refreshCurrentDirectory()
+                    refreshAfterMutation()
                 },
                 onFailure = { emitMessage(storageCoordinator.explainStorageError(it)) }
             )
@@ -1386,7 +1595,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             volumeEngine.createFile(uri, name, content).fold(
                 onSuccess = { created ->
                     emitMessage("Created \"$created\"")
-                    refreshCurrentDirectory()
+                    refreshAfterMutation()
                 },
                 onFailure = { emitMessage(storageCoordinator.explainStorageError(it)) }
             )
@@ -1394,13 +1603,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun renameItem(item: FileItem, newName: String) {
-        if (!ensureCurrentDirWritable()) return
+        if (_activeDestination.value == AppDestination.BROWSER && !ensureCurrentDirWritable()) return
         viewModelScope.launch {
             volumeEngine.rename(item.uri, newName).fold(
                 onSuccess = {
                     emitMessage("Renamed to \"$newName\"")
                     clearSelection()
-                    refreshCurrentDirectory()
+                    refreshAfterMutation()
                 },
                 onFailure = { emitMessage(storageCoordinator.explainStorageError(it, item.uriString)) }
             )
@@ -1449,13 +1658,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 else "Batch renamed $renamed item(s)"
             )
             clearSelection()
-            refreshCurrentDirectory()
+            refreshAfterMutation()
         }
     }
 
     fun deleteItems(items: List<FileItem>) {
         if (items.isEmpty()) return
-        if (!ensureCurrentDirWritable()) return
+        if (_activeDestination.value == AppDestination.BROWSER && !ensureCurrentDirWritable()) return
         val useRecycleBin = preferences.value.recycleBinEnabled
         viewModelScope.launch {
             val localTrashCandidates = if (useRecycleBin) {
@@ -1495,23 +1704,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             when {
-                failureError != null && movedToTrashCount == 0 -> {
+                failureError != null && movedToTrashCount == 0 && directDeletedCount == 0 -> {
                     emitMessage(storageCoordinator.explainStorageError(failureError))
+                }
+                failureError != null && (movedToTrashCount > 0 || directDeletedCount > 0) -> {
+                    emitMessage("Partially deleted (${movedToTrashCount + directDeletedCount}/${items.size}): ${storageCoordinator.explainStorageError(failureError)}")
+                    clearSelection()
+                    refreshAfterMutation()
                 }
                 movedToTrashCount > 0 && directDeletedCount > 0 -> {
                     emitMessage("Moved $movedToTrashCount item(s) to Recycle Bin & deleted $directDeletedCount item(s)")
                     clearSelection()
-                    refreshCurrentDirectory()
+                    refreshAfterMutation()
                 }
                 movedToTrashCount > 0 -> {
                     emitMessage("Moved $movedToTrashCount item(s) to Recycle Bin (recoverable in Clean & Tools)")
                     clearSelection()
-                    refreshCurrentDirectory()
+                    refreshAfterMutation()
                 }
                 else -> {
                     emitMessage("Deleted $directDeletedCount item(s)")
                     clearSelection()
-                    refreshCurrentDirectory()
+                    refreshAfterMutation()
                 }
             }
         }
@@ -1770,7 +1984,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun allSavedRoots(): List<SavedFolderRoot> =
-        (_savedOtgRoots.value + _savedLocalRoots.value).distinctBy { it.uriString }
+        (_savedOtgRoots.value + _savedLocalRoots.value + _savedCloudRoots.value).distinctBy { it.uriString }
 
     private fun currentTabState(): TabBrowserState =
         if (_activeTab.value == WorkspaceTab.OTG_DRIVE) _otgTabState.value else _localTabState.value

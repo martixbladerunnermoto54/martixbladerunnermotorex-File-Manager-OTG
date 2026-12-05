@@ -193,6 +193,8 @@ fun FileItemsBrowser(
     onOpenExternal: (FileItem) -> Unit,
     onShareItem: (FileItem) -> Unit,
     onSendToOtherTab: (FileItem) -> Unit,
+    onCopyClipboard: (FileItem) -> Unit = {},
+    onCutClipboard: (FileItem) -> Unit = {},
     onCopyItem: (FileItem) -> Unit,
     onMoveItem: (FileItem) -> Unit,
     onCompressItem: (FileItem) -> Unit,
@@ -229,6 +231,8 @@ fun FileItemsBrowser(
                     onOpenExternal = { onOpenExternal(item) },
                     onShare = { onShareItem(item) },
                     onSendToOtherTab = { onSendToOtherTab(item) },
+                    onCopyClipboard = { onCopyClipboard(item) },
+                    onCutClipboard = { onCutClipboard(item) },
                     onCopy = { onCopyItem(item) },
                     onMove = { onMoveItem(item) },
                     onCompress = { onCompressItem(item) },
@@ -266,6 +270,8 @@ fun FileItemsBrowser(
                     onOpenExternal = { onOpenExternal(item) },
                     onShare = { onShareItem(item) },
                     onSendToOtherTab = { onSendToOtherTab(item) },
+                    onCopyClipboard = { onCopyClipboard(item) },
+                    onCutClipboard = { onCutClipboard(item) },
                     onCopy = { onCopyItem(item) },
                     onMove = { onMoveItem(item) },
                     onCompress = { onCompressItem(item) },
@@ -295,6 +301,8 @@ private fun FileListRow(
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
     onSendToOtherTab: () -> Unit,
+    onCopyClipboard: () -> Unit,
+    onCutClipboard: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onCompress: () -> Unit,
@@ -385,6 +393,8 @@ private fun FileListRow(
                         onOpenExternal = onOpenExternal,
                         onShare = onShare,
                         onSendToOtherTab = onSendToOtherTab,
+                        onCopyClipboard = onCopyClipboard,
+                        onCutClipboard = onCutClipboard,
                         onCopy = onCopy,
                         onMove = onMove,
                         onCompress = onCompress,
@@ -415,6 +425,8 @@ private fun FileGridCard(
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
     onSendToOtherTab: () -> Unit,
+    onCopyClipboard: () -> Unit,
+    onCutClipboard: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onCompress: () -> Unit,
@@ -514,6 +526,8 @@ private fun FileGridCard(
                             onOpenExternal = onOpenExternal,
                             onShare = onShare,
                             onSendToOtherTab = onSendToOtherTab,
+                            onCopyClipboard = onCopyClipboard,
+                            onCutClipboard = onCutClipboard,
                             onCopy = onCopy,
                             onMove = onMove,
                             onCompress = onCompress,
@@ -585,6 +599,8 @@ private fun FileOverflowMenu(
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
     onSendToOtherTab: () -> Unit,
+    onCopyClipboard: () -> Unit,
+    onCutClipboard: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onCompress: () -> Unit,
@@ -609,17 +625,28 @@ private fun FileOverflowMenu(
             )
         }
         DropdownMenuItem(
+            text = { Text("Copy (Paste anywhere)") },
+            leadingIcon = { Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onCopyClipboard() }
+        )
+        DropdownMenuItem(
+            text = { Text("Cut / Move$readOnlySuffix") },
+            enabled = canWriteCurrentDir,
+            leadingIcon = { Icon(CyberIcons.MoveFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onCutClipboard() }
+        )
+        DropdownMenuItem(
             text = { Text(otherTabLabel) },
             leadingIcon = { Icon(CyberIcons.SwapTab, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = { onDismiss(); onSendToOtherTab() }
         )
         DropdownMenuItem(
-            text = { Text("Copy to…") },
+            text = { Text("Copy to Folder…") },
             leadingIcon = { Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = { onDismiss(); onCopy() }
         )
         DropdownMenuItem(
-            text = { Text("Move to…$readOnlySuffix") },
+            text = { Text("Move to Folder…$readOnlySuffix") },
             enabled = canWriteCurrentDir,
             leadingIcon = { Icon(CyberIcons.MoveFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = { onDismiss(); onMove() }

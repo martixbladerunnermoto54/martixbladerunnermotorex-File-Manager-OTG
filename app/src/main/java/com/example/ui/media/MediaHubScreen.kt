@@ -15,12 +15,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -28,12 +35,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.FileFormatting
 import com.example.data.UnifiedNode
+import com.example.data.media.CustomPlaylist
 import com.example.data.media.MediaPlaybackUiState
+import com.example.data.media.formatMediaDuration
+import com.example.data.storage.IndexedAudioTrack
+import com.example.data.storage.MusicLibrarySnapshot
 import com.example.ui.components.tvFocusOutline
 import com.example.ui.icons.CyberIcons
 import com.example.ui.theme.CategoryAudioTint
@@ -53,10 +67,13 @@ import com.example.ui.theme.GlassCard
 import com.example.ui.theme.TelemetryMonoSmall
 
 enum class MediaHubFilter(val label: String) {
+    SONGS("Songs"),
+    ALBUMS("Albums"),
+    ARTISTS("Artists"),
+    FOLDERS("Folders"),
+    PLAYLISTS("Playlists"),
     VIDEOS("Videos"),
-    AUDIO("Audio & Folders"),
-    RECENT("Recent"),
-    QUEUE("Active Queue")
+    QUEUE("Queue")
 }
 
 data class MediaFolderGroup(
@@ -66,35 +83,61 @@ data class MediaFolderGroup(
 )
 
 /**
- * Dedicated Media Hub destination:
- * - Local & USB OTG video library
- * - Audio folders & tracks with one-tap "Play Folder as Queue"
- * - Recently played media & Active Queue management
- * - Quick shortcut to Equalizer & Bass Boost
+ * BladeRunner OTG v3.0 Full-Featured Music & Video Hub:
+ * - Complete Music Library tabs: Songs, Albums, Artists, Folders, and Custom Playlists
+ * - Queue Management, Shuffle All, Play Next, 5-Band Equalizer & Bass Boost
+ * - Full HD / 4K Media3 Video Library (Internal Storage + MediaStore + USB OTG)
+ * - Lock-screen & notification controls synced via Media3 MediaSessionService
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaHubScreen(
     mediaState: MediaPlaybackUiState,
+    musicLibrary: MusicLibrarySnapshot,
+    playlists: List<CustomPlaylist>,
     videoItems: List<UnifiedNode>,
-    audioFolders: List<MediaFolderGroup>,
     isScanning: Boolean,
     onRefreshScan: () -> Unit,
-    onPlayVideo: (UnifiedNode) -> Unit,
-    onPlayAudioFolder: (List<UnifiedNode>, Int) -> Unit,
+    onPlayVideo: (UnifiedNode, List<UnifiedNode>) -> Unit,
+    onPlayAudioQueue: (List<UnifiedNode>, Int, Boolean) -> Unit,
+    onPlayNextAudio: (UnifiedNode) -> Unit,
+    onCreatePlaylist: (String, List<UnifiedNode>) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onAddTrackToPlaylist: (String, UnifiedNode) -> Unit,
+    onRemoveTrackFromPlaylist: (String, String) -> Unit,
     onOpenFullAudioPlayer: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onBrowseVideosInExplorer: () -> Unit,
     onBrowseAudioInExplorer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedFilter by remember { mutableStateOf(MediaHubFilter.VIDEOS) }
+    var selectedFilter by rememberSaveable { mutableStateOf(MediaHubFilter.SONGS) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
+    var newPlaylistName by rememberSaveable { mutableStateOf("") }
+    var trackPendingPlaylist by remember { mutableStateOf<UnifiedNode?>(null) }
+
+    val filteredSongs = remember(musicLibrary.songs, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) musicLibrary.songs
+        else musicLibrary.songs.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.artist.contains(q, ignoreCase = true) ||
+                it.album.contains(q, ignoreCase = true)
+        }
+    }
+
+    val filteredVideos = remember(videoItems, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) videoItems
+        else videoItems.filter { it.name.contains(q, ignoreCase = true) }
+    }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .testTag("media_hub_screen"),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "media_hub_header") {
@@ -105,12 +148,12 @@ fun MediaHubScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Media Hub",
+                        text = "Music & Video Player",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Offline Video & Audio • Direct Local & USB OTG Streaming",
+                        text = "Media3 ExoPlayer • Lock-Screen Controls • Offline EQ",
                         style = TelemetryMonoSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -119,56 +162,96 @@ fun MediaHubScreen(
                     onClick = onRefreshScan,
                     modifier = Modifier.tvFocusOutline().testTag("media_hub_refresh_btn")
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Rescan media libraries")
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Rescan music and video libraries")
                 }
             }
         }
 
-        item(key = "media_hub_filters") {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                MediaHubFilter.entries.forEach { filter ->
+        item(key = "media_hub_search") {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Filter songs, artists, albums, or videos…") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear media filter")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("media_hub_search_input")
+            )
+        }
+
+        // Scrollable Category Tabs: Songs | Albums | Artists | Folders | Playlists | Videos | Queue
+        item(key = "media_hub_tabs") {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(MediaHubFilter.entries, key = { it.name }) { filter ->
                     val countBadge = when (filter) {
+                        MediaHubFilter.SONGS -> musicLibrary.songs.size
+                        MediaHubFilter.ALBUMS -> musicLibrary.albums.size
+                        MediaHubFilter.ARTISTS -> musicLibrary.artists.size
+                        MediaHubFilter.FOLDERS -> musicLibrary.folders.size
+                        MediaHubFilter.PLAYLISTS -> playlists.size
                         MediaHubFilter.VIDEOS -> videoItems.size
-                        MediaHubFilter.AUDIO -> audioFolders.sumOf { it.items.size }
-                        MediaHubFilter.RECENT -> mediaState.recentMedia.size
                         MediaHubFilter.QUEUE -> mediaState.audioQueue.size
                     }
                     FilterChip(
                         selected = selectedFilter == filter,
                         onClick = { selectedFilter = filter },
                         label = { Text("${filter.label} ($countBadge)") },
-                        modifier = Modifier.tvFocusOutline().testTag("media_filter_${filter.name.lowercase()}")
+                        modifier = Modifier
+                            .tvFocusOutline()
+                            .testTag("media_filter_${filter.name.lowercase()}")
                     )
                 }
             }
         }
 
+        // Quick Action Row: Shuffle All | Equalizer | Now Playing / New Playlist
         item(key = "media_hub_quick_tools") {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (musicLibrary.songs.isNotEmpty()) {
+                    Button(
+                        onClick = {
+                            val shuffled = musicLibrary.songs.map { it.node }.shuffled()
+                            onPlayAudioQueue(shuffled, 0, true)
+                        },
+                        modifier = Modifier.height(48.dp).tvFocusOutline().testTag("media_hub_shuffle_all_btn")
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Shuffle Songs")
+                    }
+                }
                 FilledTonalButton(
                     onClick = onOpenEqualizer,
-                    modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("media_hub_eq_btn")
+                    modifier = Modifier.height(48.dp).tvFocusOutline().testTag("media_hub_eq_btn")
                 ) {
-                    Text("EQ (${mediaState.equalizerPreset.label})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("EQ (${mediaState.equalizerPreset.label})")
+                }
+                if (mediaState.hasActiveAudioSession) {
+                    OutlinedButton(
+                        onClick = onOpenFullAudioPlayer,
+                        modifier = Modifier.height(48.dp).tvFocusOutline().testTag("media_hub_now_playing_btn")
+                    ) {
+                        Text("Now Playing")
+                    }
                 }
                 OutlinedButton(
-                    onClick = {
-                        if (mediaState.hasActiveAudioSession) onOpenFullAudioPlayer()
-                        else onBrowseVideosInExplorer()
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("media_hub_browse_btn")
+                    onClick = { showCreatePlaylistDialog = true },
+                    modifier = Modifier.height(48.dp).tvFocusOutline().testTag("media_hub_new_playlist_btn")
                 ) {
-                    Text(
-                        if (mediaState.hasActiveAudioSession) "Now Playing" else "Browse Media",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Playlist")
                 }
             }
         }
@@ -182,51 +265,165 @@ fun MediaHubScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Scanning internal storage & mounted USB OTG media…", style = MaterialTheme.typography.bodyMedium)
+                        Text("Indexing device & USB OTG audio and video libraries…", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
         }
 
         when (selectedFilter) {
-            MediaHubFilter.VIDEOS -> {
-                if (videoItems.isEmpty() && !isScanning) {
-                    item(key = "empty_videos") {
+            MediaHubFilter.SONGS -> {
+                if (filteredSongs.isEmpty() && !isScanning) {
+                    item(key = "empty_songs") {
                         MediaEmptyStateCard(
-                            title = "No local or USB videos indexed yet",
-                            subtitle = "Grant storage access or browse any folder / USB pen drive to stream MP4, MKV, WebM, and HEVC videos offline.",
-                            actionLabel = "Browse Video Folders",
-                            onAction = onBrowseVideosInExplorer
+                            title = "No songs found yet",
+                            subtitle = "Grant storage access or browse your Music / Downloads / USB OTG folders to play MP3, FLAC, M4A, WAV, and OPUS tracks with lock-screen controls.",
+                            actionLabel = "Browse Audio Files",
+                            onAction = onBrowseAudioInExplorer
                         )
                     }
                 } else {
-                    items(videoItems, key = { "vid_${it.uriString}" }) { node ->
-                        MediaNodeRowCard(
-                            node = node,
-                            tint = CategoryVideoTint,
-                            actionHint = "PLAY",
-                            onClick = { onPlayVideo(node) }
+                    val allSongNodes = filteredSongs.map { it.node }
+                    itemsIndexed(filteredSongs, key = { idx, t -> "song_${idx}_${t.id}" }) { idx, track ->
+                        AudioTrackRowCard(
+                            track = track,
+                            isActive = mediaState.activeAudioNode?.uriString == track.node.uriString,
+                            onPlay = { onPlayAudioQueue(allSongNodes, idx, true) },
+                            onPlayNext = { onPlayNextAudio(track.node) },
+                            onAddToPlaylist = { trackPendingPlaylist = track.node }
                         )
                     }
                 }
             }
 
-            MediaHubFilter.AUDIO -> {
-                if (audioFolders.isEmpty() && !isScanning) {
-                    item(key = "empty_audio") {
+            MediaHubFilter.ALBUMS -> {
+                if (musicLibrary.albums.isEmpty() && !isScanning) {
+                    item(key = "empty_albums") {
                         MediaEmptyStateCard(
-                            title = "No audio folders discovered yet",
-                            subtitle = "Browse music folders on internal storage or USB OTG drives and tap any track to play the folder as a queue.",
+                            title = "No albums indexed yet",
+                            subtitle = "Albums are automatically grouped from your device's audio library and metadata tags.",
+                            actionLabel = "Rescan Library",
+                            onAction = onRefreshScan
+                        )
+                    }
+                } else {
+                    items(musicLibrary.albums, key = { "album_${it.albumName}_${it.artistName}" }) { album ->
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .tvFocusOutline(RoundedCornerShape(16.dp))
+                                .clickable { onPlayAudioQueue(album.tracks.map { it.node }, 0, true) },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CategoryAudioTint.copy(alpha = 0.16f),
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(CyberIcons.AudioFile, contentDescription = null, tint = CategoryAudioTint, modifier = Modifier.size(24.dp))
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = album.albumName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${album.artistName} • ${album.tracks.size} track(s)",
+                                        style = TelemetryMonoSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { onPlayAudioQueue(album.tracks.map { it.node }, 0, true) },
+                                    modifier = Modifier.tvFocusOutline()
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text("Play")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            MediaHubFilter.ARTISTS -> {
+                if (musicLibrary.artists.isEmpty() && !isScanning) {
+                    item(key = "empty_artists") {
+                        MediaEmptyStateCard(
+                            title = "No artists indexed yet",
+                            subtitle = "Artists are automatically grouped from your songs across internal storage and USB drives.",
+                            actionLabel = "Rescan Library",
+                            onAction = onRefreshScan
+                        )
+                    }
+                } else {
+                    items(musicLibrary.artists, key = { "artist_${it.artistName}" }) { artist ->
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .tvFocusOutline(RoundedCornerShape(16.dp))
+                                .clickable { onPlayAudioQueue(artist.tracks.map { it.node }, 0, true) },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = artist.artistName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${artist.albumCount} album(s) • ${artist.tracks.size} song(s)",
+                                        style = TelemetryMonoSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { onPlayAudioQueue(artist.tracks.map { it.node }, 0, true) },
+                                    modifier = Modifier.tvFocusOutline()
+                                ) {
+                                    Text("Play All")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            MediaHubFilter.FOLDERS -> {
+                if (musicLibrary.folders.isEmpty() && !isScanning) {
+                    item(key = "empty_folders") {
+                        MediaEmptyStateCard(
+                            title = "No audio folders indexed yet",
+                            subtitle = "Browse music folders on internal storage or USB OTG drives and play any folder as a queue.",
                             actionLabel = "Browse Audio Folders",
                             onAction = onBrowseAudioInExplorer
                         )
                     }
                 } else {
-                    items(audioFolders, key = { "afolder_${it.folderName}_${it.sourceLabel}" }) { group ->
-                        GlassCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
+                    items(musicLibrary.folders, key = { "folder_${it.folderName}_${it.sourceLabel}" }) { bucket ->
+                        val bucketNodes = bucket.tracks.map { it.node }
+                        GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -238,46 +435,47 @@ fun MediaHubScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = group.folderName,
+                                            text = bucket.folderName,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${group.items.size} tracks • ${group.sourceLabel}",
+                                            text = "${bucket.tracks.size} tracks • ${bucket.sourceLabel}",
                                             style = TelemetryMonoSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     FilledTonalButton(
-                                        onClick = { onPlayAudioFolder(group.items, 0) },
+                                        onClick = { onPlayAudioQueue(bucketNodes, 0, true) },
                                         modifier = Modifier.tvFocusOutline()
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Text("Play All")
                                     }
                                 }
-                                group.items.take(4).forEachIndexed { idx, track ->
+                                bucket.tracks.take(4).forEachIndexed { idx, track ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .tvFocusOutline(RoundedCornerShape(10.dp))
-                                            .clickable { onPlayAudioFolder(group.items, idx) }
+                                            .clickable { onPlayAudioQueue(bucketNodes, idx, true) }
                                             .padding(horizontal = 8.dp, vertical = 6.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = track.name,
+                                            text = track.title,
                                             style = MaterialTheme.typography.bodyMedium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Text(
-                                            text = FileFormatting.formatFileSize(track.sizeBytes),
+                                            text = if (track.durationMs > 0L) formatMediaDuration(track.durationMs)
+                                            else FileFormatting.formatFileSize(track.node.sizeBytes),
                                             style = TelemetryMonoSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -289,26 +487,105 @@ fun MediaHubScreen(
                 }
             }
 
-            MediaHubFilter.RECENT -> {
-                if (mediaState.recentMedia.isEmpty()) {
-                    item(key = "empty_recent") {
+            MediaHubFilter.PLAYLISTS -> {
+                if (playlists.isEmpty()) {
+                    item(key = "empty_playlists") {
                         MediaEmptyStateCard(
-                            title = "No recently played media",
-                            subtitle = "Videos and audio tracks you open from internal storage or USB OTG will appear here for instant resume.",
-                            actionLabel = "Browse Storage",
+                            title = "No playlists created yet",
+                            subtitle = "Create custom offline playlists and add songs from Internal Storage, Downloads, or USB OTG drives.",
+                            actionLabel = "Create First Playlist",
+                            onAction = { showCreatePlaylistDialog = true }
+                        )
+                    }
+                } else {
+                    items(playlists, key = { "pl_${it.id}" }) { playlist ->
+                        GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = playlist.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${playlist.tracks.size} track(s)",
+                                            style = TelemetryMonoSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (playlist.tracks.isNotEmpty()) {
+                                            FilledTonalButton(
+                                                onClick = { onPlayAudioQueue(playlist.tracks, 0, true) },
+                                                modifier = Modifier.tvFocusOutline()
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Text("Play")
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onDeletePlaylist(playlist.id) },
+                                            modifier = Modifier.tvFocusOutline()
+                                        ) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete playlist ${playlist.name}")
+                                        }
+                                    }
+                                }
+                                playlist.tracks.forEachIndexed { idx, track ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onPlayAudioQueue(playlist.tracks, idx, true) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}. ${track.name.substringBeforeLast('.')}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = { onRemoveTrackFromPlaylist(playlist.id, track.uriString) }
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Remove track from playlist", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            MediaHubFilter.VIDEOS -> {
+                if (filteredVideos.isEmpty() && !isScanning) {
+                    item(key = "empty_videos") {
+                        MediaEmptyStateCard(
+                            title = "No local or USB videos indexed yet",
+                            subtitle = "Stream Full HD/4K MP4, MKV, WebM, and HEVC videos offline with pinch-to-zoom, subtitles, audio tracks, PiP, and background play.",
+                            actionLabel = "Browse Videos",
                             onAction = onBrowseVideosInExplorer
                         )
                     }
                 } else {
-                    items(mediaState.recentMedia, key = { "rec_${it.uriString}" }) { node ->
+                    items(filteredVideos, key = { "vid_${it.uriString}" }) { node ->
                         MediaNodeRowCard(
                             node = node,
-                            tint = if (node.isVideoPlayable) CategoryVideoTint else CategoryAudioTint,
-                            actionHint = "RESUME",
-                            onClick = {
-                                if (node.isVideoPlayable) onPlayVideo(node)
-                                else onPlayAudioFolder(listOf(node), 0)
-                            }
+                            tint = CategoryVideoTint,
+                            actionHint = "PLAY HD",
+                            onClick = { onPlayVideo(node, filteredVideos) }
                         )
                     }
                 }
@@ -319,9 +596,9 @@ fun MediaHubScreen(
                     item(key = "empty_queue") {
                         MediaEmptyStateCard(
                             title = "Playback queue is empty",
-                            subtitle = "Start playing any music track or tap 'Play All' on an audio folder to build a live playback queue.",
-                            actionLabel = "View Audio Folders",
-                            onAction = { selectedFilter = MediaHubFilter.AUDIO }
+                            subtitle = "Play any song, album, artist, folder, or playlist to manage your Up Next queue here.",
+                            actionLabel = "Browse Songs",
+                            onAction = { selectedFilter = MediaHubFilter.SONGS }
                         )
                     }
                 } else {
@@ -332,7 +609,7 @@ fun MediaHubScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .tvFocusOutline(RoundedCornerShape(14.dp))
-                                .clickable { onPlayAudioFolder(mediaState.audioQueue, idx) },
+                                .clickable { onPlayAudioQueue(mediaState.audioQueue, idx, true) },
                             highlighted = isCurrent
                         ) {
                             Row(
@@ -348,7 +625,7 @@ fun MediaHubScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = node.name,
+                                        text = node.name.substringBeforeLast('.'),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1,
@@ -377,6 +654,145 @@ fun MediaHubScreen(
 
         item(key = "media_hub_spacer") {
             Spacer(Modifier.height(12.dp))
+        }
+    }
+
+    if (showCreatePlaylistDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreatePlaylistDialog = false },
+            title = { Text("New Playlist") },
+            text = {
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    label = { Text("Playlist name") },
+                    placeholder = { Text("Road Trip, Favorites, Workout…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("new_playlist_name_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreatePlaylist(newPlaylistName, emptyList())
+                        newPlaylistName = ""
+                        showCreatePlaylistDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_create_playlist_btn")
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePlaylistDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    trackPendingPlaylist?.let { pendingNode ->
+        AlertDialog(
+            onDismissRequest = { trackPendingPlaylist = null },
+            title = { Text("Add to Playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = pendingNode.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (playlists.isEmpty()) {
+                        Text("No playlists yet. Create a new playlist with this song:")
+                        Button(
+                            onClick = {
+                                onCreatePlaylist("Favorites", listOf(pendingNode))
+                                trackPendingPlaylist = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Create \"Favorites\" & Add")
+                        }
+                    } else {
+                        playlists.forEach { pl ->
+                            OutlinedButton(
+                                onClick = {
+                                    onAddTrackToPlaylist(pl.id, pendingNode)
+                                    trackPendingPlaylist = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("${pl.name} (${pl.tracks.size})")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { trackPendingPlaylist = null }) { Text("Close") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AudioTrackRowCard(
+    track: IndexedAudioTrack,
+    isActive: Boolean,
+    onPlay: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToPlaylist: () -> Unit
+) {
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .tvFocusOutline(RoundedCornerShape(14.dp))
+            .clickable(onClick = onPlay),
+        shape = RoundedCornerShape(14.dp),
+        highlighted = isActive
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = CategoryAudioTint.copy(alpha = 0.14f),
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = CyberIcons.AudioFile,
+                        contentDescription = null,
+                        tint = CategoryAudioTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val durText = if (track.durationMs > 0L) " • ${formatMediaDuration(track.durationMs)}" else ""
+                Text(
+                    text = "${track.artist} • ${track.album}$durText",
+                    style = TelemetryMonoSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(onClick = onPlayNext, modifier = Modifier.tvFocusOutline()) {
+                Text("Next")
+            }
+            IconButton(onClick = onAddToPlaylist, modifier = Modifier.tvFocusOutline()) {
+                Icon(Icons.Rounded.Add, contentDescription = "Add ${track.title} to playlist")
+            }
         }
     }
 }

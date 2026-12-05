@@ -38,7 +38,8 @@ object StorageCompatibilityEngine {
         hasOsKernelMount: Boolean,
         hasSafAccess: Boolean,
         isWriteProtectedHardware: Boolean = false,
-        isVirtualSandbox: Boolean = false
+        isVirtualSandbox: Boolean = false,
+        isDirtyVolumeReadOnly: Boolean = false
     ): StorageCompatibilityReport {
         val osSupportLabel = when {
             hasOsKernelMount && hasSafAccess -> "Native OS Mounted + SAF Tree Access"
@@ -49,7 +50,7 @@ object StorageCompatibilityEngine {
 
         val brAccessLabel = when {
             hasOsKernelMount -> "Tier-1/2 Native OS & SAF Read/Write"
-            detectedFs.supportsWrite && !isWriteProtectedHardware ->
+            detectedFs.supportsWrite && !isWriteProtectedHardware && !isDirtyVolumeReadOnly ->
                 "Tier-3 Direct USB OTG Read/Write (${detectedFs.label})"
             detectedFs != UserspaceFsType.UNKNOWN ->
                 "Tier-3 Direct USB OTG Safe Read-Only (${detectedFs.label})"
@@ -58,7 +59,7 @@ object StorageCompatibilityEngine {
 
         val showDoNotFormat = !hasOsKernelMount && detectedFs != UserspaceFsType.UNKNOWN
         val isFat32Limit = detectedFs == UserspaceFsType.FAT32 || detectedFs == UserspaceFsType.FAT16 || detectedFs == UserspaceFsType.FAT12
-        val effectiveReadOnly = isWriteProtectedHardware || (!hasOsKernelMount && !detectedFs.supportsWrite)
+        val effectiveReadOnly = isWriteProtectedHardware || isDirtyVolumeReadOnly || (!hasOsKernelMount && !detectedFs.supportsWrite)
 
         val verdict: CompatibilityVerdict
         val summary: String
@@ -73,13 +74,25 @@ object StorageCompatibilityEngine {
                 } else null
             }
 
-            !hasOsKernelMount && detectedFs == UserspaceFsType.FAT32 && !isWriteProtectedHardware -> {
+            !hasOsKernelMount && detectedFs == UserspaceFsType.NTFS && !isWriteProtectedHardware && !isDirtyVolumeReadOnly -> {
                 verdict = CompatibilityVerdict.BRIDGE_COMPATIBLE
-                summary = "Android did not mount this FAT32 drive automatically, so BladeRunner OTG provides Direct USB Read/Write."
+                summary = "Your device OS did not mount this NTFS drive natively, so BladeRunner OTG provides Direct USB Read/Write (files > 4 GiB supported)."
+                limitation = "Always tap 'Safely Eject OTG' before unplugging so NTFS metadata and buffers are flushed cleanly."
+            }
+
+            !hasOsKernelMount && detectedFs == UserspaceFsType.NTFS && isDirtyVolumeReadOnly && !isWriteProtectedHardware -> {
+                verdict = CompatibilityVerdict.BRIDGE_COMPATIBLE
+                summary = "NTFS drive has a dirty/unclean-eject flag from Windows and is temporarily Read-Only for safety."
+                limitation = "Tap 'Mount NTFS Read-Write' to clear the dirty flag and enable creating, copying, moving, renaming, and deleting files."
+            }
+
+            !hasOsKernelMount && (detectedFs == UserspaceFsType.FAT32 || detectedFs == UserspaceFsType.FAT16 || detectedFs == UserspaceFsType.FAT12) && !isWriteProtectedHardware -> {
+                verdict = CompatibilityVerdict.BRIDGE_COMPATIBLE
+                summary = "Android did not mount this ${detectedFs.label} drive automatically, so BladeRunner OTG provides Direct USB Read/Write."
                 limitation = "FAT32 single-file limit is 4 GiB - 1 byte. Use Split/Join before copying files >= 4 GiB."
             }
 
-            !hasOsKernelMount && (detectedFs == UserspaceFsType.NTFS || detectedFs == UserspaceFsType.EXFAT ||
+            !hasOsKernelMount && (detectedFs == UserspaceFsType.EXFAT ||
                 detectedFs == UserspaceFsType.EXT2 || detectedFs == UserspaceFsType.EXT3 || detectedFs == UserspaceFsType.EXT4) -> {
                 verdict = CompatibilityVerdict.BRIDGE_COMPATIBLE
                 summary = "Your device OS lacks portable ${detectedFs.label} mount support; BladeRunner OTG bridges access via Pure-Kotlin USB OTG Safe Read-Only mode."

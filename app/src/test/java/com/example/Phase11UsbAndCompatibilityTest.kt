@@ -301,7 +301,18 @@ class Phase11UsbAndCompatibilityTest {
         )
         assertEquals(CompatibilityVerdict.BRIDGE_COMPATIBLE, ntfsBridge.verdict)
         assertTrue(ntfsBridge.showDoNotFormatWarning)
-        assertTrue(ntfsBridge.isReadOnly)
+        assertFalse(ntfsBridge.isReadOnly)
+
+        val dirtyNtfsBridge = StorageCompatibilityEngine.evaluate(
+            driveLabel = "SANDISK_NTFS_DIRTY",
+            detectedFs = UserspaceFsType.NTFS,
+            partitionScheme = PartitionScheme.GPT,
+            hasOsKernelMount = false,
+            hasSafAccess = false,
+            isDirtyVolumeReadOnly = true
+        )
+        assertEquals(CompatibilityVerdict.BRIDGE_COMPATIBLE, dirtyNtfsBridge.verdict)
+        assertTrue(dirtyNtfsBridge.isReadOnly)
 
         val fat32Native = StorageCompatibilityEngine.evaluate(
             driveLabel = "KINGSTON_32G",

@@ -83,8 +83,12 @@ class UniversalStorageRouter(context: Context) : OtgVolumeEngine {
     override suspend fun createFile(parentUri: Uri, rawName: String, initialContent: String): Result<String> =
         engineFor(parentUri).createFile(parentUri, rawName, initialContent)
 
-    override suspend fun rename(itemUri: Uri, newRawName: String): Result<Boolean> =
-        engineFor(itemUri).rename(itemUri, newRawName)
+    override suspend fun rename(itemUri: Uri, newRawName: String): Result<Boolean> {
+        if (isMediaStoreUri(itemUri)) {
+            return renameMediaStoreUri(itemUri, newRawName)
+        }
+        return engineFor(itemUri).rename(itemUri, newRawName)
+    }
 
     override suspend fun batchRename(
         items: List<FileItem>,
@@ -119,17 +123,89 @@ class UniversalStorageRouter(context: Context) : OtgVolumeEngine {
         try {
             val fileItems = items.filter { it.uri.scheme == "file" }
             val usbItems = items.filter { it.uri.scheme == UsbBlockStorageEngine.USB_SCHEME }
-            val safItems = items.filter { it.uri.scheme != "file" && it.uri.scheme != UsbBlockStorageEngine.USB_SCHEME }
+            val mediaItems = items.filter { isMediaStoreUri(it.uri) }
+            val safItems = items.filter {
+                it.uri.scheme != "file" &&
+                    it.uri.scheme != UsbBlockStorageEngine.USB_SCHEME &&
+                    !isMediaStoreUri(it.uri)
+            }
             var total = 0
             if (fileItems.isNotEmpty()) total += localEngine.delete(fileItems).getOrThrow()
             if (usbItems.isNotEmpty()) total += usbEngine.delete(usbItems).getOrThrow()
+            if (mediaItems.isNotEmpty()) total += deleteMediaStoreItems(mediaItems)
             if (safItems.isNotEmpty()) total += safEngine.delete(safItems).getOrThrow()
+            if (items.isNotEmpty() && total == 0) {
+                throw IOException("Unable to delete \"${items.first().name}\". Storage may be read-only or permission denied.")
+            }
             Result.success(total)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
         }
+    }
+
+    private fun isMediaStoreUri(uri: Uri): Boolean =
+        uri.scheme == "content" && uri.authority == "media"
+
+    private fun resolveMediaStoreLocalFile(uri: Uri): File? {
+        return runCatching {
+            resolver.query(uri, arrayOf("_data"), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex("_data")
+                    val path = if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) else null
+                    path?.takeIf { it.isNotBlank() }?.let { File(it) }
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun renameMediaStoreUri(itemUri: Uri, newRawName: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            StorageSafetyHelpers.runSuspendCatching {
+                val safeName = FileFormatting.sanitizeName(newRawName)
+                val localFile = resolveMediaStoreLocalFile(itemUri)
+                if (localFile != null && localFile.exists()) {
+                    val parent = localFile.parentFile ?: throw IOException("Parent folder unavailable.")
+                    val dest = File(parent, safeName)
+                    if (dest.exists()) throw IOException("\"$safeName\" already exists.")
+                    if (localFile.renameTo(dest)) {
+                        runCatching {
+                            android.media.MediaScannerConnection.scanFile(
+                                appContext,
+                                arrayOf(localFile.absolutePath, dest.absolutePath),
+                                null,
+                                null
+                            )
+                        }
+                        return@runSuspendCatching true
+                    }
+                }
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                }
+                val updated = runCatching { resolver.update(itemUri, values, null, null) }.getOrDefault(0)
+                if (updated <= 0) {
+                    throw IOException("Rename failed. Grant All Files Access or open from Internal Storage to rename.")
+                }
+                true
+            }
+        }
+
+    private suspend fun deleteMediaStoreItems(items: List<FileItem>): Int {
+        var deleted = 0
+        for (item in items) {
+            coroutineContext.ensureActive()
+            val localFile = resolveMediaStoreLocalFile(item.uri)
+            val removedOnDisk = if (localFile != null && localFile.exists()) {
+                localFile.deleteRecursively()
+            } else false
+            val removedInResolver = runCatching { resolver.delete(item.uri, null, null) > 0 }.getOrDefault(false)
+            if (removedOnDisk || removedInResolver) {
+                deleted++
+            }
+        }
+        return deleted
     }
 
     override suspend fun copyFile(

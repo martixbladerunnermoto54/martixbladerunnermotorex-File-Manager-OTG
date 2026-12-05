@@ -51,6 +51,7 @@ import com.example.ui.FavoriteFolder
 import com.example.ui.components.tvFocusOutline
 import com.example.ui.icons.CyberIcons
 import com.example.ui.theme.CategoryArchiveTint
+import com.example.ui.theme.CategoryAudioTint
 import com.example.ui.theme.LocalCyberGlass
 import com.example.ui.theme.TelemetryMonoSmall
 
@@ -75,6 +76,9 @@ fun AppTopAppBar(
     onToggleFavoriteFolder: () -> Unit,
     onToggleViewMode: () -> Unit,
     onOpenSortSheet: () -> Unit,
+    onNavigateMediaHub: () -> Unit,
+    onNavigateCleanTools: () -> Unit,
+    onNavigateSettings: () -> Unit,
     onOpenAppearanceSheet: () -> Unit,
     onToggleShowHiddenFiles: () -> Unit,
     onOpenSavedMountsSheet: () -> Unit,
@@ -87,7 +91,7 @@ fun AppTopAppBar(
 ) {
     val glass = LocalCyberGlass.current
 
-    if (browserState.isMultiSelectActive) {
+    if (browserState.isMultiSelectActive && activeDestination == AppDestination.BROWSER) {
         TopAppBar(
             title = {
                 Text(
@@ -132,7 +136,7 @@ fun AppTopAppBar(
     } else {
         TopAppBar(
             title = {
-                if (browserState.isSearchActive) {
+                if (browserState.isSearchActive && activeDestination == AppDestination.BROWSER) {
                     OutlinedTextField(
                         value = browserState.searchQuery,
                         onValueChange = onUpdateSearchQuery,
@@ -171,7 +175,7 @@ fun AppTopAppBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "OFFLINE FILE & USB SUITE",
+                                text = "FILES • OTG • MEDIA v3.0",
                                 style = TelemetryMonoSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -235,20 +239,38 @@ fun AppTopAppBar(
                     ) {
                         Icon(CyberIcons.SortLines, contentDescription = "Sort files", modifier = Modifier.size(22.dp))
                     }
+                } else {
+                    // Quick header shortcuts for Music/Video Hub & Clean/Power Tools
+                    IconButton(
+                        onClick = onNavigateMediaHub,
+                        modifier = Modifier
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("header_media_hub_button")
+                    ) {
+                        Icon(
+                            imageVector = CyberIcons.AudioFile,
+                            contentDescription = "Music & Video Player Hub",
+                            tint = if (activeDestination == AppDestination.MEDIA_HUB) MaterialTheme.colorScheme.primary
+                            else CategoryAudioTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onNavigateCleanTools,
+                        modifier = Modifier
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("header_clean_tools_button")
+                    ) {
+                        Icon(
+                            imageVector = CyberIcons.SplitPane,
+                            contentDescription = "Clean & Power Tools",
+                            tint = if (activeDestination == AppDestination.CLEAN_TOOLS) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
-                IconButton(
-                    onClick = onOpenAppearanceSheet,
-                    modifier = Modifier
-                        .tvFocusOutline(RoundedCornerShape(24.dp))
-                        .testTag("cycle_theme_button")
-                ) {
-                    Icon(
-                        imageVector = CyberIcons.Palette,
-                        contentDescription = "Appearance & theme settings (${preferences.themeMode.label})",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+
                 Box {
                     IconButton(
                         onClick = { onSetShowOverflowMenu(true) },
@@ -262,6 +284,31 @@ fun AppTopAppBar(
                         expanded = showOverflowMenu,
                         onDismissRequest = { onSetShowOverflowMenu(false) }
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Music & Video Hub") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onNavigateMediaHub()
+                            },
+                            modifier = Modifier.testTag("overflow_media_hub_item")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Clean & Power Tools") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onNavigateCleanTools()
+                            },
+                            modifier = Modifier.testTag("overflow_clean_tools_item")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Settings") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onNavigateSettings()
+                            },
+                            modifier = Modifier.testTag("overflow_settings_item")
+                        )
+                        HorizontalDivider()
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -336,7 +383,7 @@ fun AppTopAppBar(
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text("Appearance & Workspace…") },
+                            text = { Text("Appearance & Theme…") },
                             onClick = {
                                 onSetShowOverflowMenu(false)
                                 onOpenAppearanceSheet()
@@ -356,30 +403,71 @@ fun AppTopAppBar(
 fun AppAdaptiveNavigationRail(
     activeDestination: AppDestination,
     activeTab: WorkspaceTab,
-    showDualPane: Boolean,
-    onNavigateHome: () -> Unit,
-    onNavigateCleanTools: () -> Unit,
+    onNavigateBrowse: () -> Unit,
+    onNavigateStorage: () -> Unit,
+    onNavigateUsbOtg: () -> Unit,
+    onNavigateCloud: () -> Unit,
     onNavigateMediaHub: () -> Unit,
+    onNavigateCleanTools: () -> Unit,
     onNavigateSettings: () -> Unit
 ) {
     val glass = LocalCyberGlass.current
-    val isBrowseSection = activeDestination == AppDestination.HOME ||
-        activeDestination == AppDestination.BROWSER ||
-        activeDestination == AppDestination.DUAL_PANE
+    val isBrowseSelected = activeDestination == AppDestination.HOME ||
+        activeDestination == AppDestination.CATEGORY_BROWSER
+    val isStorageSelected = activeDestination == AppDestination.BROWSER &&
+        activeTab == WorkspaceTab.LOCAL_STORAGE
+    val isUsbSelected = activeDestination == AppDestination.BROWSER &&
+        activeTab == WorkspaceTab.OTG_DRIVE
 
     NavigationRail(
         containerColor = glass.glassSurfaceElevated,
         windowInsets = WindowInsets.safeDrawing
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         NavigationRailItem(
-            selected = isBrowseSection,
-            onClick = onNavigateHome,
+            selected = isBrowseSelected,
+            onClick = onNavigateBrowse,
             icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Browse", modifier = Modifier.size(21.dp)) },
             label = { Text("Browse", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
                 .testTag("rail_tab_home")
+        )
+        NavigationRailItem(
+            selected = isStorageSelected,
+            onClick = onNavigateStorage,
+            icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Storage", modifier = Modifier.size(21.dp)) },
+            label = { Text("Storage", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_storage")
+        )
+        NavigationRailItem(
+            selected = isUsbSelected,
+            onClick = onNavigateUsbOtg,
+            icon = { Icon(CyberIcons.Usb, contentDescription = "USB OTG", modifier = Modifier.size(21.dp)) },
+            label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_usb")
+        )
+        NavigationRailItem(
+            selected = activeDestination == AppDestination.CLOUD_OTHER,
+            onClick = onNavigateCloud,
+            icon = { Icon(CyberIcons.CloudDrive, contentDescription = "Cloud & Other", modifier = Modifier.size(21.dp)) },
+            label = { Text("Cloud", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_cloud")
+        )
+        NavigationRailItem(
+            selected = activeDestination == AppDestination.MEDIA_HUB,
+            onClick = onNavigateMediaHub,
+            icon = { Icon(CyberIcons.AudioFile, contentDescription = "Music & Video", modifier = Modifier.size(21.dp)) },
+            label = { Text("Media", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_media")
         )
         NavigationRailItem(
             selected = activeDestination == AppDestination.CLEAN_TOOLS,
@@ -389,15 +477,6 @@ fun AppAdaptiveNavigationRail(
             modifier = Modifier
                 .tvFocusOutline()
                 .testTag("rail_tab_tools")
-        )
-        NavigationRailItem(
-            selected = activeDestination == AppDestination.MEDIA_HUB,
-            onClick = onNavigateMediaHub,
-            icon = { Icon(CyberIcons.VideoFile, contentDescription = "Media Hub", modifier = Modifier.size(21.dp)) },
-            label = { Text("Media", style = MaterialTheme.typography.labelMedium) },
-            modifier = Modifier
-                .tvFocusOutline()
-                .testTag("rail_tab_media")
         )
         NavigationRailItem(
             selected = activeDestination == AppDestination.SETTINGS,
@@ -415,24 +494,26 @@ fun AppAdaptiveNavigationRail(
 fun AppAdaptiveNavigationBar(
     activeDestination: AppDestination,
     activeTab: WorkspaceTab,
-    showDualPane: Boolean,
-    onNavigateHome: () -> Unit,
-    onNavigateCleanTools: () -> Unit,
-    onNavigateMediaHub: () -> Unit,
-    onNavigateSettings: () -> Unit
+    onNavigateBrowse: () -> Unit,
+    onNavigateStorage: () -> Unit,
+    onNavigateUsbOtg: () -> Unit,
+    onNavigateCloud: () -> Unit
 ) {
     val glass = LocalCyberGlass.current
-    val isBrowseSection = activeDestination == AppDestination.HOME ||
-        activeDestination == AppDestination.BROWSER ||
-        activeDestination == AppDestination.DUAL_PANE
+    val isBrowseSelected = activeDestination == AppDestination.HOME ||
+        activeDestination == AppDestination.CATEGORY_BROWSER
+    val isStorageSelected = activeDestination == AppDestination.BROWSER &&
+        activeTab == WorkspaceTab.LOCAL_STORAGE
+    val isUsbSelected = activeDestination == AppDestination.BROWSER &&
+        activeTab == WorkspaceTab.OTG_DRIVE
 
     NavigationBar(
         containerColor = glass.glassSurfaceElevated,
         windowInsets = WindowInsets.navigationBars
     ) {
         NavigationBarItem(
-            selected = isBrowseSection,
-            onClick = onNavigateHome,
+            selected = isBrowseSelected,
+            onClick = onNavigateBrowse,
             icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Browse", modifier = Modifier.size(21.dp)) },
             label = { Text("Browse", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
@@ -440,31 +521,31 @@ fun AppAdaptiveNavigationBar(
                 .testTag("nav_tab_home")
         )
         NavigationBarItem(
-            selected = activeDestination == AppDestination.CLEAN_TOOLS,
-            onClick = onNavigateCleanTools,
-            icon = { Icon(CyberIcons.SplitPane, contentDescription = "Clean & Tools", modifier = Modifier.size(21.dp)) },
-            label = { Text("Tools", style = MaterialTheme.typography.labelMedium) },
+            selected = isStorageSelected,
+            onClick = onNavigateStorage,
+            icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Internal Storage", modifier = Modifier.size(21.dp)) },
+            label = { Text("Storage", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
-                .testTag("nav_tab_tools")
+                .testTag("nav_tab_storage")
         )
         NavigationBarItem(
-            selected = activeDestination == AppDestination.MEDIA_HUB,
-            onClick = onNavigateMediaHub,
-            icon = { Icon(CyberIcons.VideoFile, contentDescription = "Media Hub", modifier = Modifier.size(21.dp)) },
-            label = { Text("Media", style = MaterialTheme.typography.labelMedium) },
+            selected = isUsbSelected,
+            onClick = onNavigateUsbOtg,
+            icon = { Icon(CyberIcons.Usb, contentDescription = "Connected USB OTG", modifier = Modifier.size(21.dp)) },
+            label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
-                .testTag("nav_tab_media")
+                .testTag("nav_tab_usb")
         )
         NavigationBarItem(
-            selected = activeDestination == AppDestination.SETTINGS,
-            onClick = onNavigateSettings,
-            icon = { Icon(CyberIcons.Palette, contentDescription = "Settings", modifier = Modifier.size(21.dp)) },
-            label = { Text("Settings", style = MaterialTheme.typography.labelMedium) },
+            selected = activeDestination == AppDestination.CLOUD_OTHER,
+            onClick = onNavigateCloud,
+            icon = { Icon(CyberIcons.CloudDrive, contentDescription = "Cloud & Other", modifier = Modifier.size(21.dp)) },
+            label = { Text("Cloud", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
-                .testTag("nav_tab_settings")
+                .testTag("nav_tab_cloud")
         )
     }
 }

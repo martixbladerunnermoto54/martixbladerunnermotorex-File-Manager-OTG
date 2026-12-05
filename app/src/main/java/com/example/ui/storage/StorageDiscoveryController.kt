@@ -246,6 +246,21 @@ class StorageDiscoveryController(
         }
     }
 
+    fun remountNtfsWritable(deviceId: Int, partitionIndex: Int) {
+        scope.launch {
+            usbBlockEngine.remountPartitionWritable(deviceId, partitionIndex).fold(
+                onSuccess = { summary ->
+                    onNotice("NTFS READ/WRITE ENABLED: ${summary.displayName} (dirty flag cleared & synced)")
+                    onRefreshActiveDirectory()
+                    onUsbStateChanged()
+                },
+                onFailure = { err ->
+                    onNotice("Unable to enable NTFS Read/Write: ${err.message ?: "Drive may be write-protected"}")
+                }
+            )
+        }
+    }
+
     fun safelyEjectUsbDevice(deviceId: Int) {
         scope.launch {
             usbBlockEngine.ejectDevice(deviceId).fold(

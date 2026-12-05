@@ -3,11 +3,11 @@ package com.example.ui.media
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.os.Build
 import android.util.Rational
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -15,28 +15,35 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,9 +61,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -64,86 +80,188 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.compat.PlatformCompat
+import com.example.data.media.EmbeddedSubtitleTrackOption
 import com.example.data.media.MediaPlaybackUiState
 import com.example.data.media.VideoAspectMode
 import com.example.data.media.formatMediaDuration
 import com.example.ui.components.tvFocusOutline
 import com.example.ui.theme.TelemetryMonoSmall
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private enum class VideoToolPanel {
+    NONE,
+    ZOOM_DISPLAY,
+    TRACKS_SUBTITLES,
+    PLAYBACK_TIMER
+}
+
 /**
- * Full-screen hardware-accelerated offline Video Player:
- * - Direct playback from Local Storage, SAF, and USB OTG streams
- * - Left-edge brightness swipe, right-edge volume swipe, horizontal/double-tap seek
- * - Playback speed (0.25x–4.0x), aspect ratio modes, audio track switcher, .srt/.vtt/.ass subtitles
- * - Screen lock, Android 8+ Picture-in-Picture (PiP), TV D-pad controls, and external-player fallback
+ * BladeRunner OTG v3.0 Full-Featured VLC / KMPlayer-Inspired Offline Video Player.
+ *
+ * Features:
+ * - Full HD / 4K Media3 ExoPlayer playback directly from Internal Storage, MediaStore, Cloud/SAF, and USB OTG
+ * - GPU-accelerated Zoom In, Zoom Out, Pinch-to-Zoom & Pan (50%–400%), Default / Original (1:1) Resolution,
+ *   Centered View, Fit to Screen, Crop to Fill, and Stretch modes
+ * - Multi-audio track switcher, embedded subtitle tracks & external .srt/.vtt/.ass files with size & sync offset
+ * - Playback speed (0.25x–4.0x), Loop/Repeat (Off/Video/Folder), Sleep Timer, PiP, Background Audio Play,
+ *   Screen Lock, Orientation toggle, Touch Gestures (Brightness/Volume/Seek/Double-Tap), & Android TV D-pad support
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UniversalVideoPlayerOverlay(
     state: MediaPlaybackUiState,
     doubleTapSeekSeconds: Int,
-    subtitleFontScale: Float,
-    onAttachSurface: (SurfaceHolder) -> Unit,
-    onDetachSurface: () -> Unit,
+    onAttachTextureView: (TextureView) -> Unit,
+    onDetachTextureView: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSeekBy: (Long) -> Unit,
+    onNextVideo: () -> Unit,
+    onPreviousVideo: () -> Unit,
     onSelectSpeed: (Float) -> Unit,
+    onSelectAspectMode: (VideoAspectMode) -> Unit,
     onCycleAspectMode: () -> Unit,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    onPinchTransform: (Float, Float, Float) -> Unit,
+    onResetZoom: () -> Unit,
+    onCycleRepeatMode: () -> Unit,
+    onSelectSleepTimerMinutes: (Int) -> Unit,
+    onToggleBackgroundPlay: () -> Unit,
+    onSwitchToBackgroundAudio: () -> Unit,
     onToggleLock: () -> Unit,
     onSelectAudioTrack: (Int) -> Unit,
+    onSelectEmbeddedSubtitle: (EmbeddedSubtitleTrackOption?) -> Unit,
     onPickSubtitleFile: () -> Unit,
+    onAdjustSubtitleSync: (Long) -> Unit,
+    onResetSubtitleSync: () -> Unit,
+    onChangeSubtitleSize: (Float) -> Unit,
     onClearSubtitles: () -> Unit,
     onOpenExternalFallback: () -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val density = LocalDensity.current
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
-    var showAdvancedBar by remember { mutableStateOf(false) }
+    var activePanel by remember { mutableStateOf(VideoToolPanel.NONE) }
     var gestureHudText by remember { mutableStateOf<String?>(null) }
+    var isLandscapeForced by remember { mutableStateOf(false) }
     var brightnessLevel by remember {
         mutableFloatStateOf(
-            activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f } ?: 0.6f
+            activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f } ?: 0.65f
         )
     }
 
-    BackHandler(onBack = onClose)
+    // Auto-hide gesture HUD pill smoothly after 1.1s
+    LaunchedEffect(gestureHudText) {
+        if (gestureHudText != null) {
+            delay(1100L)
+            gestureHudText = null
+        }
+    }
+
+    // Auto-hide controls after 4.5s while playing (when no tool panel is open)
+    LaunchedEffect(controlsVisible, state.isVideoPlaying, activePanel) {
+        if (controlsVisible && state.isVideoPlaying && activePanel == VideoToolPanel.NONE) {
+            delay(4500L)
+            controlsVisible = false
+        }
+    }
+
+    BackHandler {
+        when {
+            activePanel != VideoToolPanel.NONE -> activePanel = VideoToolPanel.NONE
+            else -> onClose()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
-            onDetachSurface()
+            if (isLandscapeForced) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            onDetachTextureView()
         }
     }
 
-    val videoAspectRatio = remember(state.videoWidth, state.videoHeight, state.videoAspectMode) {
-        val natural = if (state.videoWidth > 0 && state.videoHeight > 0) {
-            state.videoWidth.toFloat() / state.videoHeight.toFloat()
-        } else {
-            16f / 9f
-        }
-        when (state.videoAspectMode) {
-            VideoAspectMode.FIT, VideoAspectMode.ORIGINAL_100 -> natural.coerceIn(0.5f, 3.0f)
-            VideoAspectMode.FILL -> 16f / 9f
-            VideoAspectMode.STRETCH -> 0f // signals fillMaxSize
-        }
-    }
-
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .clipToBounds()
             .testTag("universal_video_player_overlay")
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (keyEvent.key) {
+                    Key.MediaPlayPause, Key.Spacebar -> {
+                        onTogglePlayPause()
+                        controlsVisible = true
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        if (!controlsVisible) {
+                            onSeekBy(-(doubleTapSeekSeconds * 1000L))
+                            gestureHudText = "-${doubleTapSeekSeconds}s"
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionRight -> {
+                        if (!controlsVisible) {
+                            onSeekBy(doubleTapSeekSeconds * 1000L)
+                            gestureHudText = "+${doubleTapSeekSeconds}s"
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionUp, Key.DirectionDown -> {
+                        if (!controlsVisible) {
+                            controlsVisible = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.MediaNext -> {
+                        onNextVideo()
+                        true
+                    }
+                    Key.MediaPrevious -> {
+                        onPreviousVideo()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            // Two-finger Pinch-to-Zoom & Drag-to-Pan
+            .pointerInput(state.isVideoControlsLocked) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    if (state.isVideoControlsLocked) return@detectTransformGestures
+                    if (abs(zoom - 1f) > 0.005f || state.videoZoomScale > 1.02f) {
+                        onPinchTransform(zoom, pan.x, pan.y)
+                        val pct = ((state.videoZoomScale * zoom).coerceIn(0.5f, 4.0f) * 100f).roundToInt()
+                        gestureHudText = "Zoom $pct%"
+                    }
+                }
+            }
+            // Tap & Double-Tap Seek
             .pointerInput(state.isVideoControlsLocked, doubleTapSeekSeconds) {
                 detectTapGestures(
                     onTap = {
-                        controlsVisible = !controlsVisible
+                        if (activePanel != VideoToolPanel.NONE) {
+                            activePanel = VideoToolPanel.NONE
+                        } else {
+                            controlsVisible = !controlsVisible
+                        }
                     },
                     onDoubleTap = { offset ->
                         if (!state.isVideoControlsLocked) {
@@ -159,19 +277,18 @@ fun UniversalVideoPlayerOverlay(
                     }
                 )
             }
-            .pointerInput(state.isVideoControlsLocked) {
+            // Single-finger Brightness / Volume / Horizontal Seek (when not zoomed)
+            .pointerInput(state.isVideoControlsLocked, state.videoZoomScale) {
                 detectDragGestures(
-                    onDragEnd = { gestureHudText = null },
-                    onDragCancel = { gestureHudText = null },
                     onDrag = { change, dragAmount ->
-                        if (state.isVideoControlsLocked) return@detectDragGestures
+                        if (state.isVideoControlsLocked || state.videoZoomScale > 1.05f) return@detectDragGestures
                         val dx = dragAmount.x
                         val dy = dragAmount.y
-                        if (abs(dx) > abs(dy) * 1.3f) {
-                            val seekDelta = (dx * 120f).toLong()
+                        if (abs(dx) > abs(dy) * 1.35f) {
+                            val seekDelta = (dx * 110f).toLong()
                             onSeekBy(seekDelta)
                             gestureHudText = formatMediaDuration((state.videoPositionMs + seekDelta).coerceAtLeast(0L))
-                        } else if (abs(dy) > 2f) {
+                        } else if (abs(dy) > 2.5f) {
                             val isLeftHalf = change.position.x < size.width / 2f
                             if (isLeftHalf) {
                                 brightnessLevel = (brightnessLevel - dy / 500f).coerceIn(0.05f, 1.0f)
@@ -196,57 +313,110 @@ fun UniversalVideoPlayerOverlay(
                 )
             }
     ) {
-        // Video Surface
-        val surfaceModifier = if (videoAspectRatio > 0f) {
-            Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .aspectRatio(videoAspectRatio)
-        } else {
-            Modifier.fillMaxSize()
+        val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val natW = if (state.videoWidth > 0) state.videoWidth.toFloat() else 16f
+        val natH = if (state.videoHeight > 0) state.videoHeight.toFloat() else 9f
+        val videoRatio = (natW / natH).coerceIn(0.35f, 3.5f)
+        val containerRatio = containerW / containerH
+
+        val (targetWpx, targetHpx) = remember(
+            containerW,
+            containerH,
+            state.videoWidth,
+            state.videoHeight,
+            state.videoAspectMode
+        ) {
+            when (state.videoAspectMode) {
+                VideoAspectMode.FIT -> {
+                    if (videoRatio > containerRatio) {
+                        containerW to (containerW / videoRatio)
+                    } else {
+                        (containerH * videoRatio) to containerH
+                    }
+                }
+                VideoAspectMode.FILL -> {
+                    if (videoRatio > containerRatio) {
+                        (containerH * videoRatio) to containerH
+                    } else {
+                        containerW to (containerW / videoRatio)
+                    }
+                }
+                VideoAspectMode.ORIGINAL_100 -> {
+                    if (state.videoWidth > 0 && state.videoHeight > 0) {
+                        state.videoWidth.toFloat() to state.videoHeight.toFloat()
+                    } else {
+                        (containerW * 0.75f) to (containerW * 0.75f / videoRatio)
+                    }
+                }
+                VideoAspectMode.CENTERED -> {
+                    val fitW = if (videoRatio > containerRatio) containerW else containerH * videoRatio
+                    val fitH = if (videoRatio > containerRatio) containerW / videoRatio else containerH
+                    (fitW * 0.85f) to (fitH * 0.85f)
+                }
+                VideoAspectMode.STRETCH -> {
+                    containerW to containerH
+                }
+            }
         }
 
+        val surfaceWdp = with(density) { targetWpx.toDp() }
+        val surfaceHdp = with(density) { targetHpx.toDp() }
+
+        // Transform-capable TextureView for smooth Pinch-to-Zoom, Zoom +/-, Original 1:1, Centered, Fit & Crop
         AndroidView(
             factory = { ctx ->
-                SurfaceView(ctx).apply {
+                TextureView(ctx).apply {
                     keepScreenOn = true
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            onAttachSurface(holder)
-                        }
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            onDetachSurface()
-                        }
-                    })
+                    onAttachTextureView(this)
                 }
             },
-            modifier = surfaceModifier
+            update = { view ->
+                view.keepScreenOn = state.isVideoPlaying
+            },
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(width = surfaceWdp, height = surfaceHdp)
+                .graphicsLayer {
+                    scaleX = state.videoZoomScale
+                    scaleY = state.videoZoomScale
+                    translationX = state.videoPanX
+                    translationY = state.videoPanY
+                }
+                .testTag("video_texture_surface")
         )
 
-        // Active Subtitle Overlay (.srt / .vtt / .ass)
+        // Buffering Indicator
+        if (state.isVideoBuffering && state.videoErrorMessage == null) {
+            CircularProgressIndicator(
+                color = Color.White,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // Active Subtitle Overlay (Embedded Media3 Cues OR External .srt/.vtt/.ass with Sync Offset)
         if (state.activeSubtitleText.isNotBlank()) {
             Surface(
-                color = Color.Black.copy(alpha = 0.72f),
+                color = Color.Black.copy(alpha = 0.74f),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 24.dp, vertical = if (controlsVisible) 136.dp else 36.dp)
+                    .padding(horizontal = 24.dp, vertical = if (controlsVisible) 156.dp else 32.dp)
             ) {
                 Text(
                     text = state.activeSubtitleText,
                     color = Color.White,
-                    fontSize = (16f * subtitleFontScale.coerceIn(0.8f, 1.6f)).sp,
+                    fontSize = (16f * state.subtitleSizeMultiplier.coerceIn(0.7f, 2.0f)).sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
 
-        // Gesture HUD Pill (Brightness / Volume / Seek)
+        // Gesture / Zoom HUD Pill
         gestureHudText?.let { hud ->
             Surface(
-                color = Color.Black.copy(alpha = 0.78f),
+                color = Color.Black.copy(alpha = 0.80f),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.align(Alignment.Center)
             ) {
@@ -255,15 +425,15 @@ fun UniversalVideoPlayerOverlay(
                     color = Color.White,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
             }
         }
 
-        // Error & External Player Fallback Card
+        // Error & External Fallback Card
         state.videoErrorMessage?.let { err ->
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -275,7 +445,7 @@ fun UniversalVideoPlayerOverlay(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Hardware Decoder Notice",
+                        text = "Video Playback Notice",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -313,7 +483,7 @@ fun UniversalVideoPlayerOverlay(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.62f))
+                        .background(Color.Black.copy(alpha = 0.68f))
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -333,31 +503,48 @@ fun UniversalVideoPlayerOverlay(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val resLabel = if (state.videoWidth > 0 && state.videoHeight > 0) {
+                            "${state.videoWidth}×${state.videoHeight}"
+                        } else {
+                            "HD"
+                        }
+                        val zoomPct = (state.videoZoomScale * 100f).roundToInt()
                         Text(
-                            text = "${state.activeVideoNode?.nodeSource?.label ?: "Local"} • ${state.videoSpeed}x • ${state.videoAspectMode.label}",
-                            color = Color.White.copy(alpha = 0.78f),
-                            style = TelemetryMonoSmall
+                            text = "$resLabel • ${state.videoAspectMode.label} • $zoomPct% • ${state.videoSpeed}x",
+                            color = Color.White.copy(alpha = 0.80f),
+                            style = TelemetryMonoSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (!state.isVideoControlsLocked && PlatformCompat.supportsPictureInPicture() && activity != null) {
-                        FilledTonalButton(
-                            onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    runCatching {
-                                        val ratio = if (state.videoWidth > 0 && state.videoHeight > 0) {
-                                            Rational(state.videoWidth, state.videoHeight)
-                                        } else {
-                                            Rational(16, 9)
-                                        }
-                                        activity.enterPictureInPictureMode(
-                                            PictureInPictureParams.Builder().setAspectRatio(ratio).build()
-                                        )
-                                    }
-                                }
-                            },
-                            modifier = Modifier.tvFocusOutline().testTag("video_pip_button")
+                    if (!state.isVideoControlsLocked) {
+                        // Background Audio Play Shortcut
+                        OutlinedButton(
+                            onClick = onSwitchToBackgroundAudio,
+                            modifier = Modifier.tvFocusOutline().testTag("video_bg_play_button")
                         ) {
-                            Text("PiP")
+                            Text("Bg Play", color = Color.White, style = TelemetryMonoSmall)
+                        }
+                        if (PlatformCompat.supportsPictureInPicture() && activity != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        runCatching {
+                                            val ratio = if (state.videoWidth > 0 && state.videoHeight > 0) {
+                                                Rational(state.videoWidth, state.videoHeight)
+                                            } else {
+                                                Rational(16, 9)
+                                            }
+                                            activity.enterPictureInPictureMode(
+                                                PictureInPictureParams.Builder().setAspectRatio(ratio).build()
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.tvFocusOutline().testTag("video_pip_button")
+                            ) {
+                                Text("PiP")
+                            }
                         }
                     }
                     IconButton(
@@ -378,49 +565,287 @@ fun UniversalVideoPlayerOverlay(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.72f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (showAdvancedBar) {
-                            Text("SPEED", color = Color.White.copy(alpha = 0.8f), style = TelemetryMonoSmall)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(0.25f, 0.5f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 4.0f).forEach { spd ->
-                                    FilterChip(
-                                        selected = abs(state.videoSpeed - spd) < 0.01f,
-                                        onClick = { onSelectSpeed(spd) },
-                                        label = { Text("${spd}x") },
-                                        modifier = Modifier.tvFocusOutline()
-                                    )
-                                }
-                            }
-                            if (state.videoAudioTracks.size > 1) {
-                                Text("AUDIO TRACKS", color = Color.White.copy(alpha = 0.8f), style = TelemetryMonoSmall)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    state.videoAudioTracks.forEach { track ->
-                                        FilterChip(
-                                            selected = state.selectedVideoAudioTrackIndex == track.trackIndex,
-                                            onClick = { onSelectAudioTrack(track.trackIndex) },
-                                            label = { Text(track.label) },
-                                            modifier = Modifier.tvFocusOutline()
-                                        )
+                        // Expandable Tool Panels (Zoom & Display | Tracks & Subtitles | Speed, Loop & Timer)
+                        if (activePanel != VideoToolPanel.NONE) {
+                            Surface(
+                                color = Color(0xFF141820).copy(alpha = 0.95f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    when (activePanel) {
+                                        VideoToolPanel.ZOOM_DISPLAY -> {
+                                            Text(
+                                                "ZOOM & RESOLUTION (${(state.videoZoomScale * 100f).roundToInt()}%)",
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                style = TelemetryMonoSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        onZoomOut()
+                                                        gestureHudText = "Zoom ${((state.videoZoomScale - 0.15f).coerceIn(0.5f, 4f) * 100f).roundToInt()}%"
+                                                    },
+                                                    modifier = Modifier.weight(1f).tvFocusOutline().testTag("video_zoom_out_btn")
+                                                ) {
+                                                    Text("Zoom -")
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        onResetZoom()
+                                                        gestureHudText = "Zoom 100%"
+                                                    },
+                                                    modifier = Modifier.weight(1f).tvFocusOutline().testTag("video_zoom_reset_btn")
+                                                ) {
+                                                    Text("100%", color = Color.White)
+                                                }
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        onZoomIn()
+                                                        gestureHudText = "Zoom ${((state.videoZoomScale + 0.15f).coerceIn(0.5f, 4f) * 100f).roundToInt()}%"
+                                                    },
+                                                    modifier = Modifier.weight(1f).tvFocusOutline().testTag("video_zoom_in_btn")
+                                                ) {
+                                                    Text("Zoom +")
+                                                }
+                                            }
+                                            Text(
+                                                "DISPLAY MODE",
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                style = TelemetryMonoSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                VideoAspectMode.entries.forEach { mode ->
+                                                    FilterChip(
+                                                        selected = state.videoAspectMode == mode,
+                                                        onClick = {
+                                                            onSelectAspectMode(mode)
+                                                            gestureHudText = mode.label
+                                                        },
+                                                        label = { Text(mode.label) },
+                                                        modifier = Modifier.tvFocusOutline().testTag("video_mode_${mode.name.lowercase()}")
+                                                    )
+                                                }
+                                                if (activity != null) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            isLandscapeForced = !isLandscapeForced
+                                                            activity.requestedOrientation = if (isLandscapeForced) {
+                                                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                            } else {
+                                                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                                            }
+                                                        },
+                                                        modifier = Modifier.tvFocusOutline()
+                                                    ) {
+                                                        Text(if (isLandscapeForced) "Auto Rotate" else "Landscape", color = Color.White)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        VideoToolPanel.TRACKS_SUBTITLES -> {
+                                            Text(
+                                                "AUDIO TRACKS (${state.videoAudioTracks.size})",
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                style = TelemetryMonoSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            if (state.videoAudioTracks.isEmpty()) {
+                                                Text(
+                                                    "Default audio stream active",
+                                                    color = Color.White.copy(alpha = 0.65f),
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            } else {
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    state.videoAudioTracks.forEachIndexed { idx, track ->
+                                                        FilterChip(
+                                                            selected = state.selectedVideoAudioTrackIndex == idx,
+                                                            onClick = { onSelectAudioTrack(idx) },
+                                                            label = { Text(track.label) },
+                                                            modifier = Modifier.tvFocusOutline()
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+                                            Text(
+                                                "SUBTITLES (${state.subtitleLabel ?: "Off"})",
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                style = TelemetryMonoSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            if (state.embeddedSubtitleTracks.isNotEmpty()) {
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    FilterChip(
+                                                        selected = state.selectedEmbeddedSubtitleGroup == -1 && state.subtitleCues.isEmpty(),
+                                                        onClick = { onSelectEmbeddedSubtitle(null) },
+                                                        label = { Text("Off") },
+                                                        modifier = Modifier.tvFocusOutline()
+                                                    )
+                                                    state.embeddedSubtitleTracks.forEach { sub ->
+                                                        FilterChip(
+                                                            selected = state.selectedEmbeddedSubtitleGroup == sub.groupIndex,
+                                                            onClick = { onSelectEmbeddedSubtitle(sub) },
+                                                            label = { Text(sub.label) },
+                                                            modifier = Modifier.tvFocusOutline()
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                FilledTonalButton(
+                                                    onClick = onPickSubtitleFile,
+                                                    modifier = Modifier.tvFocusOutline().testTag("video_load_subtitle_btn")
+                                                ) {
+                                                    Text("Load .SRT/.VTT/.ASS")
+                                                }
+                                                if (state.subtitleCues.isNotEmpty() || state.selectedEmbeddedSubtitleGroup >= 0) {
+                                                    OutlinedButton(onClick = onClearSubtitles) {
+                                                        Text("Off", color = Color.White)
+                                                    }
+                                                }
+                                            }
+                                            // Subtitle Size Slider
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    "Size ${(state.subtitleSizeMultiplier * 100f).roundToInt()}%",
+                                                    color = Color.White,
+                                                    style = TelemetryMonoSmall
+                                                )
+                                                Slider(
+                                                    value = state.subtitleSizeMultiplier,
+                                                    onValueChange = onChangeSubtitleSize,
+                                                    valueRange = 0.7f..2.0f,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                            // Subtitle Sync Offset (-5.0s to +5.0s)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    "Sync ${if (state.subtitleSyncOffsetMs >= 0) "+" else ""}${state.subtitleSyncOffsetMs}ms",
+                                                    color = Color.White,
+                                                    style = TelemetryMonoSmall,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                OutlinedButton(
+                                                    onClick = { onAdjustSubtitleSync(-100L) },
+                                                    modifier = Modifier.tvFocusOutline().testTag("video_sub_sync_minus_btn")
+                                                ) {
+                                                    Text("-0.1s", color = Color.White)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = onResetSubtitleSync,
+                                                    modifier = Modifier.tvFocusOutline()
+                                                ) {
+                                                    Text("0", color = Color.White)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onAdjustSubtitleSync(100L) },
+                                                    modifier = Modifier.tvFocusOutline().testTag("video_sub_sync_plus_btn")
+                                                ) {
+                                                    Text("+0.1s", color = Color.White)
+                                                }
+                                            }
+                                        }
+
+                                        VideoToolPanel.PLAYBACK_TIMER -> {
+                                            Text(
+                                                "PLAYBACK SPEED",
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                style = TelemetryMonoSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 4.0f).forEach { spd ->
+                                                    FilterChip(
+                                                        selected = abs(state.videoSpeed - spd) < 0.01f,
+                                                        onClick = { onSelectSpeed(spd) },
+                                                        label = { Text("${spd}x") },
+                                                        modifier = Modifier.tvFocusOutline()
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = if (state.videoSleepTimerRemainingSec > 0) {
+                                                    "SLEEP TIMER (${state.videoSleepTimerRemainingSec / 60}m ${state.videoSleepTimerRemainingSec % 60}s left)"
+                                                } else {
+                                                    "LOOP, SLEEP TIMER & BACKGROUND"
+                                                },
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                style = TelemetryMonoSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                FilterChip(
+                                                    selected = state.videoRepeatMode.ordinal > 0,
+                                                    onClick = onCycleRepeatMode,
+                                                    label = { Text(state.videoRepeatMode.label) },
+                                                    modifier = Modifier.tvFocusOutline().testTag("video_loop_btn")
+                                                )
+                                                FilterChip(
+                                                    selected = state.videoBackgroundPlayEnabled,
+                                                    onClick = onToggleBackgroundPlay,
+                                                    label = { Text("Keep Audio on Minimize") },
+                                                    modifier = Modifier.tvFocusOutline()
+                                                )
+                                                listOf(0 to "Timer Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (mins, label) ->
+                                                    FilterChip(
+                                                        selected = (mins == 0 && state.videoSleepTimerRemainingSec == 0) ||
+                                                            (mins > 0 && state.videoSleepTimerRemainingSec in ((mins - 1) * 60 + 1)..(mins * 60)),
+                                                        onClick = { onSelectSleepTimerMinutes(mins) },
+                                                        label = { Text(label) },
+                                                        modifier = Modifier.tvFocusOutline()
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = onOpenExternalFallback,
+                                                    modifier = Modifier.tvFocusOutline()
+                                                ) {
+                                                    Text("External App", color = Color.White)
+                                                }
+                                            }
+                                        }
+
+                                        VideoToolPanel.NONE -> Unit
                                     }
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = onPickSubtitleFile,
-                                    modifier = Modifier.tvFocusOutline()
-                                ) {
-                                    Text(state.subtitleLabel?.let { "Sub: $it" } ?: "Load .SRT/.VTT/.ASS")
-                                }
-                                if (state.subtitleCues.isNotEmpty()) {
-                                    OutlinedButton(onClick = onClearSubtitles) { Text("Clear Sub") }
-                                }
-                                OutlinedButton(onClick = onOpenExternalFallback) { Text("External") }
-                            }
                         }
 
+                        // Timeline Seek Bar
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -449,12 +874,24 @@ fun UniversalVideoPlayerOverlay(
                             )
                         }
 
+                        // Primary Transport Bar
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (state.videoQueue.size > 1) {
+                                    OutlinedButton(
+                                        onClick = onPreviousVideo,
+                                        modifier = Modifier.tvFocusOutline()
+                                    ) {
+                                        Text("Prev", color = Color.White)
+                                    }
+                                }
                                 FilledTonalButton(
                                     onClick = { onSeekBy(-(doubleTapSeekSeconds * 1000L)) },
                                     modifier = Modifier.tvFocusOutline()
@@ -466,6 +903,7 @@ fun UniversalVideoPlayerOverlay(
                                     modifier = Modifier.tvFocusOutline().testTag("video_play_pause_btn")
                                 ) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(2.dp))
                                     Text(if (state.isVideoPlaying) "Pause" else "Play")
                                 }
                                 FilledTonalButton(
@@ -474,21 +912,68 @@ fun UniversalVideoPlayerOverlay(
                                 ) {
                                     Text("+${doubleTapSeekSeconds}s")
                                 }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = onCycleAspectMode,
-                                    modifier = Modifier.tvFocusOutline()
-                                ) {
-                                    Text(state.videoAspectMode.label, color = Color.White)
-                                }
-                                OutlinedButton(
-                                    onClick = { showAdvancedBar = !showAdvancedBar },
-                                    modifier = Modifier.tvFocusOutline().testTag("video_more_controls_btn")
-                                ) {
-                                    Text(if (showAdvancedBar) "Less" else "Tools", color = Color.White)
+                                if (state.videoQueue.size > 1) {
+                                    OutlinedButton(
+                                        onClick = onNextVideo,
+                                        modifier = Modifier.tvFocusOutline()
+                                    ) {
+                                        Text("Next", color = Color.White)
+                                    }
                                 }
                             }
+                        }
+
+                        // Quick VLC/KMPlayer Action Strip (Zoom / Aspect / Subtitles & Audio / Speed & Timer)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = activePanel == VideoToolPanel.ZOOM_DISPLAY,
+                                onClick = {
+                                    activePanel = if (activePanel == VideoToolPanel.ZOOM_DISPLAY) {
+                                        VideoToolPanel.NONE
+                                    } else {
+                                        VideoToolPanel.ZOOM_DISPLAY
+                                    }
+                                },
+                                label = { Text("Zoom / View (${(state.videoZoomScale * 100f).roundToInt()}%)") },
+                                modifier = Modifier.tvFocusOutline().testTag("video_zoom_panel_btn")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    onCycleAspectMode()
+                                    gestureHudText = VideoAspectMode.entries[(state.videoAspectMode.ordinal + 1) % VideoAspectMode.entries.size].label
+                                },
+                                modifier = Modifier.tvFocusOutline().testTag("video_aspect_cycle_btn")
+                            ) {
+                                Text(state.videoAspectMode.label, color = Color.White)
+                            }
+                            FilterChip(
+                                selected = activePanel == VideoToolPanel.TRACKS_SUBTITLES,
+                                onClick = {
+                                    activePanel = if (activePanel == VideoToolPanel.TRACKS_SUBTITLES) {
+                                        VideoToolPanel.NONE
+                                    } else {
+                                        VideoToolPanel.TRACKS_SUBTITLES
+                                    }
+                                },
+                                label = { Text("Audio & Subs") },
+                                modifier = Modifier.tvFocusOutline().testTag("video_tracks_panel_btn")
+                            )
+                            FilterChip(
+                                selected = activePanel == VideoToolPanel.PLAYBACK_TIMER,
+                                onClick = {
+                                    activePanel = if (activePanel == VideoToolPanel.PLAYBACK_TIMER) {
+                                        VideoToolPanel.NONE
+                                    } else {
+                                        VideoToolPanel.PLAYBACK_TIMER
+                                    }
+                                },
+                                label = { Text("Speed / Loop / Timer") },
+                                modifier = Modifier.tvFocusOutline().testTag("video_more_controls_btn")
+                            )
                         }
                         Spacer(Modifier.height(2.dp))
                     }

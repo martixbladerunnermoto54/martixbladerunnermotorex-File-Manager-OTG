@@ -24,12 +24,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +72,8 @@ import com.example.ui.theme.TelemetryMonoSmall
 fun DualPaneScreen(
     state: DualPaneUiState,
     availableRoots: List<SavedFolderRoot>,
+    hasClipboard: Boolean = false,
+    clipboardCount: Int = 0,
     onSelectActiveSide: (PaneSide) -> Unit,
     onPickSavedRoot: (PaneSide, SavedFolderRoot) -> Unit,
     onMountSafForPane: (PaneSide) -> Unit,
@@ -77,12 +87,24 @@ fun DualPaneScreen(
     onClearSelection: (PaneSide) -> Unit,
     onSwapPanes: () -> Unit,
     onTransferSelected: (fromSide: PaneSide, mode: TransferMode) -> Unit,
+    onTransferSingleItem: (fromSide: PaneSide, item: FileItem, mode: TransferMode) -> Unit = { _, _, _ -> },
+    onCopyItemToClipboard: (PaneSide, FileItem) -> Unit = { _, _ -> },
+    onCutItemToClipboard: (PaneSide, FileItem) -> Unit = { _, _ -> },
+    onPasteClipboardIntoPane: (PaneSide) -> Unit = {},
+    onRequestNewFolder: (PaneSide) -> Unit = {},
+    onRequestRenameItem: (PaneSide, FileItem) -> Unit = { _, _ -> },
+    onRequestDeleteItems: (PaneSide, List<FileItem>) -> Unit = { _, _ -> },
+    onInspectItem: (FileItem) -> Unit = {},
+    onShareItem: (FileItem) -> Unit = {},
     onCompareAndSync: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeSlot = state.slot(state.activeSide)
     val otherSlot = state.slot(state.activeSide.opposite())
     val selectedCount = activeSlot.selectedUris.size
+    val selectedItems = remember(activeSlot.items, activeSlot.selectedUris) {
+        activeSlot.items.filter { it.uriString in activeSlot.selectedUris }
+    }
     val canCompare = state.left.activeRoot != null && state.right.activeRoot != null
     val canTransferFromActive = selectedCount > 0 && otherSlot.activeRoot != null && otherSlot.canWrite
     val canMoveFromActive = canTransferFromActive && activeSlot.canWrite
@@ -93,7 +115,7 @@ fun DualPaneScreen(
     ) {
         Spacer(Modifier.height(2.dp))
 
-        // Dual-pane command bar: Copy / Move to opposite pane, Swap, Compare & Sync
+        // Dual-pane command bar: Copy / Move to opposite pane, Paste, New Folder, Delete, Swap, Compare & Sync
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -104,35 +126,111 @@ fun DualPaneScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val dirArrow = if (state.activeSide == PaneSide.LEFT) "L→R" else "R→L"
-                OutlinedButton(
-                    onClick = { onTransferSelected(state.activeSide, TransferMode.COPY) },
-                    enabled = canTransferFromActive,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .tvFocusOutline(RoundedCornerShape(24.dp))
-                        .testTag("dual_pane_copy_button")
-                ) {
-                    Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (selectedCount > 0) "Copy ($selectedCount) $dirArrow" else "Copy $dirArrow",
-                        style = TelemetryMonoSmall
-                    )
+                if (canTransferFromActive) {
+                    FilledTonalButton(
+                        onClick = { onTransferSelected(state.activeSide, TransferMode.COPY) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("dual_pane_copy_button")
+                    ) {
+                        Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Copy ($selectedCount) $dirArrow", style = TelemetryMonoSmall, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onTransferSelected(state.activeSide, TransferMode.COPY) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("dual_pane_copy_button")
+                    ) {
+                        Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (selectedCount > 0) "Copy ($selectedCount) $dirArrow" else "Copy $dirArrow",
+                            style = TelemetryMonoSmall
+                        )
+                    }
+                }
+
+                if (canMoveFromActive) {
+                    FilledTonalButton(
+                        onClick = { onTransferSelected(state.activeSide, TransferMode.MOVE) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("dual_pane_move_button")
+                    ) {
+                        Icon(CyberIcons.MoveFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Move ($selectedCount) $dirArrow", style = TelemetryMonoSmall, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onTransferSelected(state.activeSide, TransferMode.MOVE) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("dual_pane_move_button")
+                    ) {
+                        Icon(CyberIcons.MoveFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Move $dirArrow", style = TelemetryMonoSmall)
+                    }
+                }
+
+                if (hasClipboard) {
+                    Button(
+                        onClick = { onPasteClipboardIntoPane(state.activeSide) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("dual_pane_paste_button")
+                    ) {
+                        Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Paste ($clipboardCount) → ${state.activeSide.shortLabel}", style = TelemetryMonoSmall)
+                    }
                 }
 
                 OutlinedButton(
-                    onClick = { onTransferSelected(state.activeSide, TransferMode.MOVE) },
-                    enabled = canMoveFromActive,
+                    onClick = { onRequestNewFolder(state.activeSide) },
+                    enabled = activeSlot.activeRoot != null && activeSlot.canWrite,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .tvFocusOutline(RoundedCornerShape(24.dp))
-                        .testTag("dual_pane_move_button")
+                        .testTag("dual_pane_new_folder_button")
                 ) {
-                    Icon(CyberIcons.MoveFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Move $dirArrow", style = TelemetryMonoSmall)
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("New", style = TelemetryMonoSmall)
+                }
+
+                if (selectedItems.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { onRequestDeleteItems(state.activeSide, selectedItems) },
+                        enabled = activeSlot.canWrite,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("dual_pane_delete_button")
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Delete (${selectedItems.size})", style = TelemetryMonoSmall)
+                    }
                 }
 
                 OutlinedButton(
@@ -178,6 +276,7 @@ fun DualPaneScreen(
                 ) {
                     DualPaneColumn(
                         slot = state.left,
+                        oppositeSlot = state.right,
                         isFocused = state.activeSide == PaneSide.LEFT,
                         availableRoots = availableRoots,
                         onFocus = { onSelectActiveSide(PaneSide.LEFT) },
@@ -191,6 +290,14 @@ fun DualPaneScreen(
                         onToggleSelect = { onToggleSelect(PaneSide.LEFT, it) },
                         onSelectAll = { onSelectAll(PaneSide.LEFT) },
                         onClearSelection = { onClearSelection(PaneSide.LEFT) },
+                        onCopyToOther = { onTransferSingleItem(PaneSide.LEFT, it, TransferMode.COPY) },
+                        onMoveToOther = { onTransferSingleItem(PaneSide.LEFT, it, TransferMode.MOVE) },
+                        onCopyClipboard = { onCopyItemToClipboard(PaneSide.LEFT, it) },
+                        onCutClipboard = { onCutItemToClipboard(PaneSide.LEFT, it) },
+                        onRenameItem = { onRequestRenameItem(PaneSide.LEFT, it) },
+                        onDeleteItem = { onRequestDeleteItems(PaneSide.LEFT, listOf(it)) },
+                        onInspectItem = onInspectItem,
+                        onShareItem = onShareItem,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -198,6 +305,7 @@ fun DualPaneScreen(
 
                     DualPaneColumn(
                         slot = state.right,
+                        oppositeSlot = state.left,
                         isFocused = state.activeSide == PaneSide.RIGHT,
                         availableRoots = availableRoots,
                         onFocus = { onSelectActiveSide(PaneSide.RIGHT) },
@@ -211,13 +319,21 @@ fun DualPaneScreen(
                         onToggleSelect = { onToggleSelect(PaneSide.RIGHT, it) },
                         onSelectAll = { onSelectAll(PaneSide.RIGHT) },
                         onClearSelection = { onClearSelection(PaneSide.RIGHT) },
+                        onCopyToOther = { onTransferSingleItem(PaneSide.RIGHT, it, TransferMode.COPY) },
+                        onMoveToOther = { onTransferSingleItem(PaneSide.RIGHT, it, TransferMode.MOVE) },
+                        onCopyClipboard = { onCopyItemToClipboard(PaneSide.RIGHT, it) },
+                        onCutClipboard = { onCutItemToClipboard(PaneSide.RIGHT, it) },
+                        onRenameItem = { onRequestRenameItem(PaneSide.RIGHT, it) },
+                        onDeleteItem = { onRequestDeleteItems(PaneSide.RIGHT, listOf(it)) },
+                        onInspectItem = onInspectItem,
+                        onShareItem = onShareItem,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                     )
                 }
             } else {
-                // Portrait compact layout: quick Left / Right panel switcher showing both mounted locations
+                // Portrait compact layout: quick Left / Right panel switcher showing Source vs Destination clearly
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -231,7 +347,7 @@ fun DualPaneScreen(
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 52.dp)
                                     .tvFocusOutline(RoundedCornerShape(10.dp))
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onSelectActiveSide(pane.side) }
@@ -249,10 +365,11 @@ fun DualPaneScreen(
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = pane.side.shortLabel,
+                                            text = "${pane.side.shortLabel} • ${if (active) "SOURCE" else "DEST"}",
                                             style = TelemetryMonoSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -278,6 +395,7 @@ fun DualPaneScreen(
 
                     DualPaneColumn(
                         slot = activeSlot,
+                        oppositeSlot = otherSlot,
                         isFocused = true,
                         availableRoots = availableRoots,
                         onFocus = { onSelectActiveSide(activeSlot.side) },
@@ -291,6 +409,14 @@ fun DualPaneScreen(
                         onToggleSelect = { onToggleSelect(activeSlot.side, it) },
                         onSelectAll = { onSelectAll(activeSlot.side) },
                         onClearSelection = { onClearSelection(activeSlot.side) },
+                        onCopyToOther = { onTransferSingleItem(activeSlot.side, it, TransferMode.COPY) },
+                        onMoveToOther = { onTransferSingleItem(activeSlot.side, it, TransferMode.MOVE) },
+                        onCopyClipboard = { onCopyItemToClipboard(activeSlot.side, it) },
+                        onCutClipboard = { onCutItemToClipboard(activeSlot.side, it) },
+                        onRenameItem = { onRequestRenameItem(activeSlot.side, it) },
+                        onDeleteItem = { onRequestDeleteItems(activeSlot.side, listOf(it)) },
+                        onInspectItem = onInspectItem,
+                        onShareItem = onShareItem,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -304,6 +430,7 @@ fun DualPaneScreen(
 @Composable
 private fun DualPaneColumn(
     slot: DualPaneSlotUiState,
+    oppositeSlot: DualPaneSlotUiState,
     isFocused: Boolean,
     availableRoots: List<SavedFolderRoot>,
     onFocus: () -> Unit,
@@ -317,6 +444,14 @@ private fun DualPaneColumn(
     onToggleSelect: (FileItem) -> Unit,
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
+    onCopyToOther: (FileItem) -> Unit,
+    onMoveToOther: (FileItem) -> Unit,
+    onCopyClipboard: (FileItem) -> Unit,
+    onCutClipboard: (FileItem) -> Unit,
+    onRenameItem: (FileItem) -> Unit,
+    onDeleteItem: (FileItem) -> Unit,
+    onInspectItem: (FileItem) -> Unit,
+    onShareItem: (FileItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val glass = LocalCyberGlass.current
@@ -410,6 +545,21 @@ private fun DualPaneColumn(
                     }
                 }
 
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                ) {
+                    Text(
+                        text = if (isFocused) "SOURCE" else "DEST",
+                        style = TelemetryMonoSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isFocused) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+
                 Spacer(Modifier.weight(1f))
 
                 if (slot.selectedUris.isNotEmpty()) {
@@ -421,7 +571,7 @@ private fun DualPaneColumn(
                     )
                     IconButton(
                         onClick = onClearSelection,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Icon(CyberIcons.SelectAllBox, contentDescription = "Clear pane selection", modifier = Modifier.size(18.dp))
                     }
@@ -431,7 +581,7 @@ private fun DualPaneColumn(
                             onFocus()
                             onSelectAll()
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Icon(CyberIcons.SelectAllBox, contentDescription = "Select all in pane", modifier = Modifier.size(18.dp))
                     }
@@ -442,7 +592,7 @@ private fun DualPaneColumn(
                         onFocus()
                         onRefresh()
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh pane", modifier = Modifier.size(18.dp))
                 }
@@ -566,6 +716,9 @@ private fun DualPaneColumn(
                             DualPaneFileRow(
                                 item = item,
                                 isSelected = isSelected,
+                                canWritePane = slot.canWrite,
+                                canWriteOtherPane = oppositeSlot.activeRoot != null && oppositeSlot.canWrite,
+                                otherSideLabel = oppositeSlot.side.shortLabel,
                                 onToggleSelect = {
                                     onFocus()
                                     onToggleSelect(item)
@@ -574,6 +727,38 @@ private fun DualPaneColumn(
                                     onFocus()
                                     if (item.isDirectory) onOpenSubfolder(item)
                                     else onOpenFile(item)
+                                },
+                                onCopyToOther = {
+                                    onFocus()
+                                    onCopyToOther(item)
+                                },
+                                onMoveToOther = {
+                                    onFocus()
+                                    onMoveToOther(item)
+                                },
+                                onCopyClipboard = {
+                                    onFocus()
+                                    onCopyClipboard(item)
+                                },
+                                onCutClipboard = {
+                                    onFocus()
+                                    onCutClipboard(item)
+                                },
+                                onRename = {
+                                    onFocus()
+                                    onRenameItem(item)
+                                },
+                                onDelete = {
+                                    onFocus()
+                                    onDeleteItem(item)
+                                },
+                                onInspect = {
+                                    onFocus()
+                                    onInspectItem(item)
+                                },
+                                onShare = {
+                                    onFocus()
+                                    onShareItem(item)
                                 }
                             )
                         }
@@ -588,9 +773,22 @@ private fun DualPaneColumn(
 private fun DualPaneFileRow(
     item: FileItem,
     isSelected: Boolean,
+    canWritePane: Boolean,
+    canWriteOtherPane: Boolean,
+    otherSideLabel: String,
     onToggleSelect: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onCopyToOther: () -> Unit,
+    onMoveToOther: () -> Unit,
+    onCopyClipboard: () -> Unit,
+    onCutClipboard: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onInspect: () -> Unit,
+    onShare: () -> Unit
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -602,13 +800,13 @@ private fun DualPaneFileRow(
                 else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         IconButton(
             onClick = onToggleSelect,
-            modifier = Modifier.size(36.dp)
+            modifier = Modifier.size(40.dp)
         ) {
             Icon(
                 imageVector = if (isSelected) Icons.Rounded.CheckCircle else CyberIcons.RadioUnchecked,
@@ -638,6 +836,89 @@ private fun DualPaneFileRow(
                 style = TelemetryMonoSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("dual_pane_item_menu_${item.name}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Actions for ${item.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Copy → $otherSideLabel") },
+                    enabled = canWriteOtherPane,
+                    leadingIcon = { Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onCopyToOther() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Move → $otherSideLabel") },
+                    enabled = canWriteOtherPane && canWritePane,
+                    leadingIcon = { Icon(CyberIcons.MoveFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onMoveToOther() }
+                )
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Copy (Clipboard)") },
+                    leadingIcon = { Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onCopyClipboard() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Cut (Clipboard)") },
+                    enabled = canWritePane,
+                    leadingIcon = { Icon(CyberIcons.MoveFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onCutClipboard() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    enabled = canWritePane,
+                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onRename() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Details & Checksums") },
+                    leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onInspect() }
+                )
+                if (!item.isDirectory) {
+                    DropdownMenuItem(
+                        text = { Text("Share") },
+                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        onClick = { menuExpanded = false; onShare() }
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "Delete",
+                            color = if (canWritePane) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    enabled = canWritePane,
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Delete,
+                            contentDescription = null,
+                            tint = if (canWritePane) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = { menuExpanded = false; onDelete() }
+                )
+            }
         }
     }
 }

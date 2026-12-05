@@ -473,6 +473,9 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
                     deletedCount++
                 }
             }
+            if (items.isNotEmpty() && deletedCount == 0) {
+                throw IOException("Unable to delete \"${items.first().name}\" on SAF volume. Check write permissions.")
+            }
             deletedCount
         }
     }

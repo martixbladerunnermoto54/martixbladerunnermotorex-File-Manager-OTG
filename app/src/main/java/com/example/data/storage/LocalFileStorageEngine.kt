@@ -229,6 +229,9 @@ class LocalFileStorageEngine(context: Context) : OtgVolumeEngine {
                 val file = uriToFile(item.uri) ?: continue
                 if (file.deleteRecursively()) deleted++
             }
+            if (items.isNotEmpty() && deleted == 0) {
+                throw IOException("Unable to delete \"${items.first().name}\". Storage may be read-only or permission denied.")
+            }
             deleted
         }
     }

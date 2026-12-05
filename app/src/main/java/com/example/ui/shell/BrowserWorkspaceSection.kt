@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -32,6 +34,7 @@ import com.example.data.WorkspaceTab
 import com.example.data.storage.MountedUsbPartitionSummary
 import com.example.data.storage.StorageAccessSnapshot
 import com.example.data.storage.StorageCapabilities
+import com.example.data.storage.UsbBlockStorageEngine
 import com.example.data.usb.UsbHardwareTelemetry
 import com.example.ui.BrowserUiState
 import com.example.ui.StorageRecoveryBannerState
@@ -60,9 +63,11 @@ fun BrowserWorkspaceSection(
     onSelectTab: (WorkspaceTab) -> Unit,
     onMountFolder: () -> Unit,
     onMountDirectUsb: (Int) -> Unit,
+    onRemountNtfsWritable: (deviceId: Int, partitionIndex: Int) -> Unit = { _, _ -> },
     onSafelyEjectUsb: (Int) -> Unit,
     onRequestUsbPermission: (Int) -> Unit,
     onOpenStorageAccessHelper: () -> Unit,
+    onRequestDirectStorageAccess: () -> Unit,
     onSelectSavedRoot: (SavedFolderRoot) -> Unit,
     onRemoveSavedRoot: (SavedFolderRoot) -> Unit,
     onDismissRecoveryBanner: () -> Unit,
@@ -75,6 +80,8 @@ fun BrowserWorkspaceSection(
     onOpenExternal: (FileItem) -> Unit,
     onShareItem: (FileItem) -> Unit,
     onSendToOtherTab: (FileItem) -> Unit,
+    onCopyClipboard: (FileItem) -> Unit = {},
+    onCutClipboard: (FileItem) -> Unit = {},
     onCopyItem: (FileItem) -> Unit,
     onMoveItem: (FileItem) -> Unit,
     onCompressItem: (FileItem) -> Unit,
@@ -167,18 +174,58 @@ fun BrowserWorkspaceSection(
         }
 
         if (browserState.activeRoot != null) {
-            if (activeCapabilities?.canWrite == false) {
+            val activeDirtyNtfsPartition = browserState.activeRoot.treeUri
+                .takeIf { it.scheme == UsbBlockStorageEngine.USB_SCHEME }
+                ?.let { UsbBlockStorageEngine.parseUsbUri(it) }
+                ?.let { parsed ->
+                    mountedUsbPartitions.firstOrNull {
+                        it.deviceId == parsed.deviceId &&
+                            it.partitionIndex == parsed.partitionIndex &&
+                            it.canForceMountWritable
+                    }
+                }
+
+            if (activeCapabilities?.canWrite == false || activeDirtyNtfsPartition != null) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = glass.statusWarnBg,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("read_only_volume_banner")
                 ) {
-                    Text(
-                        text = "READ-ONLY VOLUME (${activeCapabilities.providerName} • ${activeCapabilities.filesystemHint}) — Browsing & copying out allowed; writes disabled.",
-                        style = TelemetryMonoSmall,
-                        color = glass.statusWarn,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (activeDirtyNtfsPartition != null) {
+                                "NTFS DRIVE MOUNTED READ-ONLY (Unclean Windows Eject / Dirty Flag) — Browsing & copying out work now. Tap below to clear the dirty flag and enable full NTFS Read/Write."
+                            } else {
+                                "READ-ONLY VOLUME (${activeCapabilities?.providerName ?: "Storage"} • ${activeCapabilities?.filesystemHint ?: "Read-Only"}) — Browsing & copying out allowed; writes disabled."
+                            },
+                            style = TelemetryMonoSmall,
+                            color = glass.statusWarn
+                        )
+                        if (activeDirtyNtfsPartition != null) {
+                            Button(
+                                onClick = {
+                                    onRemountNtfsWritable(
+                                        activeDirtyNtfsPartition.deviceId,
+                                        activeDirtyNtfsPartition.partitionIndex
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("mount_ntfs_writable_button")
+                            ) {
+                                Text(
+                                    text = "Mount NTFS Read-Write",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -280,6 +327,8 @@ fun BrowserWorkspaceSection(
                         onOpenExternal = onOpenExternal,
                         onShareItem = onShareItem,
                         onSendToOtherTab = onSendToOtherTab,
+                        onCopyClipboard = onCopyClipboard,
+                        onCutClipboard = onCutClipboard,
                         onCopyItem = onCopyItem,
                         onMoveItem = onMoveItem,
                         onCompressItem = onCompressItem,
@@ -290,6 +339,70 @@ fun BrowserWorkspaceSection(
                         onDeleteItem = onDeleteItem,
                         modifier = Modifier.weight(1f)
                     )
+                }
+            }
+        } else if (browserState.activeTab == WorkspaceTab.LOCAL_STORAGE) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .testTag("storage_direct_access_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = CyberIcons.PhoneStorage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "Browse Internal Storage Directly",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = if (storageAccess.isAllFilesAccessSupported) {
+                            "Grant one-time All Files Access so every folder on Internal Storage opens immediately like Google Files — without repeatedly picking folders."
+                        } else {
+                            "Grant Storage Permission once so Internal Storage folders list directly inside the app."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onRequestDirectStorageAccess,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("storage_tab_allow_all_files_button")
+                    ) {
+                        Text(
+                            text = if (storageAccess.isAllFilesAccessSupported) "Allow All Files Access (One-Time)"
+                            else "Allow Storage Access",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onMountFolder,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("storage_tab_mount_saf_button")
+                    ) {
+                        Text("Or Pin a Single Folder (SAF)")
+                    }
                 }
             }
         }
