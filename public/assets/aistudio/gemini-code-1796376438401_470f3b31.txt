@@ -1,0 +1,9 @@
+You are working on BladeRunner OTG (applicationId com.aistudio.otgmaster.vqxkzn, namespace com.example; minSdk 24, compileSdk 36 / android-36.1, targetSdk 36, Java 11 on JDK 21, Kotlin 2.4.21, AGP 9.1.1, Gradle 9.3.1, Compose BOM 2024.09.00, Robolectric 4.16.1).
+
+Goal for THIS turn ONLY: Remove deprecated `Modifier.composed {}` from `TvFocusModifier.kt` and complete Android TV D-Pad focus outlines/traversal and tablet/1080p TV ergonomics across the navigation and browse UI.
+
+Strict execution rules:
+1. Edit ONE file at a time; touch at most 3–4 files in this turn (`TvFocusModifier.kt` first, then `AppTopAppBar`, `AppAdaptiveNavigationBar`, `BreadcrumbPathBar`, `CategoryFilterChipsRow`, `DualPaneScreen`, and `HomeDashboardScreen` cards/search/quick actions in small sequential steps).
+2. Ensure focus indicators, focusable/traversal behavior, and tablet/1080p layouts compile cleanly against Compose BOM 2024.09.00 without `Modifier.composed {}` or `material-icons-extended`.
+3. Respect all invariants: no `INTERNET` or `ACCESS_NETWORK_STATE`, no `!!`, use `.toUri()` instead of `Uri.parse(...)`, no NDK/C/C++/CMake, and never modify `debug.keystore*` or `signingConfigs` in `app/build.gradle.kts`.
+4. Run `python3 scripts/verify_invariants.py` and `./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-configuration-cache` before finishing.

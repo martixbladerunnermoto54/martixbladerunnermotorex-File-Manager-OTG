@@ -71,32 +71,35 @@ jobs:
           fi
 
       - name: 8. Run JVM & Robolectric unit tests
-        run: gradle --no-daemon :app:testDebugUnitTest --stacktrace
+        run: gradle --no-daemon --no-configuration-cache :app:testDebugUnitTest --stacktrace
 
       - name: 9. Run Android Lint (Debug & Release Vital)
-        run: gradle --no-daemon :app:lintDebug :app:lintVitalRelease --stacktrace
+        run: gradle --no-daemon --no-configuration-cache :app:lintDebug :app:lintVitalRelease --stacktrace
 
       - name: 10. Build Debug APK
         run: gradle --no-daemon :app:assembleDebug --stacktrace
 
-      - name: 11. Build R8-Minified & Resource-Shrunk Release APK
+      - name: 11. Build R8-Minified Release APK (& Conditional Signed Release AAB)
         id: release_build
         env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          KEYSTORE_FILE="$RUNNER_TEMP/bladerunner-upload-key.jks"
-          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+          KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
+          RESOLVED_KEYSTORE_B64="${KEYSTORE_BASE64:-$SIGNING_KEYSTORE_BASE64}"
+          if [ -n "$RESOLVED_KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Official release signing secrets detected — building signed Release APK & AAB..."
-            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            printf '%s' "$RESOLVED_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
             KEYSTORE_PATH="$KEYSTORE_FILE" \
             STORE_PASSWORD="$KEYSTORE_PASSWORD" \
             KEY_PASSWORD="$KEY_PASSWORD" \
             gradle --no-daemon --no-configuration-cache :app:assembleRelease :app:bundleRelease --stacktrace
             echo "signing_mode=official" >> "$GITHUB_OUTPUT"
+            echo "has_signing_secrets=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No release signing secrets configured — using ephemeral CI keystore to verify R8-minified Release APK..."
+            echo "No release signing secrets configured — building CI-signed Release APK (skipping official AAB)..."
             EPHEMERAL_PASS="ci-ephemeral-release-key"
             keytool -genkeypair -noprompt \
               -keystore "$KEYSTORE_FILE" \
@@ -110,26 +113,40 @@ jobs:
             KEY_PASSWORD="$EPHEMERAL_PASS" \
             gradle --no-daemon --no-configuration-cache :app:assembleRelease --stacktrace
             echo "signing_mode=ci-ephemeral" >> "$GITHUB_OUTPUT"
+            echo "has_signing_secrets=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: 12. Clean up temporary release keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/bladerunner-upload-key.jks"
+        run: rm -f "$RUNNER_TEMP/release.keystore"
 
-      - name: 13. Stage APK artifacts & SHA-256 checksums
+      - name: 13. Stage Debug APK, Release APK, Conditional AAB & SHA-256 checksums
         run: |
-          rm -rf release-dist
-          mkdir -p release-dist
+          rm -rf release-dist release-debug-dist release-apk-dist release-aab-dist
+          mkdir -p release-dist release-debug-dist release-apk-dist release-aab-dist
+
+          cp app/build/outputs/apk/debug/app-debug.apk release-debug-dist/BladeRunner-OTG-debug.apk
           cp app/build/outputs/apk/debug/app-debug.apk release-dist/BladeRunner-OTG-debug.apk
+
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             if [ "${{ steps.release_build.outputs.signing_mode }}" = "official" ]; then
+              cp app/build/outputs/apk/release/app-release.apk release-apk-dist/BladeRunner-OTG-release.apk
               cp app/build/outputs/apk/release/app-release.apk release-dist/BladeRunner-OTG-release.apk
             else
+              cp app/build/outputs/apk/release/app-release.apk release-apk-dist/BladeRunner-OTG-release-ci-signed.apk
               cp app/build/outputs/apk/release/app-release.apk release-dist/BladeRunner-OTG-release-ci-signed.apk
             fi
           fi
+
           if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+            cp app/build/outputs/bundle/release/app-release.aab release-aab-dist/BladeRunner-OTG-release.aab
             cp app/build/outputs/bundle/release/app-release.aab release-dist/BladeRunner-OTG-release.aab
+          fi
+
+          (cd release-debug-dist && sha256sum * > SHA256SUMS.txt)
+          (cd release-apk-dist && sha256sum * > SHA256SUMS.txt)
+          if [ -f release-aab-dist/BladeRunner-OTG-release.aab ]; then
+            (cd release-aab-dist && sha256sum * > SHA256SUMS.txt)
           fi
           (cd release-dist && sha256sum * > SHA256SUMS.txt)
           ls -lh release-dist/
@@ -153,15 +170,32 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: 16. Upload Debug & Minified Release APK artifacts
+      - name: 16. Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BladeRunner-OTG-APKs
-          path: release-dist/
+          name: bladerunner-otg-debug-apk
+          path: release-debug-dist/
           if-no-files-found: error
           retention-days: 30
 
-      - name: 17. Publish GitHub Release on version tags (v*)
+      - name: 17. Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bladerunner-otg-release-apk
+          path: release-apk-dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 18. Upload Signed Release AAB artifact (when signing secrets configured)
+        if: steps.release_build.outputs.has_signing_secrets == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bladerunner-otg-release-aab
+          path: release-aab-dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 19. Publish GitHub Release on version tags (v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:

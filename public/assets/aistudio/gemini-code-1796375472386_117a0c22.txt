@@ -1,0 +1,12 @@
+Fix build errors, runtime crashes, and timeouts in the BladeRunner OTG Android app so the app opens, runs reliably, and passes CI—without doing a massive ground-up rewrite.
+
+Rules:
+1. Stabilize first, do not rewrite everything: Keep the existing architecture intact. Do not do a heavy UI/UX redesign or full-codebase rewrite that causes build timeouts.
+2. Remove or revert broken changes: If a recent change or experimental addition causes build errors, hangs, or crashes, revert or disable that specific piece first so the core app builds cleanly.
+3. Fix errors and negative behavior in small steps:
+   - Fix Kotlin/Java compiler errors, missing imports, and Gradle/Compose build issues.
+   - Keep `--no-configuration-cache` on release Gradle tasks in `.github/workflows/ci-and-apk.yml` if needed to avoid Kotlin/Compose serialization errors.
+   - Ensure core USB OTG detection, permissions, basic file browsing/transfers, and Android TV startup do not crash on launch.
+4. Make CI pass cleanly: Fix lint/test/build blockers step by step until the workflow turns green, and report exact files changed and any remaining non-blocking warnings.
+
+Start by listing the current build/runtime errors and applying the minimal fixes needed to get a clean, working build first.

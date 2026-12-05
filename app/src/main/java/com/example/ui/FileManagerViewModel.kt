@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import com.example.data.AppMode
 import com.example.data.AppPreferencesRepository
 import com.example.data.BreadcrumbItem
@@ -67,9 +68,11 @@ import com.example.data.search.FileSearchEngine
 import com.example.data.search.SearchQuerySpec
 import com.example.data.storage.FileSplitJoinEngine
 import com.example.data.storage.UsbBlockStorageEngine
+import com.example.data.diagnostics.OtgStorageHealthChecker
 import com.example.data.usb.DeviceDiagnosticExporter
 import com.example.data.usb.UsbHardwareTelemetry
 import com.example.data.usb.parentPathOf
+import com.example.ui.diagnostics.OtgHealthCheckUiState
 import java.io.ByteArrayInputStream
 import com.example.ui.archive.ArchiveBrowserController
 import com.example.ui.archive.ArchiveBrowserUiState
@@ -285,8 +288,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         isViewingOtgTab = { _activeTab.value == WorkspaceTab.OTG_DRIVE },
         onRefreshActiveDirectory = { refreshCurrentDirectory() },
         onMountedUsbPartitionReady = { summary -> openMountedUsbPartition(summary) },
+        onUsbStateChanged = {
+            if (_healthCheckState.value != null) {
+                runOtgHealthCheck()
+            }
+        },
         onNotice = { msg -> emitMessage(msg) }
     )
+
+    private val _healthCheckState = MutableStateFlow<OtgHealthCheckUiState?>(null)
+    val healthCheckState: StateFlow<OtgHealthCheckUiState?> = _healthCheckState.asStateFlow()
+    private var healthCheckJob: Job? = null
 
     val storageRecoveryBanner: StateFlow<StorageRecoveryBannerState?> =
         storageDiscoveryController.storageRecoveryBanner
@@ -546,6 +558,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         capabilitiesJob?.cancel()
         otgLoadJob?.cancel()
         localLoadJob?.cancel()
+        healthCheckJob?.cancel()
         storageDiscoveryController.stop()
         transferEngine.shutdown()
         dualPaneController.cancelJobs()
@@ -629,6 +642,58 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             )
         }
+    }
+
+    fun openOtgHealthCheck() {
+        if (_healthCheckState.value == null) {
+            _healthCheckState.value = OtgHealthCheckUiState(isRunning = true)
+        }
+        runOtgHealthCheck()
+    }
+
+    fun runOtgHealthCheck() {
+        healthCheckJob?.cancel()
+        val prevReport = _healthCheckState.value?.report
+        _healthCheckState.value = OtgHealthCheckUiState(isRunning = true, report = prevReport)
+        storageDiscoveryController.refreshAll()
+        healthCheckJob = viewModelScope.launch {
+            try {
+                val report = OtgStorageHealthChecker.runFullCheck(
+                    context = appContext,
+                    storageAccess = storageAccess.value,
+                    internalStorage = internalStorage.value,
+                    externalVolumes = externalVolumes.value,
+                    usbDevices = usbDevices.value,
+                    mountedUsbPartitions = mountedUsbPartitions.value,
+                    usbBlockEngine = storageRegistry.router.usbEngine,
+                    isVirtualSandboxEnabled = isVirtualSandboxEnabled.value
+                )
+                _healthCheckState.value = OtgHealthCheckUiState(isRunning = false, report = report)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _healthCheckState.value = OtgHealthCheckUiState(
+                    isRunning = false,
+                    report = prevReport,
+                    errorMessage = "Health check failed: ${storageCoordinator.explainStorageError(t)}"
+                )
+            }
+        }
+    }
+
+    fun exportOtgHealthCheckReport() {
+        val report = _healthCheckState.value?.report ?: return
+        viewModelScope.launch {
+            OtgStorageHealthChecker.exportHealthReportToFile(appContext, report).fold(
+                onSuccess = { file -> emitMessage("Exported OTG Health Check: ${file.name}") },
+                onFailure = { err -> emitMessage("Export failed: ${storageCoordinator.explainStorageError(err)}") }
+            )
+        }
+    }
+
+    fun closeOtgHealthCheck() {
+        healthCheckJob?.cancel()
+        _healthCheckState.value = null
     }
 
     fun refreshStorageAccessStatus() = storageDiscoveryController.refreshAll()

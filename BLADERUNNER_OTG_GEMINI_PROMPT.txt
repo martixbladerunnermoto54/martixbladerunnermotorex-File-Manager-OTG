@@ -1,0 +1,192 @@
+================================================================================
+GOOGLE GEMINI MASTER HANDOFF & CONTEXT PROMPT — BLADERUNNER OTG (ANDROID)
+================================================================================
+
+Use the complete, verified project brief below when continuing work, auditing,
+planning future releases, or requesting targeted updates on BladeRunner OTG
+with Google Gemini.
+
+--------------------------------------------------------------------------------
+1. ROLE & CONTEXT FOR GEMINI
+--------------------------------------------------------------------------------
+You are a senior Android Systems & Jetpack Compose engineer continuing work on
+"BladeRunner OTG", an offline-first, pure-Kotlin Android USB OTG File Manager
+designed for Phones, Tablets, Foldables, and Android TV (Leanback).
+
+The project has completed a full stabilization, modularization, interactive OTG
+diagnostics upgrade, Android TV D-Pad ergonomics pass, zero-warning Android Lint
+cleanup, and unified GitHub Actions CI/CD hardening pass. Everything currently
+compiles cleanly, passes all invariant checks and unit tests, produces zero
+Android Lint errors/warnings, and builds both Debug and R8-minified Release APKs.
+
+--------------------------------------------------------------------------------
+2. LOCKED PROJECT IDENTITY & TOOLCHAIN (DO NOT MODIFY)
+--------------------------------------------------------------------------------
+- App Name:             BladeRunner OTG
+- Application ID:       com.aistudio.otgmaster.vqxkzn
+- Namespace:            com.example
+- Version:              versionCode = 4 | versionName = "0.7.1-universal-remix"
+- Android SDK:          minSdk = 24 | compileSdk = 36 (minor 1 / android-36.1) | targetSdk = 36
+- Language & Bytecode:  Pure Kotlin 2.4.21 | Java 11 bytecode compiled on JDK 21 (Temurin)
+- Build Toolchain:      AGP 9.1.1 | Gradle 9.3.1 | Jetpack Compose BOM 2024.09.00
+- Testing Stack:        JUnit 4.13.2 | Kotlin Coroutines Test 1.10.2 | Robolectric 4.16.1
+- Signing Configs:      LOCKED — never alter `debug.keystore`, `debug.keystore.base64`,
+                        or `signingConfigs` (`release`, `debugConfig`) in `app/build.gradle.kts`.
+
+--------------------------------------------------------------------------------
+3. IMMUTABLE SECURITY & POLICY INVARIANTS (VERIFIED BY scripts/verify_invariants.py)
+--------------------------------------------------------------------------------
+All 6 invariants currently PASS with 0 violations across all 87 Kotlin main files:
+1. zero_internet_permissions:     No INTERNET or ACCESS_NETWORK_STATE permissions (100% offline).
+2. zero_non_null_assertions:      Zero Kotlin `!!` force-unwraps across `app/src/main`.
+3. zero_raw_uri_parse:            Zero raw `Uri.parse(...)` calls (uses `androidx.core.net.toUri()`).
+4. zero_ndk_native_code:          Zero NDK, C, C++, or CMake native code (all USB & FS engines are pure Kotlin).
+5. zero_material_icons_extended:  `material-icons-extended` remains commented out for minimal APK size (~2.7 MB Release).
+6. locked_app_identity:           `applicationId`, `namespace`, and app identity remain intact.
+
+--------------------------------------------------------------------------------
+4. COMPLETE SUMMARY OF EVERYTHING IMPLEMENTED & COMPLETED
+--------------------------------------------------------------------------------
+
+A. DEEP MODULARIZATION OF USB MASS STORAGE & FILESYSTEM DRIVERS
+   (`app/src/main/java/com/example/data/usb/` — 14 clean, single-responsibility files)
+   - Split the former monolithic 2,281-line `UserspaceFilesystems.kt` into 7 focused modules
+     (and deleted the old monolith):
+     1. `UserspaceFileSystemCore.kt`       — Shared contracts, byte-order/IO helpers, block-device abstractions.
+     2. `UserspaceFilesystemDetector.kt`   — Partition & filesystem signature detection and driver routing.
+     3. `FatUserspaceFileSystem.kt`        — Pure-Kotlin FAT12 / FAT16 / FAT32 full Read/Write driver.
+     4. `ExFatReadOnlyFileSystem.kt`       — Pure-Kotlin exFAT Read-Only driver.
+     5. `NtfsReadOnlyFileSystem.kt`        — Pure-Kotlin NTFS Read-Only driver.
+     6. `ExtReadOnlyFileSystem.kt`         — Pure-Kotlin ext2 / ext3 / ext4 Read-Only driver.
+     7. `VirtualSandboxFileSystem.kt`      — In-memory virtual filesystem for safe testing & sandbox operations.
+   - Preserved and integrated alongside the core USB hardware & storage stack:
+     - `UsbMassStorageTransport.kt`        — USB bulk endpoint transport layer.
+     - `UsbScsiBotProtocol.kt`             — CBW/CSW Bulk-Only Transport + SCSI command layer.
+     - `PartitionTableParser.kt`           — MBR / GPT partition table parser.
+     - `RawBlockBridge.kt`                 — Raw block access bridge.
+     - `RawUsbHardwareInspector.kt`        — Attached USB VID/PID, class/subclass/protocol & endpoint inspector.
+     - `StorageCompatibilityEngine.kt`     — Storage/SAF compatibility & mount diagnostics.
+     - `DeviceDiagnosticExporter.kt`       — Device diagnostics export utility.
+
+B. INTERACTIVE OTG & STORAGE SELF-DIAGNOSTIC HEALTH CHECK (END-TO-END)
+   - Engine (`app/src/main/java/com/example/data/diagnostics/OtgStorageHealthChecker.kt`):
+     - Structured pure-Kotlin models: `HealthCheckStatus` (PASS, WARN, FAIL, INFO),
+       `HealthCheckItem`, `OtgHealthCheckReport`, `StorageIntegrityProbeResult`,
+       `HealthCheckEnvironmentInput`.
+     - Pure-JVM testable `evaluateReport(...)` plus coroutine-backed `runFullCheck(...)` on `Dispatchers.IO`.
+     - Verifies 5 key subsystems end-to-end:
+       1. Android USB Host capability (`FEATURE_USB_HOST`) & Leanback TV form-factor detection.
+       2. Attached USB device bus enumeration (VID/PID, mass-storage class/subclass/protocol, endpoints).
+       3. USB runtime permission state (`hasPermission`) with actionable device ID reporting.
+       4. Storage / SAF access, mounted volumes, partition table & detected filesystem format
+          (FAT12/16/32 R/W; exFAT/NTFS/ext2-4 R/O).
+       5. Live 4 KiB cache SHA-256 read/write integrity probe + non-destructive USB root `listFiles`
+          probe with measured latency.
+     - Includes `formatTextReport(...)` and `exportHealthReportToFile(...)` for shareable `.txt` reports.
+   - Material 3 UI (`app/src/main/java/com/example/ui/diagnostics/OtgHealthCheckSheet.kt`):
+     - `OtgHealthCheckUiState` & `OtgHealthCheckSheet` (`ModalBottomSheet`) with `BackHandler`,
+       color-coded PASS/WARN/FAIL/INFO pills, latency metrics, inline **"Grant USB Permission"**
+       action button, **Re-Run**, **Export .txt**, **Close**, `tvFocusOutline`, 48dp touch targets,
+       and Compose `testTag`s.
+   - Reactive Lifecycle Wiring:
+     - `StorageDiscoveryController.kt`: Added `onUsbStateChanged: () -> Unit` callback fired on USB
+       attach, detach, and permission grant/deny.
+     - `FileManagerViewModel.kt`: Added `healthCheckState: StateFlow<OtgHealthCheckUiState?>`,
+       `openOtgHealthCheck()`, `runOtgHealthCheck()`, `exportOtgHealthCheckReport()`,
+       `closeOtgHealthCheck()`, `healthCheckJob` cancellation in `onCleared()`, and automatic
+       diagnostic re-run when USB permission/attach state changes.
+   - Wired into 3 User Entry Points (in `MainActivity.kt`):
+     1. Home Dashboard (`HomeDashboardScreen.kt` -> `ExternalStorageSectionCard`): Context-aware
+        prominent `FilledTonalButton` when no drive is mounted or USB permission is missing, and a
+        compact `OutlinedButton` when external drives are mounted.
+     2. Top App Bar Overflow Menu (`AppChromeComponents.kt` -> `AppTopAppBar`): `OTG Health Check`
+        menu item reachable from any folder view.
+     3. Settings Sheet (`AppearanceSettingsSheet.kt`): `OTG & Storage Health Check` row under
+        "Storage & USB Diagnostics".
+
+C. ANDROID TV D-PAD & TABLET ERGONOMICS
+   - Modernized `app/src/main/java/com/example/ui/components/TvFocusModifier.kt`:
+     - Eliminated deprecated `Modifier.composed {}` and replaced it with a clean `@Composable`
+       `Modifier.tvFocusOutline(...)` featuring smooth animated border width/color and subtle focus tint.
+   - Applied visible D-Pad focus outlines and guaranteed >= 48dp touch targets across:
+     - `AppChromeComponents.kt` (TopAppBar icon actions & adaptive NavigationBar / NavigationRail items)
+     - `HomeDashboardScreen.kt` (search bar, mode switcher, internal storage card, OTG Health Check CTA, category tiles)
+     - `FileBrowserListAndGrid.kt` (`CategoryFilterChipsRow` chips, `BreadcrumbPathBar` back & path segments)
+     - `DualPaneScreen.kt` (command bar buttons upgraded to 48dp min height, portrait pane switchers, `DualPaneFileRow`)
+     - `AppearanceSettingsSheet.kt` & `OtgHealthCheckSheet.kt` (with proper `BackHandler` support).
+
+D. ZERO-WARNING ANDROID LINT & BACKUP XML CLEANUP
+   - Fixed `app/src/main/res/xml/data_extraction_rules.xml`:
+     - Removed invalid `domain="cache"` (which caused 2 `FullBackupContent` Lint errors; Android
+       auto-excludes cache) and replaced it with `<exclude domain="external" path="." />` in both
+       `<cloud-backup>` and `<device-transfer>`.
+   - Added `app/lint.xml`:
+     - Configured targeted ignores only for `GradleDependency` (pinned template toolchain versions)
+       and `IconLauncherShape` (legacy API 24-25 PNG fallbacks; API 26+ uses adaptive icons).
+   - Result: Android Lint (`:app:lintDebug` and `:app:lintVitalRelease`) improved from
+     **2 errors, 8 warnings** down to **0 errors, 0 warnings** (`No issues found.`), with
+     **0 Kotlin/Compose warnings across all 87 source files**.
+
+E. AUTOMATED TESTING COVERAGE (17 TEST FILES UNDER `app/src/test/java/com/example/`)
+   - Added `Phase14ReconstructionTest.kt` (5 pure-JVM tests for Health Check verdicts,
+     inline permission deviceId, SHA-256 probe failure, `.txt` formatting, and
+     modularized `VirtualSandboxFileSystem`).
+   - Added `Phase15OtgAndTvEdgeCaseTest.kt` (5 pure-JVM regression tests covering):
+     1. `TvFocusPolicy` non-duplicating focus rules (eliminating nested double focus
+        stops on clickable Material 3 buttons/chips/tabs while keeping info cards
+        scrollable on Android TV, plus smooth 140ms focus exit animation).
+     2. `UsbPendingMountResolver` detach cleanup and strict `deviceId` permission
+        matching (plus eject-before-refresh sequencing in `StorageDiscoveryController`).
+     3. Centralized Read-Only filesystem (`exFAT`, `NTFS`, `ext2/3/4`) fast-fail
+        messages (`UsbBlockStorageEngine.buildReadOnlyMessage`) before cache staging,
+        plus safe `UsbDeviceConnection` cleanup on failed mounts.
+     4. Full Read-Only filesystem mutation rejection preserving existing files intact.
+   - Verified alongside existing Phases 2–13 unit & regression test suites.
+
+F. UNIFIED ALL-GREEN GITHUB ACTIONS CI/CD WORKFLOW (`.github/workflows/ci-and-apk.yml`)
+   - Triggers on push to `main`, version tags `v*`, pull requests to `main`, and `workflow_dispatch`.
+   - Uses JDK 21 (Temurin), Android SDK API 36.1 (`platforms;android-36.1`, `build-tools;36.0.0`),
+     and Gradle 9.3.1 (via `gradle`, never `./gradlew`).
+   - Preserves `--no-configuration-cache` on unit tests, lint, and release builds for Kotlin/Compose
+     mapping stability.
+   - Pipeline stages:
+     1. `python3 scripts/verify_invariants.py` (static security/offline invariants)
+     2. `gradle --no-daemon --no-configuration-cache :app:testDebugUnitTest --stacktrace`
+     3. `gradle --no-daemon --no-configuration-cache :app:lintDebug :app:lintVitalRelease --stacktrace`
+     4. `gradle --no-daemon :app:assembleDebug --stacktrace`
+     5. R8-minified Release build:
+        - If official signing secrets are present (`KEYSTORE_BASE64` or `SIGNING_KEYSTORE_BASE64`,
+          `KEYSTORE_PASSWORD`, `KEY_PASSWORD`, keystore alias `upload`): decodes keystore to
+          `$RUNNER_TEMP/release.keystore`, builds signed `:app:assembleRelease` AND `:app:bundleRelease` (AAB).
+        - If signing secrets are not set: generates an ephemeral CI keystore to build & verify
+          R8-minified `:app:assembleRelease` (skips official AAB).
+        - Always deletes `$RUNNER_TEMP/release.keystore` in an `if: always()` cleanup step.
+     6. Generates `SHA256SUMS.txt` and uploads named artifacts:
+        - `bladerunner-otg-debug-apk`
+        - `bladerunner-otg-release-apk`
+        - `bladerunner-otg-release-aab` (conditional on official signing secrets)
+        - `unit-test-reports`
+        - `android-lint-report`
+     7. Automatically publishes a GitHub Release on `v*` tags.
+
+--------------------------------------------------------------------------------
+5. LATEST VERIFICATION RESULTS (ALL GREEN)
+--------------------------------------------------------------------------------
+- `python3 scripts/verify_invariants.py`                -> PASS (6/6 checks, 0 violations, 87 files)
+- `gradle :app:testDebugUnitTest`                       -> BUILD SUCCESSFUL (includes Phase 14 & Phase 15)
+- `gradle :app:lintDebug :app:lintVitalRelease`         -> BUILD SUCCESSFUL (0 errors, 0 warnings)
+- Debug APK (`compile_applet` / `:app:assembleDebug`)   -> BUILD SUCCESSFUL
+- Release APK (`:app:assembleRelease`, R8 minified)     -> BUILD SUCCESSFUL (2.7 MB `app-release.apk`)
+
+--------------------------------------------------------------------------------
+6. RULES FOR ANY FUTURE WORK YOU ASK GEMINI TO PERFORM
+--------------------------------------------------------------------------------
+When modifying BladeRunner OTG in future sessions:
+1. Keep changes small, surgical, and sequential (2-3 files per batch; avoid giant rewrites).
+2. Preserve all 6 static invariants verified by `scripts/verify_invariants.py`.
+3. Never modify `debug.keystore*`, `signingConfigs`, or `buildTypes.*.signingConfig` in `app/build.gradle.kts`.
+4. Always use `gradle` (never `./gradlew`) and keep `--no-configuration-cache` on release/lint/test tasks.
+5. Re-verify with `verify_invariants.py`, `:app:testDebugUnitTest`, `:app:lintDebug`, and APK builds after every change.
+
+[INSERT YOUR NEXT REQUEST OR TASK FOR GEMINI BELOW THIS LINE]
+=>

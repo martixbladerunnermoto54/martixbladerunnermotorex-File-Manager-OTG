@@ -1,0 +1,10 @@
+You are working on BladeRunner OTG (applicationId com.aistudio.otgmaster.vqxkzn, namespace com.example; minSdk 24, compileSdk 36 / android-36.1, targetSdk 36, Java 11 on JDK 21, Kotlin 2.4.21, AGP 9.1.1, Gradle 9.3.1, Compose BOM 2024.09.00, Robolectric 4.16.1).
+
+Goal for THIS turn ONLY: Begin safely splitting `app/src/main/java/com/example/data/usb/UserspaceFilesystems.kt` (2,281 lines) into cohesive files under `com.example.data.usb` WITHOUT breaking package visibility or tests.
+
+Strict execution rules:
+1. Work on AT MOST 2–3 files in this turn, strictly ONE file write/edit at a time (no parallel write bursts).
+2. Extract only the core block-slice, filesystem detection, and sandbox/archive helper types first (e.g., `PartitionBlockSlice.kt`, `UserspaceFilesystemDetector.kt`, `VirtualSandboxFileSystem.kt`), keeping all existing `internal`/package-private symbols accessible across `com.example.data.usb`.
+3. Ensure `ArchiveExtractionGuard` usage in `UsbBlockStorageEngine.kt` (if touched) uses `recordEntryOpened()`, `validateEntryPath()`, and `recordBytesWritten(...)`. Do NOT delete `UserspaceFilesystems.kt` yet in this first batch.
+4. Respect all invariants: no `INTERNET` or `ACCESS_NETWORK_STATE`, no `!!`, use `.toUri()` instead of `Uri.parse(...)`, no NDK/C/C++/CMake, no `material-icons-extended`, and never modify `debug.keystore*` or `signingConfigs` in `app/build.gradle.kts`.
+5. After editing, run `python3 scripts/verify_invariants.py` and `./gradlew :app:testDebugUnitTest --no-configuration-cache`. Stop after reporting results and what remains to extract from `UserspaceFilesystems.kt`.

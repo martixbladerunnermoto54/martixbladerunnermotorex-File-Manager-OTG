@@ -135,14 +135,16 @@ class UsbBlockStorageEngine(
         telemetry: UsbHardwareTelemetry?,
         hasOsKernelMount: Boolean
     ): Result<List<MountedUsbPartitionSummary>> = withContext(Dispatchers.IO) {
+        var openedSession: RawBlockSession? = null
+        var registered = false
         try {
             // Close any previous session for the same deviceId cleanly
             ejectDevice(device.deviceId)
 
             val session = blockBridge.openBlockDevice(device, connection).getOrThrow()
+            openedSession = session
             val partitions = PartitionTableParser.parse(session)
             if (partitions.isEmpty()) {
-                session.close()
                 return@withContext Result.failure(
                     IOException("No MBR, GPT, or Superfloppy partition found on ${device.productName ?: "USB drive"}.")
                 )
@@ -189,7 +191,6 @@ class UsbBlockStorageEngine(
             }
 
             if (devSession.partitions.isEmpty()) {
-                session.close()
                 return@withContext Result.failure(
                     IOException(
                         mountErrors.joinToString("; ").ifBlank {
@@ -200,6 +201,7 @@ class UsbBlockStorageEngine(
             }
 
             sessions[device.deviceId] = devSession
+            registered = true
             publishMountedSnapshot()
             val created = _mountedPartitions.value.filter { it.deviceId == device.deviceId }
             Result.success(created)
@@ -207,6 +209,14 @@ class UsbBlockStorageEngine(
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
+        } finally {
+            if (!registered) {
+                if (openedSession != null) {
+                    runCatching { openedSession.close() }
+                } else {
+                    runCatching { connection.close() }
+                }
+            }
         }
     }
 
@@ -422,6 +432,13 @@ class UsbBlockStorageEngine(
         return handle.fs.openInputStream(parsed.path)
     }
 
+    private fun requireWritable(handle: MountedPartitionHandle, operationLabel: String) {
+        val info = handle.fs.volumeInfo
+        if (info.isReadOnly) {
+            throw UnsupportedOperationException(buildReadOnlyMessage(info.fsType, operationLabel))
+        }
+    }
+
     suspend fun writeStreamToUsb(
         parentDirUri: Uri,
         fileName: String,
@@ -433,6 +450,7 @@ class UsbBlockStorageEngine(
         val devSession = sessions[parsed.deviceId] ?: throw IOException("USB drive is no longer mounted.")
         val handle = devSession.partitions[parsed.partitionIndex]
             ?: throw IOException("USB partition is no longer mounted.")
+        requireWritable(handle, "writing files")
         val written = devSession.mutex.withLock {
             val entry = handle.fs.writeFile(parsed.path, fileName, inputStream, expectedSizeBytes, onBytesWritten)
             handle.fs.sync()
@@ -447,6 +465,7 @@ class UsbBlockStorageEngine(
         val devSession = sessions[parsed.deviceId] ?: throw IOException("USB drive is no longer mounted.")
         val handle = devSession.partitions[parsed.partitionIndex]
             ?: throw IOException("USB partition is no longer mounted.")
+        requireWritable(handle, "creating folders")
         val finalPath = devSession.mutex.withLock {
             val path = ensureDirectoryPathLocked(handle.fs, parsed.path, segments)
             handle.fs.sync()
@@ -470,6 +489,7 @@ class UsbBlockStorageEngine(
         val parsed = parseUsbUri(parentDirUri) ?: return@withContext false
         val devSession = sessions[parsed.deviceId] ?: return@withContext false
         val handle = devSession.partitions[parsed.partitionIndex] ?: return@withContext false
+        if (handle.fs.volumeInfo.isReadOnly) return@withContext false
         val targetPath = joinPath(parsed.path, fileName)
         val ok = devSession.mutex.withLock {
             val res = handle.fs.delete(targetPath)
@@ -584,6 +604,7 @@ class UsbBlockStorageEngine(
             val parsed = parseUsbUri(parentUri) ?: throw IOException("Invalid USB URI.")
             val devSession = sessions[parsed.deviceId] ?: throw IOException("USB drive ejected.")
             val handle = devSession.partitions[parsed.partitionIndex] ?: throw IOException("Partition missing.")
+            requireWritable(handle, "creating folders")
             val safe = FileFormatting.sanitizeName(rawName)
             val created = devSession.mutex.withLock {
                 val entry = handle.fs.createDirectory(parsed.path, safe)
@@ -605,6 +626,7 @@ class UsbBlockStorageEngine(
                 val parsed = parseUsbUri(parentUri) ?: throw IOException("Invalid USB URI.")
                 val devSession = sessions[parsed.deviceId] ?: throw IOException("USB drive ejected.")
                 val handle = devSession.partitions[parsed.partitionIndex] ?: throw IOException("Partition missing.")
+                requireWritable(handle, "creating files")
                 val safe = FileFormatting.sanitizeName(rawName)
                 val bytes = initialContent.toByteArray(Charsets.UTF_8)
                 val created = devSession.mutex.withLock {
@@ -631,6 +653,7 @@ class UsbBlockStorageEngine(
             val parsed = parseUsbUri(itemUri) ?: throw IOException("Invalid USB URI.")
             val devSession = sessions[parsed.deviceId] ?: throw IOException("USB drive ejected.")
             val handle = devSession.partitions[parsed.partitionIndex] ?: throw IOException("Partition missing.")
+            requireWritable(handle, "renaming items")
             val safe = FileFormatting.sanitizeName(newRawName)
             val ok = devSession.mutex.withLock {
                 val res = handle.fs.rename(parsed.path, safe)
@@ -683,6 +706,7 @@ class UsbBlockStorageEngine(
                 val parsed = parseUsbUri(item.uri) ?: continue
                 val devSession = sessions[parsed.deviceId] ?: continue
                 val handle = devSession.partitions[parsed.partitionIndex] ?: continue
+                requireWritable(handle, "deleting items")
                 val ok = devSession.mutex.withLock {
                     val res = handle.fs.delete(parsed.path)
                     handle.fs.sync()
@@ -722,11 +746,7 @@ class UsbBlockStorageEngine(
             val destSession = sessions[destParsed.deviceId] ?: throw IOException("Destination USB drive ejected.")
             val destHandle = destSession.partitions[destParsed.partitionIndex]
                 ?: throw IOException("Destination USB partition not mounted.")
-            if (destHandle.fs.volumeInfo.isReadOnly) {
-                throw UnsupportedOperationException(
-                    "${destHandle.fs.volumeInfo.fsType.label} is mounted Read-Only. Copy to Internal Storage or a FAT32 drive instead."
-                )
-            }
+            requireWritable(destHandle, "writing files")
 
             var completed = 0
             val totalFiles = items.size.coerceAtLeast(1)
@@ -866,6 +886,7 @@ class UsbBlockStorageEngine(
             val destParsed = parseUsbUri(destinationDirUri) ?: throw IOException("Invalid USB destination URI.")
             val destSession = sessions[destParsed.deviceId] ?: throw IOException("USB drive ejected.")
             val destHandle = destSession.partitions[destParsed.partitionIndex] ?: throw IOException("Partition missing.")
+            requireWritable(destHandle, "creating ZIP archives")
             val safeName = FileFormatting.sanitizeName(archiveRawName).let {
                 if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip"
             }
@@ -960,6 +981,7 @@ class UsbBlockStorageEngine(
             val destParsed = parseUsbUri(destinationDirUri) ?: throw IOException("Invalid USB destination URI.")
             val destSession = sessions[destParsed.deviceId] ?: throw IOException("USB drive ejected.")
             val destHandle = destSession.partitions[destParsed.partitionIndex] ?: throw IOException("Partition missing.")
+            requireWritable(destHandle, "extracting ZIP archives")
             val srcParsed = parseUsbUri(zipItem.uri) ?: throw IOException("Invalid USB ZIP URI.")
             val srcSession = sessions[srcParsed.deviceId] ?: throw IOException("Source USB drive ejected.")
             val srcHandle = srcSession.partitions[srcParsed.partitionIndex] ?: throw IOException("Source USB partition missing.")
@@ -1230,6 +1252,9 @@ class UsbBlockStorageEngine(
         const val SANDBOX_NTFS_ID = -9001
         const val SANDBOX_EXFAT_ID = -9002
         const val SANDBOX_FAT32_ID = -9003
+
+        fun buildReadOnlyMessage(fsType: UserspaceFsType, operationLabel: String): String =
+            "${fsType.label} is mounted Read-Only and does not allow $operationLabel. Copy files to Internal Storage or a FAT32 drive instead."
 
         fun buildUsbUri(deviceId: Int, partitionIndex: Int, path: String): Uri {
             val norm = normalizePath(path)

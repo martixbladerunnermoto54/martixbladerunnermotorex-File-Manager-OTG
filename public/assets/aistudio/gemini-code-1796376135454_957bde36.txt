@@ -1,0 +1,17 @@
+Implement and wire the interactive OTG & Storage Self-Diagnostic Health Check for BladeRunner OTG using sequential file edits (max 3–4 files per turn).
+
+Requirements:
+1. Create `OtgStorageHealthChecker.kt` (in the appropriate data/usb or diagnostics package under `com.example`) that checks:
+   - Android USB Host capability (`PackageManager.FEATURE_USB_HOST` / `UsbManager`)
+   - Leanback / TV and tablet/phone form-factor state
+   - Storage permission tier (without adding `INTERNET` or `ACCESS_NETWORK_STATE`)
+   - Attached USB device VID/PID & mass-storage interface/endpoint info
+   - Partition / filesystem summary
+   - SHA-256 cache read/write integrity probe + non-destructive USB root probe (safe when no physical OTG device is attached in CI/container)
+2. Create `OtgHealthCheckSheet.kt` Compose UI and wire the health check state/actions into `FileManagerViewModel`, `MainActivity`, `AppTopAppBar`, `HomeDashboardScreen`, and `AppearanceSettingsSheet` (2–3 files per turn).
+3. Add `Phase14ReconstructionTest.kt` under `src/test` covering health-check verdicts (including no-OTG-device / host-absent / probe states) and modularized filesystem/archive behavior.
+
+Strict guardrails:
+- Sequential edits only; no parallel write storms.
+- Zero `!!`, zero `Uri.parse(...)` (use `androidx.core.net.toUri()`), pure Kotlin only, no `material-icons-extended`, no `debug.keystore*` or `signingConfigs` edits.
+- Run `./gradlew testDebugUnitTest assembleDebug --no-configuration-cache` (with offline `-x` flags only if needed) and `python3 scripts/verify_invariants.py` if present. Report exact files touched and verification output.

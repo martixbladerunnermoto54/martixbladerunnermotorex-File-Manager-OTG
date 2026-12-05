@@ -1,0 +1,23 @@
+Perform a complete, deep modular reconstruction of the BladeRunner OTG Android codebase so that every core engine, UI screen, and GitHub Actions CI step compiles cleanly and works together end-to-end.
+
+### Core Objectives
+1. **Deep Modular Restructure (Keep All Features):**
+   - Break oversized files into clean, single-responsibility Kotlin modules: USB Mass Storage (CBW/CSW + SCSI), Filesystem drivers (FAT12/16/32 read/write; read-only exFAT, NTFS, ext2/3/4), File Transfer & Archive engine, Android TV Leanback streaming (`OtgStreamContentProvider`), and UI layers.
+   - Connect every disconnected screen, helper, and service into one cohesive app lifecycle with proper coroutine/state flow handling and zero stubbed or orphaned code.
+
+2. **Built-In OTG & Storage Self-Diagnostic:**
+   - Add/complete an interactive OTG & Storage Health Check tool that verifies Android USB Host capability, attached USB device VID/PID & mass-storage interfaces, detected partition/filesystem format, mount status, and read/write integrity.
+
+3. **Android TV D-Pad & Tablet Ergonomics:**
+   - Ensure full D-Pad focus traversal, visible focus states, Leanback TV banner/navigation support, and responsive layouts across phones, tablets, and Android TVs (including 1080p TV screens).
+
+4. **All-Green GitHub Actions CI & Zero Lint Warnings:**
+   - Resolve all Kotlin/Java compiler errors, Gradle dependency conflicts, and Android Lint warnings.
+   - Configure `.github/workflows/ci-and-apk.yml` as one reliable, all-green workflow that runs Lint + unit tests, builds the Debug APK on every push, and builds the signed/unsigned Release APK and AAB cleanly (preserving `--no-configuration-cache` for release Compose mapping stability).
+
+### Constraints
+- Do not strip out existing features to make the build pass.
+- Do not write meta-prompts or delegate tasks to external tools.
+- Refactor in clean, verifiable layers (Core USB/FS/Archive -> UI/TV/Diagnostics -> Lint & CI) so every file compiles cleanly.
+
+Start now by auditing the current codebase errors and refactoring the core USB, filesystem, transfer, and archive layers first.

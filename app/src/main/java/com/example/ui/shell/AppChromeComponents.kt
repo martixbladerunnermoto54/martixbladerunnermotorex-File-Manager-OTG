@@ -82,7 +82,8 @@ fun AppTopAppBar(
     onOpenRecursiveSearch: () -> Unit,
     onOpenDuplicateFinder: () -> Unit,
     onOpenRecentLocationsSheet: () -> Unit,
-    onOpenStorageAccessDialog: () -> Unit
+    onOpenStorageAccessDialog: () -> Unit,
+    onOpenOtgHealthCheck: () -> Unit = {}
 ) {
     val glass = LocalCyberGlass.current
 
@@ -99,7 +100,9 @@ fun AppTopAppBar(
             navigationIcon = {
                 IconButton(
                     onClick = onClearSelection,
-                    modifier = Modifier.testTag("close_multiselect_button")
+                    modifier = Modifier
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
+                        .testTag("close_multiselect_button")
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = "Exit multi-select")
                 }
@@ -107,13 +110,17 @@ fun AppTopAppBar(
             actions = {
                 IconButton(
                     onClick = onToggleSelectAll,
-                    modifier = Modifier.testTag("select_all_button")
+                    modifier = Modifier
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
+                        .testTag("select_all_button")
                 ) {
                     Icon(CyberIcons.SelectAllBox, contentDescription = "Select all")
                 }
                 IconButton(
                     onClick = onInvertSelection,
-                    modifier = Modifier.testTag("invert_selection_button")
+                    modifier = Modifier
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
+                        .testTag("invert_selection_button")
                 ) {
                     Icon(CyberIcons.InvertSelection, contentDescription = "Invert selection")
                 }
@@ -180,7 +187,9 @@ fun AppTopAppBar(
                         val isFavorited = favorites.any { it.uriString == currentFolderUri }
                         IconButton(
                             onClick = onToggleFavoriteFolder,
-                            modifier = Modifier.testTag("toggle_favorite_folder_button")
+                            modifier = Modifier
+                                .tvFocusOutline(RoundedCornerShape(24.dp))
+                                .testTag("toggle_favorite_folder_button")
                         ) {
                             Icon(
                                 imageVector = CyberIcons.StarFilled,
@@ -193,7 +202,9 @@ fun AppTopAppBar(
                     }
                     IconButton(
                         onClick = { onToggleSearch(!browserState.isSearchActive) },
-                        modifier = Modifier.testTag("toggle_search_button")
+                        modifier = Modifier
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("toggle_search_button")
                     ) {
                         Icon(
                             imageVector = if (browserState.isSearchActive) Icons.Rounded.Close else Icons.Rounded.Search,
@@ -202,7 +213,9 @@ fun AppTopAppBar(
                     }
                     IconButton(
                         onClick = onToggleViewMode,
-                        modifier = Modifier.testTag("toggle_view_mode_button")
+                        modifier = Modifier
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("toggle_view_mode_button")
                     ) {
                         Icon(
                             imageVector = if (preferences.viewMode == ViewMode.LIST) {
@@ -216,14 +229,18 @@ fun AppTopAppBar(
                     }
                     IconButton(
                         onClick = onOpenSortSheet,
-                        modifier = Modifier.testTag("open_sort_button")
+                        modifier = Modifier
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("open_sort_button")
                     ) {
                         Icon(CyberIcons.SortLines, contentDescription = "Sort files", modifier = Modifier.size(22.dp))
                     }
                 }
                 IconButton(
                     onClick = onOpenAppearanceSheet,
-                    modifier = Modifier.testTag("cycle_theme_button")
+                    modifier = Modifier
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
+                        .testTag("cycle_theme_button")
                 ) {
                     Icon(
                         imageVector = CyberIcons.Palette,
@@ -235,7 +252,9 @@ fun AppTopAppBar(
                 Box {
                     IconButton(
                         onClick = { onSetShowOverflowMenu(true) },
-                        modifier = Modifier.testTag("top_overflow_menu_button")
+                        modifier = Modifier
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("top_overflow_menu_button")
                     ) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
                     }
@@ -306,6 +325,14 @@ fun AppTopAppBar(
                                 onSetShowOverflowMenu(false)
                                 onOpenStorageAccessDialog()
                             }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("OTG Health Check") },
+                            onClick = {
+                                onSetShowOverflowMenu(false)
+                                onOpenOtgHealthCheck()
+                            },
+                            modifier = Modifier.testTag("overflow_otg_health_check_item")
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
@@ -400,21 +427,27 @@ fun AppAdaptiveNavigationBar(
             onClick = onNavigateHome,
             icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Home", modifier = Modifier.size(21.dp)) },
             label = { Text("Home", style = MaterialTheme.typography.labelMedium) },
-            modifier = Modifier.testTag("nav_tab_home")
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("nav_tab_home")
         )
         NavigationBarItem(
             selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.LOCAL_STORAGE,
             onClick = { onNavigateBrowser(WorkspaceTab.LOCAL_STORAGE) },
             icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Internal & Local", modifier = Modifier.size(21.dp)) },
             label = { Text("Local", style = MaterialTheme.typography.labelMedium) },
-            modifier = Modifier.testTag("nav_tab_local")
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("nav_tab_local")
         )
         NavigationBarItem(
             selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.OTG_DRIVE,
             onClick = { onNavigateBrowser(WorkspaceTab.OTG_DRIVE) },
             icon = { Icon(CyberIcons.Usb, contentDescription = "USB OTG", modifier = Modifier.size(21.dp)) },
             label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
-            modifier = Modifier.testTag("nav_tab_otg")
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("nav_tab_otg")
         )
         if (showDualPane) {
             NavigationBarItem(
@@ -422,7 +455,9 @@ fun AppAdaptiveNavigationBar(
                 onClick = onNavigateDualPane,
                 icon = { Icon(CyberIcons.SplitPane, contentDescription = "Dual-Pane", modifier = Modifier.size(21.dp)) },
                 label = { Text("Dual", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier.testTag("nav_tab_dual")
+                modifier = Modifier
+                    .tvFocusOutline()
+                    .testTag("nav_tab_dual")
             )
         }
     }

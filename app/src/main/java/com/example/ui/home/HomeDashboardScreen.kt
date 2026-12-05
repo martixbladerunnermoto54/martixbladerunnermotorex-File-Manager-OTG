@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -112,6 +113,7 @@ fun HomeDashboardScreen(
     onClearRecentLocations: () -> Unit,
     onOpenStorageAnalysis: () -> Unit,
     onOpenDuplicateFinder: () -> Unit,
+    onOpenOtgHealthCheck: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val glass = LocalCyberGlass.current
@@ -126,6 +128,7 @@ fun HomeDashboardScreen(
             GlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .tvFocusOutline(RoundedCornerShape(16.dp))
                     .clip(RoundedCornerShape(16.dp))
                     .clickable(onClick = onSearchClick)
                     .testTag("home_search_bar"),
@@ -167,6 +170,7 @@ fun HomeDashboardScreen(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .tvFocusOutline(RoundedCornerShape(12.dp))
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onToggleAppMode(mode) }
                             .testTag("app_mode_${mode.name.lowercase()}"),
@@ -238,7 +242,8 @@ fun HomeDashboardScreen(
                 onSafelyEjectUsb = onSafelyEjectUsb,
                 onToggleVirtualSandbox = onToggleVirtualSandbox,
                 onOpenSavedRoot = { onOpenSavedRoot(it, WorkspaceTab.OTG_DRIVE) },
-                onMountExternalSaf = onMountExternalSaf
+                onMountExternalSaf = onMountExternalSaf,
+                onOpenOtgHealthCheck = onOpenOtgHealthCheck
             )
         }
 
@@ -419,6 +424,7 @@ private fun InternalStorageCard(
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusOutline(MaterialTheme.shapes.large)
             .clip(MaterialTheme.shapes.large)
             .clickable(onClick = onClick)
             .testTag("home_internal_storage_card"),
@@ -538,7 +544,8 @@ private fun ExternalStorageSectionCard(
     onSafelyEjectUsb: (Int) -> Unit,
     onToggleVirtualSandbox: (Boolean) -> Unit,
     onOpenSavedRoot: (SavedFolderRoot) -> Unit,
-    onMountExternalSaf: () -> Unit
+    onMountExternalSaf: () -> Unit,
+    onOpenOtgHealthCheck: () -> Unit
 ) {
     val glass = LocalCyberGlass.current
     val hasHardwareOrVolumes = externalVolumes.isNotEmpty() || usbDevices.isNotEmpty() || mountedUsbPartitions.isNotEmpty()
@@ -791,6 +798,42 @@ private fun ExternalStorageSectionCard(
                 )
             }
 
+            val emphasizeHealthCheck = (!hasHardwareOrVolumes) || hasUnmountedPhysicalUsb || usbDevices.any { it.isMassStorage && !it.hasUsbPermission }
+            if (emphasizeHealthCheck) {
+                FilledTonalButton(
+                    onClick = onOpenOtgHealthCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
+                        .testTag("home_otg_health_check_button")
+                ) {
+                    Icon(CyberIcons.HashShield, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "OTG HEALTH CHECK & DIAGNOSTICS",
+                        style = TelemetryMonoSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onOpenOtgHealthCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
+                        .testTag("home_otg_health_check_button")
+                ) {
+                    Icon(CyberIcons.HashShield, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "OTG Health Check",
+                        style = TelemetryMonoSmall
+                    )
+                }
+            }
+
             // Toggleable Virtual OTG Test Sandbox (AI Studio Emulator / Preview Mode)
             VirtualOtgSandboxToggleRow(
                 enabled = isVirtualSandboxEnabled,
@@ -813,6 +856,7 @@ private data class HomeTileSpec(
 private fun HomeCategoryTile(spec: HomeTileSpec, modifier: Modifier = Modifier) {
     GlassCard(
         modifier = modifier
+            .tvFocusOutline(MaterialTheme.shapes.medium)
             .clip(MaterialTheme.shapes.medium)
             .clickable(onClick = spec.onClick)
             .testTag(spec.testTag),

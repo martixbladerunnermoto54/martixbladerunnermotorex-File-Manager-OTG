@@ -54,6 +54,7 @@ import com.example.data.FileItem
 import com.example.data.SavedFolderRoot
 import com.example.data.TransferMode
 import com.example.ui.components.BreadcrumbPathBar
+import com.example.ui.components.tvFocusOutline
 import com.example.ui.icons.CyberIcons
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.LocalCyberGlass
@@ -108,7 +109,8 @@ fun DualPaneScreen(
                     enabled = canTransferFromActive,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
                         .testTag("dual_pane_copy_button")
                 ) {
                     Icon(CyberIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -124,7 +126,8 @@ fun DualPaneScreen(
                     enabled = canMoveFromActive,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
                         .testTag("dual_pane_move_button")
                 ) {
                     Icon(CyberIcons.MoveFile, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -137,7 +140,8 @@ fun DualPaneScreen(
                     enabled = canCompare,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
                         .testTag("dual_pane_compare_sync_button")
                 ) {
                     Icon(CyberIcons.CompareSync, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -149,7 +153,8 @@ fun DualPaneScreen(
                     onClick = onSwapPanes,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
+                        .tvFocusOutline(RoundedCornerShape(24.dp))
                         .testTag("dual_pane_swap_button")
                 ) {
                     Icon(CyberIcons.SwapTab, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -227,6 +232,7 @@ fun DualPaneScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
+                                    .tvFocusOutline(RoundedCornerShape(10.dp))
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onSelectActiveSide(pane.side) }
                                     .testTag("dual_pane_switch_${pane.side.name}"),
@@ -589,6 +595,7 @@ private fun DualPaneFileRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .tvFocusOutline(RoundedCornerShape(10.dp))
             .clip(RoundedCornerShape(10.dp))
             .background(
                 if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)

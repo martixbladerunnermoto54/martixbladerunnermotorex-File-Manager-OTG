@@ -85,7 +85,7 @@ class RawUsbHardwareInspector(
     val rawBlockBridge: RawBlockBridge = PureKotlinUsbBlockBridge(),
     private val onUsbAttached: (UsbHardwareTelemetry) -> Unit,
     private val onUsbDetached: (deviceId: Int?, label: String) -> Unit,
-    private val onUsbPermissionResult: (deviceName: String, granted: Boolean) -> Unit = { _, _ -> }
+    private val onUsbPermissionResult: (deviceId: Int?, deviceName: String, granted: Boolean) -> Unit = { _, _, _ -> }
 ) {
     private val appContext: Context = context.applicationContext
 
@@ -126,7 +126,7 @@ class RawUsbHardwareInspector(
                     val label = runCatching { device?.productName?.takeIf { it.isNotBlank() } }.getOrNull()
                         ?: device?.deviceName
                         ?: "USB Device"
-                    onUsbPermissionResult(label, granted)
+                    onUsbPermissionResult(device?.deviceId, label, granted)
                 }
             }
         }
@@ -187,7 +187,7 @@ class RawUsbHardwareInspector(
                 refreshDevices()
                 val label = runCatching { device.productName?.takeIf { it.isNotBlank() } }.getOrNull()
                     ?: device.deviceName
-                onUsbPermissionResult(label, true)
+                onUsbPermissionResult(device.deviceId, label, true)
                 return true
             }
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

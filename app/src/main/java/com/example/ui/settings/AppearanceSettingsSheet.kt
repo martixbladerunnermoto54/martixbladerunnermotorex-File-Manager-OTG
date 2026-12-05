@@ -30,8 +30,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.FilledTonalButton
 import com.example.data.AppMode
 import com.example.data.UserPreferences
+import com.example.ui.components.tvFocusOutline
 import com.example.ui.theme.AppearanceMode
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.LocalCyberGlass
@@ -55,6 +58,7 @@ fun AppearanceSettingsSheet(
     onSelectAppMode: (AppMode) -> Unit,
     onToggleShowHidden: () -> Unit,
     onToggleVerifySha256: (Boolean) -> Unit,
+    onOpenOtgHealthCheck: () -> Unit = {},
     onExportDiagnosticReport: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -187,10 +191,30 @@ fun AppearanceSettingsSheet(
                 )
             }
 
+            HorizontalDivider(color = glass.hairlineBorder)
+
+            Text("STORAGE & USB DIAGNOSTICS", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
+
+            FilledTonalButton(
+                onClick = {
+                    onDismiss()
+                    onOpenOtgHealthCheck()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .tvFocusOutline(RoundedCornerShape(24.dp))
+                    .testTag("settings_otg_health_check_button")
+            ) {
+                Text("OTG & Storage Health Check")
+            }
+
             OutlinedButton(
                 onClick = onExportDiagnosticReport,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(48.dp)
+                    .tvFocusOutline(RoundedCornerShape(24.dp))
                     .testTag("settings_export_diagnostics_button")
             ) {
                 Text("Export Device & OTG Diagnostic Report (.txt)")

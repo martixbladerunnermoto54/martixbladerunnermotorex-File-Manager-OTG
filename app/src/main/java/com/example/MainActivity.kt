@@ -82,6 +82,7 @@ import com.example.ui.components.RenameItemDialog
 import com.example.ui.components.SavedMountsSheet
 import com.example.ui.components.StorageAccessExplanationDialog
 import com.example.ui.components.TransferProgressDialog
+import com.example.ui.diagnostics.OtgHealthCheckSheet
 import com.example.ui.dualpane.DirectoryCompareSyncSheet
 import com.example.ui.dualpane.DualPaneScreen
 import com.example.ui.dualpane.PaneSide
@@ -164,6 +165,7 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     val archiveBrowserState by viewModel.archiveBrowserState.collectAsStateWithLifecycle()
     val recursiveSearchState by viewModel.recursiveSearchState.collectAsStateWithLifecycle()
     val duplicateFinderState by viewModel.duplicateFinderState.collectAsStateWithLifecycle()
+    val healthCheckState by viewModel.healthCheckState.collectAsStateWithLifecycle()
     val interruptedCheckpoint by viewModel.interruptedTransferCheckpoint.collectAsStateWithLifecycle()
 
     var showSortSheet by rememberSaveable { mutableStateOf(false) }
@@ -372,7 +374,8 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                         onOpenRecursiveSearch = viewModel::openRecursiveSearch,
                         onOpenDuplicateFinder = viewModel::openDuplicateFinder,
                         onOpenRecentLocationsSheet = { showRecentLocationsSheet = true },
-                        onOpenStorageAccessDialog = { showStorageAccessDialog = true }
+                        onOpenStorageAccessDialog = { showStorageAccessDialog = true },
+                        onOpenOtgHealthCheck = viewModel::openOtgHealthCheck
                     )
                 },
                 floatingActionButton = {
@@ -487,6 +490,7 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                             onClearRecentLocations = viewModel::clearRecentLocations,
                             onOpenStorageAnalysis = viewModel::openStorageAnalysis,
                             onOpenDuplicateFinder = viewModel::openDuplicateFinder,
+                            onOpenOtgHealthCheck = viewModel::openOtgHealthCheck,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
@@ -586,8 +590,19 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
             onSelectAppMode = viewModel::setAppMode,
             onToggleShowHidden = viewModel::toggleShowHiddenFiles,
             onToggleVerifySha256 = viewModel::setVerifyTransfersSha256,
+            onOpenOtgHealthCheck = viewModel::openOtgHealthCheck,
             onExportDiagnosticReport = viewModel::exportDeviceDiagnosticReport,
             onDismiss = { showAppearanceSettingsSheet = false }
+        )
+    }
+
+    healthCheckState?.let { state ->
+        OtgHealthCheckSheet(
+            state = state,
+            onRerunCheck = viewModel::runOtgHealthCheck,
+            onRequestUsbPermission = viewModel::requestUsbHardwarePermission,
+            onExportReport = viewModel::exportOtgHealthCheckReport,
+            onDismiss = viewModel::closeOtgHealthCheck
         )
     }
 

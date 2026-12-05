@@ -1,0 +1,13 @@
+Perform a strict Android Lint cleanup and verify `.github/workflows/ci-and-apk.yml` for BladeRunner OTG using sequential edits (max 2–4 files per turn).
+
+Requirements:
+1. Update `app/src/main/res/xml/data_extraction_rules.xml` to remove the boilerplate `TODO` comment and configure clean, valid rules aligned with the offline app.
+2. Run `./gradlew lintDebug --no-configuration-cache` (adding `-x :app:produceReleaseComposeMapping -x :app:mergeReleaseComposeMapping` only if offline container lacks `compose-group-mapping:2.4.21`), inspect the lint report, and fix reported Kotlin/Java/XML warnings in small batches.
+3. Audit `.github/workflows/ci-and-apk.yml` so it stays a single consolidated workflow with:
+   - Invariant checks, lint, and unit tests
+   - `--no-configuration-cache` on release/lint Gradle tasks to avoid Kotlin 2.4.21 Compose mapping serialization issues
+   - Debug APK build, plus Release APK build and conditional Release AAB (`:app:bundleRelease`) when `SIGNING_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, and `KEY_PASSWORD` secrets are present (without touching `debug.keystore*` or `signingConfigs` in `app/build.gradle.kts`).
+
+Strict guardrails:
+- Sequential edits only; no `!!`, no `Uri.parse(...)` (`androidx.core.net.toUri()`), pure Kotlin only, no `INTERNET`/`ACCESS_NETWORK_STATE`, no `material-icons-extended`.
+- Report every file changed, lint warning count before/after, and CI workflow status.

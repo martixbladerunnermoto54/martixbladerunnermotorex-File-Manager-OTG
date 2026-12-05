@@ -26,6 +26,33 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
+ * Pure-Kotlin state transitions for pending direct USB OTG mount requests across
+ * asynchronous detach and multi-device permission broadcasts.
+ */
+object UsbPendingMountResolver {
+    fun onDeviceDetached(pendingDeviceId: Int?, detachedDeviceId: Int?): Int? {
+        if (pendingDeviceId == null) return null
+        return if (detachedDeviceId == null || detachedDeviceId == pendingDeviceId) null else pendingDeviceId
+    }
+
+    /**
+     * Returns `(nextPendingDeviceId, deviceIdToAutoMount)`.
+     * Unrelated device permission broadcasts leave a pending mount for another device intact.
+     */
+    fun onPermissionResult(
+        pendingDeviceId: Int?,
+        resolvedDeviceId: Int?,
+        granted: Boolean
+    ): Pair<Int?, Int?> {
+        if (pendingDeviceId == null) return null to null
+        if (resolvedDeviceId != null && resolvedDeviceId != pendingDeviceId) {
+            return pendingDeviceId to null
+        }
+        return if (granted) null to pendingDeviceId else null to null
+    }
+}
+
+/**
  * Focused controller owning USB OTG hardware discovery, Tier-3 direct USB BOT/SCSI mounting,
  * Virtual OTG Sandbox toggle, OS storage volume monitoring, storage recovery banners,
  * and bounded storage analysis.
@@ -40,6 +67,7 @@ class StorageDiscoveryController(
     private val isViewingOtgTab: () -> Boolean,
     private val onRefreshActiveDirectory: () -> Unit,
     private val onMountedUsbPartitionReady: (MountedUsbPartitionSummary) -> Unit = {},
+    private val onUsbStateChanged: () -> Unit = {},
     private val onNotice: (String) -> Unit
 ) {
     private val deviceDiscovery = DeviceStorageDiscovery(context, storageCoordinator)
@@ -67,19 +95,20 @@ class StorageDiscoveryController(
                 _storageRecoveryBanner.value = null
             }
             onNotice("OTG CONNECTED: ${info.productName} (${info.deviceRole.label})")
+            onUsbStateChanged()
         },
         onUsbDetached = { detachedDeviceId, label ->
-            volumeMonitor.refreshNow()
-            onNotice("OTG DETACHED: $label")
-            scope.launch {
-                if (detachedDeviceId != null) {
-                    usbBlockEngine.ejectDevice(detachedDeviceId)
-                } else {
-                    usbBlockEngine.ejectAllPhysicalDevices()
-                }
+            pendingDirectMountDeviceId = UsbPendingMountResolver.onDeviceDetached(
+                pendingDeviceId = pendingDirectMountDeviceId,
+                detachedDeviceId = detachedDeviceId
+            )
+            if (directMountJob?.isActive == true) {
+                directMountJob?.cancel()
             }
+            onNotice("OTG DETACHED: $label")
             val hadActiveTransfer = onUsbDetachedCancelTransfers()
-            if (isViewingOtgTab() || hadActiveTransfer) {
+            val shouldRefreshBrowser = isViewingOtgTab() || hadActiveTransfer
+            if (shouldRefreshBrowser) {
                 _storageRecoveryBanner.value = StorageRecoveryBannerState(
                     title = "USB OTG Disconnected ($label)",
                     message = if (hadActiveTransfer) {
@@ -90,20 +119,36 @@ class StorageDiscoveryController(
                     canRemountSaf = true,
                     isUsbDisconnect = true
                 )
-                onRefreshActiveDirectory()
+            }
+            scope.launch {
+                if (detachedDeviceId != null) {
+                    usbBlockEngine.ejectDevice(detachedDeviceId)
+                } else {
+                    usbBlockEngine.ejectAllPhysicalDevices()
+                }
+                volumeMonitor.refreshNow()
+                if (shouldRefreshBrowser) {
+                    onRefreshActiveDirectory()
+                }
+                onUsbStateChanged()
             }
         },
-        onUsbPermissionResult = { deviceName, granted ->
-            val pendingId = pendingDirectMountDeviceId
-            pendingDirectMountDeviceId = null
+        onUsbPermissionResult = { deviceId, deviceName, granted ->
+            val (nextPending, autoMountId) = UsbPendingMountResolver.onPermissionResult(
+                pendingDeviceId = pendingDirectMountDeviceId,
+                resolvedDeviceId = deviceId,
+                granted = granted
+            )
+            pendingDirectMountDeviceId = nextPending
             if (granted) {
                 onNotice("USB host access granted for $deviceName")
-                if (pendingId != null) {
-                    mountDirectUsbDevice(pendingId)
+                if (autoMountId != null) {
+                    mountDirectUsbDevice(autoMountId)
                 }
             } else {
                 onNotice("USB permission declined for $deviceName (SAF browsing still works)")
             }
+            onUsbStateChanged()
         }
     )
 

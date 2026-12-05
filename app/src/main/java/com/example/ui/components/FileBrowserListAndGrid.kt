@@ -110,7 +110,9 @@ fun CategoryFilterChipsRow(
                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                 ),
-                modifier = Modifier.testTag("category_chip_${category.name.lowercase()}")
+                modifier = Modifier
+                    .tvFocusOutline(RoundedCornerShape(10.dp))
+                    .testTag("category_chip_${category.name.lowercase()}")
             )
         }
     }
@@ -132,6 +134,7 @@ fun BreadcrumbPathBar(
                 onClick = onNavigateUp,
                 modifier = Modifier
                     .size(48.dp)
+                    .tvFocusOutline(RoundedCornerShape(24.dp))
                     .testTag("breadcrumb_back_button")
             ) {
                 Icon(
@@ -156,6 +159,7 @@ fun BreadcrumbPathBar(
                         color = if (isLast) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
+                            .tvFocusOutline(RoundedCornerShape(6.dp))
                             .clip(RoundedCornerShape(6.dp))
                             .clickable { onBreadcrumbClick(index) }
                             .padding(horizontal = 8.dp, vertical = 10.dp)
