@@ -60,12 +60,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppModeCapabilities
+import com.example.data.FileCategory
 import com.example.data.FileFormatting
 import com.example.data.FileItem
 import com.example.data.TransferMode
+import com.example.data.UnifiedNode
 import com.example.data.WorkspaceTab
+import com.example.data.toUnifiedNode
 import com.example.ui.AppDestination
 import com.example.ui.FileManagerViewModel
+import com.example.ui.SuperAppSuiteViewModel
 import com.example.ui.archive.ArchiveBrowserSheet
 import com.example.ui.archive.CreateArchiveDialog
 import com.example.ui.browser.FileInspectorDialog
@@ -73,7 +77,6 @@ import com.example.ui.browser.RecentLocationsSheet
 import com.example.ui.browser.SortBottomSheet
 import com.example.ui.components.BatchRenameDialog
 import com.example.ui.components.BuiltInImageViewerDialog
-import com.example.ui.components.BuiltInTextViewerDialog
 import com.example.ui.components.CreateFolderOrTextDialog
 import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.DestinationFolderSheet
@@ -88,22 +91,37 @@ import com.example.ui.dualpane.DualPaneScreen
 import com.example.ui.dualpane.PaneSide
 import com.example.ui.home.HomeDashboardScreen
 import com.example.ui.home.StorageAnalysisSheet
+import com.example.ui.media.AudioEqualizerSheet
+import com.example.ui.media.AudioMiniPlayerBar
+import com.example.ui.media.MediaHubScreen
+import com.example.ui.media.UniversalAudioPlayerSheet
+import com.example.ui.media.UniversalVideoPlayerOverlay
+import com.example.ui.office.OfflineOfficeReaderOverlay
+import com.example.ui.office.ProTextAndCsvEditorOverlay
 import com.example.ui.settings.AppearanceSettingsSheet
+import com.example.ui.settings.SuperSettingsCallbacks
+import com.example.ui.settings.SuperSettingsScreen
 import com.example.ui.shell.AppAdaptiveNavigationBar
 import com.example.ui.shell.AppAdaptiveNavigationRail
 import com.example.ui.shell.AppTopAppBar
 import com.example.ui.shell.BrowserWorkspaceSection
 import com.example.ui.theme.BladeRunnerOtgTheme
 import com.example.ui.theme.CyberAmbientBackdrop
+import com.example.ui.tools.AppManagerSheet
+import com.example.ui.tools.CleanAndToolsScreen
+import com.example.ui.tools.RecycleBinSheet
+import com.example.ui.tools.SafeVaultSheet
 import com.example.ui.transfer.TransferConflictDialog
 import com.example.ui.transfer.TransferQueueSheet
 import com.example.ui.utilities.DuplicateFinderSheet
 import com.example.ui.utilities.FileSplitJoinDialog
 import com.example.ui.utilities.RecursiveSearchSheet
+import androidx.core.net.toUri
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val fileManagerViewModel: FileManagerViewModel by viewModels()
+    private val superSuiteViewModel: SuperAppSuiteViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,9 +131,13 @@ class MainActivity : ComponentActivity() {
 
             BladeRunnerOtgTheme(
                 themeMode = prefs.themeMode,
-                appearanceMode = prefs.appearanceMode
+                appearanceMode = prefs.appearanceMode,
+                dynamicColorEnabled = prefs.dynamicColorEnabled
             ) {
-                BladeRunnerOtgApp(viewModel = fileManagerViewModel)
+                BladeRunnerOtgApp(
+                    viewModel = fileManagerViewModel,
+                    superSuiteViewModel = superSuiteViewModel
+                )
             }
         }
     }
@@ -130,7 +152,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
+private fun BladeRunnerOtgApp(
+    viewModel: FileManagerViewModel,
+    superSuiteViewModel: SuperAppSuiteViewModel
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -167,6 +192,17 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     val duplicateFinderState by viewModel.duplicateFinderState.collectAsStateWithLifecycle()
     val healthCheckState by viewModel.healthCheckState.collectAsStateWithLifecycle()
     val interruptedCheckpoint by viewModel.interruptedTransferCheckpoint.collectAsStateWithLifecycle()
+
+    val mediaState by superSuiteViewModel.mediaState.collectAsStateWithLifecycle()
+    val mediaHubState by superSuiteViewModel.mediaHubState.collectAsStateWithLifecycle()
+    val officeReaderState by superSuiteViewModel.officeReaderState.collectAsStateWithLifecycle()
+    val vaultState by superSuiteViewModel.vaultState.collectAsStateWithLifecycle()
+    val appManagerState by superSuiteViewModel.appManagerState.collectAsStateWithLifecycle()
+    val trashItems by superSuiteViewModel.trashItems.collectAsStateWithLifecycle()
+    val isRecycleBinOpen by superSuiteViewModel.isRecycleBinOpen.collectAsStateWithLifecycle()
+    val emptyFolders by superSuiteViewModel.emptyFolders.collectAsStateWithLifecycle()
+    val isScanningEmptyFolders by superSuiteViewModel.isScanningEmptyFolders.collectAsStateWithLifecycle()
+    var hasScannedMediaOnce by rememberSaveable { mutableStateOf(false) }
 
     var showSortSheet by rememberSaveable { mutableStateOf(false) }
     var showOverflowMenu by rememberSaveable { mutableStateOf(false) }
@@ -260,6 +296,29 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
         }
     }
 
+    val subtitlePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            superSuiteViewModel.loadExternalSubtitleUri(uri, preferences.subtitleEncoding)
+        }
+    }
+
+    val vaultImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            superSuiteViewModel.lockContentUriIntoVault(uri)
+        }
+    }
+
+    LaunchedEffect(activeDestination) {
+        if (activeDestination == AppDestination.MEDIA_HUB && !hasScannedMediaOnce) {
+            hasScannedMediaOnce = true
+            superSuiteViewModel.scanMediaLibraries()
+        }
+    }
+
     BackHandler(
         enabled = imageViewerState != null ||
             textViewerState != null ||
@@ -267,13 +326,21 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
             browserState.isSearchActive ||
             browserState.breadcrumbs.size > 1 ||
             activeDestination == AppDestination.BROWSER ||
-            activeDestination == AppDestination.DUAL_PANE
+            activeDestination == AppDestination.DUAL_PANE ||
+            activeDestination == AppDestination.CLEAN_TOOLS ||
+            activeDestination == AppDestination.MEDIA_HUB ||
+            activeDestination == AppDestination.SETTINGS
     ) {
         viewModel.handleBackNavigation()
     }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg -> snackbarHostState.showSnackbar(msg) }
+    }
+
+    LaunchedEffect(Unit) {
+        superSuiteViewModel.bindStorageStreamOpener(viewModel::openStreamForUri)
+        superSuiteViewModel.snackbarEvents.collect { msg -> snackbarHostState.showSnackbar(msg) }
     }
 
     fun openExternally(item: FileItem) {
@@ -284,6 +351,22 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
         } catch (e: Exception) {
             scope.launch { snackbarHostState.showSnackbar("Unable to open file: ${e.message}") }
         }
+    }
+
+    fun openNodeExternally(node: UnifiedNode) {
+        val item = FileItem(
+            uri = node.uriString.toUri(),
+            uriString = node.uriString,
+            name = node.name,
+            mimeType = node.mimeType,
+            sizeBytes = node.sizeBytes,
+            lastModifiedMs = node.lastModifiedMs,
+            isDirectory = node.isDirectory,
+            category = FileFormatting.classifyCategory(node.name, node.mimeType, node.isDirectory),
+            canRead = node.canRead,
+            canWrite = node.canWrite
+        )
+        openExternally(item)
     }
 
     fun shareExternally(item: FileItem) {
@@ -309,11 +392,40 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     }
 
     fun handlePrimaryFileTap(item: FileItem) {
+        val node = item.toUnifiedNode()
         when {
             item.isDirectory -> viewModel.openSubfolder(item)
             item.isArchiveContainer -> viewModel.openArchiveBrowser(item)
+            node.isVideoPlayable && preferences.useBuiltInMediaPlayers -> {
+                superSuiteViewModel.mediaController.openVideo(
+                    node = node,
+                    defaultSpeed = preferences.defaultPlaybackSpeed
+                )
+            }
+            node.isAudioPlayable && preferences.useBuiltInMediaPlayers -> {
+                val siblingAudio = browserState.items
+                    .filter { !it.isDirectory }
+                    .map { it.toUnifiedNode() }
+                    .filter { it.isAudioPlayable }
+                val queue = if (siblingAudio.any { it.uriString == node.uriString }) siblingAudio else listOf(node)
+                val startIndex = queue.indexOfFirst { it.uriString == node.uriString }.coerceAtLeast(0)
+                superSuiteViewModel.mediaController.openAudioQueue(
+                    tracks = queue,
+                    startIndex = startIndex,
+                    openFullPlayer = true,
+                    defaultSpeed = preferences.defaultPlaybackSpeed,
+                    defaultPreset = preferences.equalizerPreset
+                )
+            }
+            node.isOfficeDocument || node.isPdfDocument -> {
+                superSuiteViewModel.openOfficeOrPdfDocument(
+                    node = node,
+                    openStream = { uri -> viewModel.openStreamForUri(uri) },
+                    pdfQuality = preferences.pdfRenderQuality
+                )
+            }
             item.isImagePreviewable -> viewModel.openImageViewer(item)
-            item.isTextPreviewable -> viewModel.openTextViewer(item)
+            item.isTextPreviewable || node.isCsvDocument -> viewModel.openTextViewer(item)
             else -> openExternally(item)
         }
     }
@@ -335,8 +447,9 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                     activeTab = browserState.activeTab,
                     showDualPane = modeCaps.showDualPaneNavigation,
                     onNavigateHome = viewModel::navigateToHome,
-                    onNavigateBrowser = { viewModel.navigateToBrowser(it) },
-                    onNavigateDualPane = viewModel::navigateToDualPane
+                    onNavigateCleanTools = viewModel::navigateToCleanTools,
+                    onNavigateMediaHub = viewModel::navigateToMediaHub,
+                    onNavigateSettings = viewModel::navigateToSettings
                 )
             }
 
@@ -395,45 +508,57 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                     }
                 },
                 bottomBar = {
-                    if (browserState.isMultiSelectActive && activeDestination == AppDestination.BROWSER) {
-                        AnimatedVisibility(
-                            visible = true,
-                            enter = slideInVertically { it },
-                            exit = slideOutVertically { it }
-                        ) {
-                            val selectedItems = viewModel.getSelectedItems()
-                            MultiSelectBottomActionBar(
-                                activeTab = browserState.activeTab,
-                                selectedItems = selectedItems,
-                                canWriteCurrentDir = canWriteCurrentDir,
-                                onSendToOtherTab = {
-                                    viewModel.sendItemsToOtherTab(
-                                        items = selectedItems,
-                                        mode = TransferMode.COPY,
-                                        onNeedPickOtherTabFolder = { transferTargetLauncher.launch(null) }
-                                    )
-                                },
-                                onCopy = { destinationSheetPayload = selectedItems to TransferMode.COPY },
-                                onMove = { destinationSheetPayload = selectedItems to TransferMode.MOVE },
-                                onCompressZip = { zipTargets = selectedItems },
-                                onExtractZip = { selectedItems.singleOrNull()?.let { viewModel.openArchiveBrowser(it) } },
-                                onRenameOrBatch = {
-                                    if (selectedItems.size == 1) renameTarget = selectedItems.first()
-                                    else if (selectedItems.size > 1) batchRenameTargets = selectedItems
-                                },
-                                onInspect = { selectedItems.singleOrNull()?.let { viewModel.openInspector(it) } },
-                                onDelete = { deleteTargets = selectedItems }
+                    Column {
+                        if (mediaState.hasActiveAudioSession && !mediaState.isVideoPlayerOpen) {
+                            AudioMiniPlayerBar(
+                                state = mediaState,
+                                onExpandFullPlayer = { superSuiteViewModel.mediaController.setFullAudioPlayerOpen(true) },
+                                onTogglePlayPause = superSuiteViewModel.mediaController::toggleAudioPlayPause,
+                                onNextTrack = superSuiteViewModel.mediaController::nextAudioTrack,
+                                onStopAndClose = superSuiteViewModel.mediaController::stopAndClearAudio
                             )
                         }
-                    } else if (!useNavRail) {
-                        AppAdaptiveNavigationBar(
-                            activeDestination = activeDestination,
-                            activeTab = browserState.activeTab,
-                            showDualPane = modeCaps.showDualPaneNavigation,
-                            onNavigateHome = viewModel::navigateToHome,
-                            onNavigateBrowser = { viewModel.navigateToBrowser(it) },
-                            onNavigateDualPane = viewModel::navigateToDualPane
-                        )
+                        if (browserState.isMultiSelectActive && activeDestination == AppDestination.BROWSER) {
+                            AnimatedVisibility(
+                                visible = true,
+                                enter = slideInVertically { it },
+                                exit = slideOutVertically { it }
+                            ) {
+                                val selectedItems = viewModel.getSelectedItems()
+                                MultiSelectBottomActionBar(
+                                    activeTab = browserState.activeTab,
+                                    selectedItems = selectedItems,
+                                    canWriteCurrentDir = canWriteCurrentDir,
+                                    onSendToOtherTab = {
+                                        viewModel.sendItemsToOtherTab(
+                                            items = selectedItems,
+                                            mode = TransferMode.COPY,
+                                            onNeedPickOtherTabFolder = { transferTargetLauncher.launch(null) }
+                                        )
+                                    },
+                                    onCopy = { destinationSheetPayload = selectedItems to TransferMode.COPY },
+                                    onMove = { destinationSheetPayload = selectedItems to TransferMode.MOVE },
+                                    onCompressZip = { zipTargets = selectedItems },
+                                    onExtractZip = { selectedItems.singleOrNull()?.let { viewModel.openArchiveBrowser(it) } },
+                                    onRenameOrBatch = {
+                                        if (selectedItems.size == 1) renameTarget = selectedItems.first()
+                                        else if (selectedItems.size > 1) batchRenameTargets = selectedItems
+                                    },
+                                    onInspect = { selectedItems.singleOrNull()?.let { viewModel.openInspector(it) } },
+                                    onDelete = { deleteTargets = selectedItems }
+                                )
+                            }
+                        } else if (!useNavRail) {
+                            AppAdaptiveNavigationBar(
+                                activeDestination = activeDestination,
+                                activeTab = browserState.activeTab,
+                                showDualPane = modeCaps.showDualPaneNavigation,
+                                onNavigateHome = viewModel::navigateToHome,
+                                onNavigateCleanTools = viewModel::navigateToCleanTools,
+                                onNavigateMediaHub = viewModel::navigateToMediaHub,
+                                onNavigateSettings = viewModel::navigateToSettings
+                            )
+                        }
                     }
                 }
             ) { innerPadding ->
@@ -570,6 +695,116 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
                             onRenameItem = { renameTarget = it },
                             onInspectItem = { viewModel.openInspector(it) },
                             onDeleteItem = { deleteTargets = listOf(it) },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
+                                .padding(horizontal = 14.dp)
+                        )
+
+                        AppDestination.CLEAN_TOOLS -> CleanAndToolsScreen(
+                            trashItems = trashItems,
+                            vaultEntries = vaultState.entries,
+                            isVaultConfigured = preferences.vaultPinHash.isNotBlank(),
+                            isVaultUnlocked = vaultState.isUnlocked,
+                            emptyFolders = emptyFolders,
+                            isScanningEmptyFolders = isScanningEmptyFolders,
+                            onOpenDuplicateFinder = viewModel::openDuplicateFinder,
+                            onOpenStorageAnalyzer = viewModel::openStorageAnalysis,
+                            onScanEmptyFolders = superSuiteViewModel::scanEmptyFolders,
+                            onDeleteEmptyFolders = superSuiteViewModel::deleteScannedEmptyFolders,
+                            onOpenRecycleBin = superSuiteViewModel::openRecycleBinSheet,
+                            onOpenSafeVault = superSuiteViewModel::openSafeVaultSheet,
+                            onOpenAppManager = superSuiteViewModel::openAppManagerSheet,
+                            onOpenDualPane = viewModel::navigateToDualPane,
+                            onOpenRecursiveSearch = viewModel::openRecursiveSearch,
+                            onOpenOtgHealthCheck = viewModel::openOtgHealthCheck,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
+                                .padding(horizontal = 14.dp)
+                        )
+
+                        AppDestination.MEDIA_HUB -> MediaHubScreen(
+                            mediaState = mediaState,
+                            videoItems = mediaHubState.videos,
+                            audioFolders = mediaHubState.audioFolders,
+                            isScanning = mediaHubState.isScanning,
+                            onRefreshScan = superSuiteViewModel::scanMediaLibraries,
+                            onPlayVideo = { node ->
+                                superSuiteViewModel.mediaController.openVideo(
+                                    node = node,
+                                    defaultSpeed = preferences.defaultPlaybackSpeed
+                                )
+                            },
+                            onPlayAudioFolder = { tracks, index ->
+                                superSuiteViewModel.mediaController.openAudioQueue(
+                                    tracks = tracks,
+                                    startIndex = index,
+                                    openFullPlayer = true,
+                                    defaultSpeed = preferences.defaultPlaybackSpeed,
+                                    defaultPreset = preferences.equalizerPreset
+                                )
+                            },
+                            onOpenFullAudioPlayer = { superSuiteViewModel.mediaController.setFullAudioPlayerOpen(true) },
+                            onOpenEqualizer = { superSuiteViewModel.mediaController.setEqualizerSheetOpen(true) },
+                            onBrowseVideosInExplorer = {
+                                viewModel.openCategoryFromHome(FileCategory.VIDEOS, onNeedMount = { mountTabTreeLauncher.launch(null) })
+                            },
+                            onBrowseAudioInExplorer = {
+                                viewModel.openCategoryFromHome(FileCategory.AUDIO, onNeedMount = { mountTabTreeLauncher.launch(null) })
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
+                                .padding(horizontal = 14.dp)
+                        )
+
+                        AppDestination.SETTINGS -> SuperSettingsScreen(
+                            preferences = preferences,
+                            compatSnapshot = superSuiteViewModel.compatSnapshot,
+                            callbacks = remember(viewModel, superSuiteViewModel) {
+                                SuperSettingsCallbacks(
+                                    onSelectAppearanceMode = viewModel::setAppearanceMode,
+                                    onSelectThemeMode = viewModel::setThemeMode,
+                                    onToggleDynamicColor = superSuiteViewModel::setDynamicColorEnabled,
+                                    onSelectAppMode = viewModel::setAppMode,
+                                    onSelectViewMode = superSuiteViewModel::setViewMode,
+                                    onSelectGridColumns = superSuiteViewModel::setGridColumns,
+                                    onSelectListDensity = superSuiteViewModel::setListDensity,
+                                    onToggleShowHidden = viewModel::toggleShowHiddenFiles,
+                                    onSelectThumbnailCacheMb = superSuiteViewModel::setThumbnailCacheLimitMb,
+                                    onClearThumbnailCache = superSuiteViewModel::clearThumbnailCache,
+                                    onSelectConflictPolicy = viewModel::setConflictPolicy,
+                                    onSelectQueueConcurrency = superSuiteViewModel::setQueueConcurrency,
+                                    onToggleArchiveAutoOpen = superSuiteViewModel::setArchiveAutoOpen,
+                                    onToggleRecycleBin = superSuiteViewModel::setRecycleBinEnabled,
+                                    onToggleVerifySha256 = viewModel::setVerifyTransfersSha256,
+                                    onToggleShizukuAssist = superSuiteViewModel::setShizukuAssistEnabled,
+                                    onToggleBuiltInMediaPlayers = superSuiteViewModel::setUseBuiltInMediaPlayers,
+                                    onSelectDecoderMode = superSuiteViewModel::setPreferredDecoderMode,
+                                    onSelectDefaultSpeed = superSuiteViewModel::setDefaultPlaybackSpeed,
+                                    onSelectDoubleTapSeek = superSuiteViewModel::setDoubleTapSeekSeconds,
+                                    onSelectSubtitleEncoding = superSuiteViewModel::setSubtitleEncoding,
+                                    onSelectSubtitleFontScale = superSuiteViewModel::setSubtitleFontScale,
+                                    onToggleAudioGapless = superSuiteViewModel::setAudioGaplessEnabled,
+                                    onSelectEqualizerPreset = superSuiteViewModel::setEqualizerPreset,
+                                    onSelectTextEncoding = superSuiteViewModel::setDefaultTextEncoding,
+                                    onToggleEditorWordWrap = superSuiteViewModel::setEditorWordWrap,
+                                    onSelectEditorFontSize = superSuiteViewModel::setEditorFontSizeSp,
+                                    onSelectCsvDelimiter = superSuiteViewModel::setCsvDelimiterMode,
+                                    onSelectPdfQuality = superSuiteViewModel::setPdfRenderQuality,
+                                    onToggleOfficeNightInvert = superSuiteViewModel::setOfficeNightInvert,
+                                    onSelectVaultAutoLock = superSuiteViewModel::setVaultAutoLockSeconds,
+                                    onToggleVaultBiometric = superSuiteViewModel::setVaultBiometricEnabled,
+                                    onClearHistory = {
+                                        viewModel.clearRecentLocations()
+                                        viewModel.clearTransferHistory()
+                                    },
+                                    onOpenOtgHealthCheck = viewModel::openOtgHealthCheck,
+                                    onOpenStorageAccessDialog = { showStorageAccessDialog = true },
+                                    onExportDiagnosticReport = viewModel::exportDeviceDiagnosticReport
+                                )
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
@@ -727,13 +962,128 @@ private fun BladeRunnerOtgApp(viewModel: FileManagerViewModel) {
     }
 
     textViewerState?.let { state ->
-        BuiltInTextViewerDialog(
+        ProTextAndCsvEditorOverlay(
             state = state,
-            canEdit = canWriteCurrentDir && state.item.canWrite,
-            onChangeEncoding = viewModel::changeTextViewerEncoding,
-            onSaveContent = viewModel::saveTextViewerContent,
-            onOpenExternal = { openExternally(state.item) },
+            defaultWordWrap = preferences.editorWordWrap,
+            defaultFontSizeSp = preferences.editorFontSizeSp,
+            csvDelimiterMode = preferences.csvDelimiterMode,
+            onSaveContent = { newText, _ -> viewModel.saveTextViewerContent(newText) },
+            onSaveAsCopy = viewModel::saveTextCopyToCurrentDir,
+            onReloadWithEncoding = viewModel::changeTextViewerEncoding,
             onDismiss = viewModel::closeTextViewer
+        )
+    }
+
+    if (vaultState.isSheetOpen) {
+        SafeVaultSheet(
+            isConfigured = preferences.vaultPinHash.isNotBlank(),
+            isUnlocked = vaultState.isUnlocked,
+            entries = vaultState.entries,
+            isBusy = vaultState.isBusy,
+            errorMessage = vaultState.errorMessage,
+            onSetNewPin = superSuiteViewModel::createVaultPin,
+            onUnlockWithPin = superSuiteViewModel::unlockVault,
+            onLockVault = superSuiteViewModel::lockVaultNow,
+            onImportFileIntoVault = { vaultImportLauncher.launch(arrayOf("*/*")) },
+            onRestoreEntry = superSuiteViewModel::restoreVaultEntry,
+            onDeleteEntry = superSuiteViewModel::deleteVaultEntry,
+            onDismiss = superSuiteViewModel::closeSafeVaultSheet
+        )
+    }
+
+    if (appManagerState.isSheetOpen) {
+        AppManagerSheet(
+            apps = appManagerState.apps,
+            isLoading = appManagerState.isLoading,
+            includeSystemApps = appManagerState.includeSystemApps,
+            exportingPackage = appManagerState.exportingPackage,
+            hasUsbOtgMounted = mountedUsbPartitions.isNotEmpty() || savedOtgRoots.isNotEmpty(),
+            onToggleIncludeSystem = superSuiteViewModel::reloadInstalledApps,
+            onExportAppLocal = superSuiteViewModel::exportAppToLocal,
+            onExportAppToUsb = { app ->
+                superSuiteViewModel.exportAppToCustomStream(app) { fileName, tempFile ->
+                    viewModel.exportTempFileToFirstMountedUsb(fileName, tempFile)
+                }
+            },
+            onOpenSystemAppInfo = { pkg ->
+                runCatching { context.startActivity(superSuiteViewModel.buildSystemAppInfoIntent(pkg)) }
+            },
+            onDismiss = superSuiteViewModel::closeAppManagerSheet
+        )
+    }
+
+    if (isRecycleBinOpen) {
+        RecycleBinSheet(
+            items = trashItems,
+            onRestore = superSuiteViewModel::restoreTrashItem,
+            onDeletePermanently = superSuiteViewModel::deleteTrashItemPermanently,
+            onEmptyTrash = superSuiteViewModel::emptyTrash,
+            onDismiss = superSuiteViewModel::closeRecycleBinSheet
+        )
+    }
+
+    if (mediaState.isFullAudioPlayerOpen && mediaState.hasActiveAudioSession) {
+        UniversalAudioPlayerSheet(
+            state = mediaState,
+            onTogglePlayPause = superSuiteViewModel.mediaController::toggleAudioPlayPause,
+            onSeekTo = superSuiteViewModel.mediaController::seekAudioTo,
+            onPrevious = superSuiteViewModel.mediaController::previousAudioTrack,
+            onNext = superSuiteViewModel.mediaController::nextAudioTrack,
+            onToggleShuffle = superSuiteViewModel.mediaController::toggleShuffle,
+            onCycleRepeat = superSuiteViewModel.mediaController::cycleRepeatMode,
+            onSelectSpeed = superSuiteViewModel.mediaController::setAudioSpeed,
+            onSelectPitch = superSuiteViewModel.mediaController::setAudioPitch,
+            onSelectSleepTimerMinutes = superSuiteViewModel.mediaController::setSleepTimerMinutes,
+            onOpenEqualizer = { superSuiteViewModel.mediaController.setEqualizerSheetOpen(true) },
+            onPlayQueueIndex = superSuiteViewModel.mediaController::playQueueTrackAt,
+            onRemoveQueueIndex = superSuiteViewModel.mediaController::removeFromAudioQueue,
+            onMoveQueueItem = superSuiteViewModel.mediaController::moveQueueItem,
+            onStopAndClear = superSuiteViewModel.mediaController::stopAndClearAudio,
+            onDismiss = { superSuiteViewModel.mediaController.setFullAudioPlayerOpen(false) }
+        )
+    }
+
+    if (mediaState.isEqualizerSheetOpen) {
+        AudioEqualizerSheet(
+            state = mediaState,
+            onSelectPreset = superSuiteViewModel::setEqualizerPreset,
+            onChangeBandLevel = superSuiteViewModel.mediaController::setEqBandLevel,
+            onChangeBassBoost = superSuiteViewModel.mediaController::setBassBoostStrength,
+            onChangeLoudnessGain = superSuiteViewModel.mediaController::setLoudnessGainMb,
+            onDismiss = { superSuiteViewModel.mediaController.setEqualizerSheetOpen(false) }
+        )
+    }
+
+    if (officeReaderState.isOpen) {
+        OfflineOfficeReaderOverlay(
+            state = officeReaderState,
+            defaultFontSizeSp = preferences.editorFontSizeSp,
+            nightInvertEnabled = preferences.officeNightInvert,
+            onToggleNightInvert = superSuiteViewModel::setOfficeNightInvert,
+            onSelectPdfPage = superSuiteViewModel::selectPdfPage,
+            onOpenExternalFallback = { officeReaderState.node?.let(::openNodeExternally) },
+            onClose = superSuiteViewModel::closeOfficeReader
+        )
+    }
+
+    if (mediaState.isVideoPlayerOpen) {
+        UniversalVideoPlayerOverlay(
+            state = mediaState,
+            doubleTapSeekSeconds = preferences.doubleTapSeekSeconds,
+            subtitleFontScale = preferences.subtitleFontScale,
+            onAttachSurface = superSuiteViewModel.mediaController::attachVideoSurface,
+            onDetachSurface = superSuiteViewModel.mediaController::detachVideoSurface,
+            onTogglePlayPause = superSuiteViewModel.mediaController::toggleVideoPlayPause,
+            onSeekTo = superSuiteViewModel.mediaController::seekVideoTo,
+            onSeekBy = superSuiteViewModel.mediaController::seekVideoBy,
+            onSelectSpeed = superSuiteViewModel.mediaController::setVideoSpeed,
+            onCycleAspectMode = superSuiteViewModel.mediaController::cycleVideoAspectMode,
+            onToggleLock = superSuiteViewModel.mediaController::toggleVideoLock,
+            onSelectAudioTrack = superSuiteViewModel.mediaController::selectVideoAudioTrack,
+            onPickSubtitleFile = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
+            onClearSubtitles = superSuiteViewModel.mediaController::clearSubtitles,
+            onOpenExternalFallback = { mediaState.activeVideoNode?.let(::openNodeExternally) },
+            onClose = superSuiteViewModel.mediaController::closeVideoPlayer
         )
     }
 

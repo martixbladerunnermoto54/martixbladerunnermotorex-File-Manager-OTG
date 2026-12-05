@@ -1,7 +1,16 @@
 package com.example.data
 
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.regex.PatternSyntaxException
+
+enum class RenameCaseMode(val label: String) {
+    KEEP("Keep Case"),
+    LOWER("lowercase"),
+    UPPER("UPPERCASE"),
+    TITLE("Title Case")
+}
 
 data class BatchRenameRule(
     val prefix: String = "",
@@ -11,10 +20,17 @@ data class BatchRenameRule(
     val useRegex: Boolean = false,
     val ignoreCase: Boolean = false,
     val appendCounter: Boolean = false,
-    val startNumber: Int = 1
+    val startNumber: Int = 1,
+    val templatePattern: String = "",
+    val caseMode: RenameCaseMode = RenameCaseMode.KEEP
 ) {
     val isNoOp: Boolean
-        get() = prefix.isEmpty() && suffix.isEmpty() && findText.isEmpty() && !appendCounter
+        get() = prefix.isEmpty() &&
+            suffix.isEmpty() &&
+            findText.isEmpty() &&
+            !appendCounter &&
+            templatePattern.isBlank() &&
+            caseMode == RenameCaseMode.KEEP
 }
 
 data class BatchRenameEntryInput(
@@ -42,15 +58,21 @@ data class BatchRenamePlan(
 }
 
 /**
- * Pure-Kotlin batch rename planner supporting prefix, suffix, literal find/replace, safe Regex mode
- * (catching [PatternSyntaxException]), sequential numbering, and case-insensitive collision detection.
+ * Pure-Kotlin batch rename planner supporting:
+ * - Prefix & suffix, literal or Regex find/replace (catching PatternSyntaxException)
+ * - Template tokens: {name}, {counter}, {counter:03}, {date}
+ * - Case conversion (Keep / lowercase / UPPERCASE / Title Case)
+ * - Case-insensitive collision detection (safe for FAT32/exFAT/NTFS)
  */
 object BatchRenamePlanner {
+
+    private val COUNTER_TOKEN_REGEX = Regex("""\{counter(?::(\d+))?\}""", RegexOption.IGNORE_CASE)
 
     fun buildPlan(
         inputs: List<BatchRenameEntryInput>,
         rule: BatchRenameRule,
-        existingSiblingNames: Set<String> = emptySet()
+        existingSiblingNames: Set<String> = emptySet(),
+        nowMs: Long = System.currentTimeMillis()
     ): BatchRenamePlan {
         if (inputs.isEmpty()) return BatchRenamePlan(emptyList())
 
@@ -68,6 +90,7 @@ object BatchRenamePlanner {
             }
         } else null
 
+        val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
         val sourceNamesLower = inputs.map { it.originalName.lowercase(Locale.ROOT) }.toSet()
         val outsideSiblingsLower = existingSiblingNames
             .map { it.lowercase(Locale.ROOT) }
@@ -87,16 +110,27 @@ object BatchRenamePlanner {
                 else -> base.replace(rule.findText, rule.replaceText, ignoreCase = rule.ignoreCase)
             }
 
-            val counterPart = if (rule.appendCounter) {
-                String.format(Locale.US, "_%03d", rule.startNumber + idx)
-            } else ""
+            val seqNum = rule.startNumber + idx
+            val workingBase = if (rule.templatePattern.isNotBlank()) {
+                applyTemplate(
+                    pattern = rule.templatePattern,
+                    baseName = replacedBase,
+                    seqNumber = seqNum,
+                    dateStamp = dateStamp
+                )
+            } else {
+                val counterPart = if (rule.appendCounter) {
+                    String.format(Locale.US, "_%03d", seqNum)
+                } else ""
+                "${rule.prefix}$replacedBase${rule.suffix}$counterPart"
+            }
 
-            val assembled = "${rule.prefix}$replacedBase${rule.suffix}$counterPart$ext"
+            val casedBase = applyCaseConversion(workingBase, rule.caseMode)
+            val assembled = "$casedBase$ext"
             val sanitized = FileFormatting.sanitizeName(assembled, fallback = input.originalName)
             input to sanitized
         }
 
-        // Detect duplicates among target names (case-insensitive for FAT32/exFAT/NTFS safety) or with outside siblings
         val counts = HashMap<String, Int>()
         for ((_, target) in rawTargets) {
             val key = target.lowercase(Locale.ROOT)
@@ -121,5 +155,33 @@ object BatchRenamePlanner {
             regexError = null,
             collisionNames = collidingNames
         )
+    }
+
+    private fun applyTemplate(
+        pattern: String,
+        baseName: String,
+        seqNumber: Int,
+        dateStamp: String
+    ): String {
+        var out = pattern
+            .replace("{name}", baseName, ignoreCase = true)
+            .replace("{date}", dateStamp, ignoreCase = true)
+        out = COUNTER_TOKEN_REGEX.replace(out) { match ->
+            val widthSpec = match.groupValues.getOrNull(1).orEmpty()
+            val width = widthSpec.toIntOrNull()?.coerceIn(1, 6) ?: 3
+            String.format(Locale.US, "%0${width}d", seqNumber)
+        }
+        return out
+    }
+
+    private fun applyCaseConversion(text: String, mode: RenameCaseMode): String = when (mode) {
+        RenameCaseMode.KEEP -> text
+        RenameCaseMode.LOWER -> text.lowercase(Locale.ROOT)
+        RenameCaseMode.UPPER -> text.uppercase(Locale.ROOT)
+        RenameCaseMode.TITLE -> text.split(' ', '_', '-').joinToString("_") { token ->
+            token.lowercase(Locale.ROOT).replaceFirstChar { ch ->
+                if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+            }
+        }
     }
 }

@@ -1,9 +1,0 @@
-You are working on BladeRunner OTG (applicationId com.aistudio.otgmaster.vqxkzn, namespace com.example; minSdk 24, compileSdk 36 / android-36.1, targetSdk 36, Java 11 on JDK 21, Kotlin 2.4.21, AGP 9.1.1, Gradle 9.3.1, Compose BOM 2024.09.00, Robolectric 4.16.1).
-
-Goal for THIS turn ONLY: Remove the `TODO` comment in `app/src/main/res/xml/data_extraction_rules.xml`, eliminate all Android Lint warnings (`lintDebug` and `lintVitalRelease`), and verify `.github/workflows/ci-and-apk.yml` for Debug APK and Release APK/AAB builds.
-
-Strict execution rules:
-1. Edit ONE file at a time; inspect the lint XML report rather than guessing fixes.
-2. Run lint with `--no-configuration-cache` (and if offline and `org.jetbrains.kotlin:compose-group-mapping:2.4.21` is unavailable, pass `-x :app:produceReleaseComposeMapping -x :app:mergeReleaseComposeMapping` on local release tasks while keeping online CI compatible).
-3. Check `.github/workflows/ci-and-apk.yml` so it runs invariants + unit tests + lint + Debug APK and safely handles Release APK/AAB whether `SIGNING_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, and `KEY_PASSWORD` are configured or absent. Never modify `debug.keystore*` or `signingConfigs` in `app/build.gradle.kts`.
-4. Run `python3 scripts/verify_invariants.py` and confirm zero lint warnings and passing tests/builds before concluding.

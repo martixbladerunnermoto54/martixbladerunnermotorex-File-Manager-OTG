@@ -358,53 +358,56 @@ fun AppAdaptiveNavigationRail(
     activeTab: WorkspaceTab,
     showDualPane: Boolean,
     onNavigateHome: () -> Unit,
-    onNavigateBrowser: (WorkspaceTab) -> Unit,
-    onNavigateDualPane: () -> Unit
+    onNavigateCleanTools: () -> Unit,
+    onNavigateMediaHub: () -> Unit,
+    onNavigateSettings: () -> Unit
 ) {
     val glass = LocalCyberGlass.current
+    val isBrowseSection = activeDestination == AppDestination.HOME ||
+        activeDestination == AppDestination.BROWSER ||
+        activeDestination == AppDestination.DUAL_PANE
+
     NavigationRail(
         containerColor = glass.glassSurfaceElevated,
         windowInsets = WindowInsets.safeDrawing
     ) {
         Spacer(Modifier.height(12.dp))
         NavigationRailItem(
-            selected = activeDestination == AppDestination.HOME,
+            selected = isBrowseSection,
             onClick = onNavigateHome,
-            icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Home", modifier = Modifier.size(21.dp)) },
-            label = { Text("Home", style = MaterialTheme.typography.labelMedium) },
+            icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Browse", modifier = Modifier.size(21.dp)) },
+            label = { Text("Browse", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
                 .testTag("rail_tab_home")
         )
         NavigationRailItem(
-            selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.LOCAL_STORAGE,
-            onClick = { onNavigateBrowser(WorkspaceTab.LOCAL_STORAGE) },
-            icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Internal & Local", modifier = Modifier.size(21.dp)) },
-            label = { Text("Local", style = MaterialTheme.typography.labelMedium) },
+            selected = activeDestination == AppDestination.CLEAN_TOOLS,
+            onClick = onNavigateCleanTools,
+            icon = { Icon(CyberIcons.SplitPane, contentDescription = "Clean & Tools", modifier = Modifier.size(21.dp)) },
+            label = { Text("Tools", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
-                .testTag("rail_tab_local")
+                .testTag("rail_tab_tools")
         )
         NavigationRailItem(
-            selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.OTG_DRIVE,
-            onClick = { onNavigateBrowser(WorkspaceTab.OTG_DRIVE) },
-            icon = { Icon(CyberIcons.Usb, contentDescription = "USB OTG", modifier = Modifier.size(21.dp)) },
-            label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
+            selected = activeDestination == AppDestination.MEDIA_HUB,
+            onClick = onNavigateMediaHub,
+            icon = { Icon(CyberIcons.VideoFile, contentDescription = "Media Hub", modifier = Modifier.size(21.dp)) },
+            label = { Text("Media", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
-                .testTag("rail_tab_otg")
+                .testTag("rail_tab_media")
         )
-        if (showDualPane) {
-            NavigationRailItem(
-                selected = activeDestination == AppDestination.DUAL_PANE,
-                onClick = onNavigateDualPane,
-                icon = { Icon(CyberIcons.SplitPane, contentDescription = "Dual-Pane", modifier = Modifier.size(21.dp)) },
-                label = { Text("Dual", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier
-                    .tvFocusOutline()
-                    .testTag("rail_tab_dual")
-            )
-        }
+        NavigationRailItem(
+            selected = activeDestination == AppDestination.SETTINGS,
+            onClick = onNavigateSettings,
+            icon = { Icon(CyberIcons.Palette, contentDescription = "Settings", modifier = Modifier.size(21.dp)) },
+            label = { Text("Settings", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_settings")
+        )
     }
 }
 
@@ -414,51 +417,54 @@ fun AppAdaptiveNavigationBar(
     activeTab: WorkspaceTab,
     showDualPane: Boolean,
     onNavigateHome: () -> Unit,
-    onNavigateBrowser: (WorkspaceTab) -> Unit,
-    onNavigateDualPane: () -> Unit
+    onNavigateCleanTools: () -> Unit,
+    onNavigateMediaHub: () -> Unit,
+    onNavigateSettings: () -> Unit
 ) {
     val glass = LocalCyberGlass.current
+    val isBrowseSection = activeDestination == AppDestination.HOME ||
+        activeDestination == AppDestination.BROWSER ||
+        activeDestination == AppDestination.DUAL_PANE
+
     NavigationBar(
         containerColor = glass.glassSurfaceElevated,
         windowInsets = WindowInsets.navigationBars
     ) {
         NavigationBarItem(
-            selected = activeDestination == AppDestination.HOME,
+            selected = isBrowseSection,
             onClick = onNavigateHome,
-            icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Home", modifier = Modifier.size(21.dp)) },
-            label = { Text("Home", style = MaterialTheme.typography.labelMedium) },
+            icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Browse", modifier = Modifier.size(21.dp)) },
+            label = { Text("Browse", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
                 .testTag("nav_tab_home")
         )
         NavigationBarItem(
-            selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.LOCAL_STORAGE,
-            onClick = { onNavigateBrowser(WorkspaceTab.LOCAL_STORAGE) },
-            icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Internal & Local", modifier = Modifier.size(21.dp)) },
-            label = { Text("Local", style = MaterialTheme.typography.labelMedium) },
+            selected = activeDestination == AppDestination.CLEAN_TOOLS,
+            onClick = onNavigateCleanTools,
+            icon = { Icon(CyberIcons.SplitPane, contentDescription = "Clean & Tools", modifier = Modifier.size(21.dp)) },
+            label = { Text("Tools", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
-                .testTag("nav_tab_local")
+                .testTag("nav_tab_tools")
         )
         NavigationBarItem(
-            selected = activeDestination == AppDestination.BROWSER && activeTab == WorkspaceTab.OTG_DRIVE,
-            onClick = { onNavigateBrowser(WorkspaceTab.OTG_DRIVE) },
-            icon = { Icon(CyberIcons.Usb, contentDescription = "USB OTG", modifier = Modifier.size(21.dp)) },
-            label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
+            selected = activeDestination == AppDestination.MEDIA_HUB,
+            onClick = onNavigateMediaHub,
+            icon = { Icon(CyberIcons.VideoFile, contentDescription = "Media Hub", modifier = Modifier.size(21.dp)) },
+            label = { Text("Media", style = MaterialTheme.typography.labelMedium) },
             modifier = Modifier
                 .tvFocusOutline()
-                .testTag("nav_tab_otg")
+                .testTag("nav_tab_media")
         )
-        if (showDualPane) {
-            NavigationBarItem(
-                selected = activeDestination == AppDestination.DUAL_PANE,
-                onClick = onNavigateDualPane,
-                icon = { Icon(CyberIcons.SplitPane, contentDescription = "Dual-Pane", modifier = Modifier.size(21.dp)) },
-                label = { Text("Dual", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier
-                    .tvFocusOutline()
-                    .testTag("nav_tab_dual")
-            )
-        }
+        NavigationBarItem(
+            selected = activeDestination == AppDestination.SETTINGS,
+            onClick = onNavigateSettings,
+            icon = { Icon(CyberIcons.Palette, contentDescription = "Settings", modifier = Modifier.size(21.dp)) },
+            label = { Text("Settings", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("nav_tab_settings")
+        )
     }
 }

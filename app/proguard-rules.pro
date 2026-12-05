@@ -39,6 +39,8 @@
 -keep enum com.example.data.archive.CompressionLevel { *; }
 -keep enum com.example.data.usb.UserspaceFsType { *; }
 -keep enum com.example.data.usb.PartitionScheme { *; }
+-keep enum com.example.data.usb.UsbDeviceRole { *; }
+-keep enum com.example.data.diagnostics.HealthCheckStatus { *; }
 -keep enum com.example.ui.theme.ThemeMode { *; }
 -keep enum com.example.ui.theme.AppearanceMode { *; }
 -keep enum com.example.ui.dualpane.PaneSide { *; }

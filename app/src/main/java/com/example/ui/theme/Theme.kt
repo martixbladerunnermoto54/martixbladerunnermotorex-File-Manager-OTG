@@ -34,7 +34,7 @@ import androidx.core.view.WindowCompat
 enum class ThemeMode(val storageKey: String, val label: String) {
     MATRIX_DARK("matrix_dark", "Matrix Cyber-Noir"),
     BLADERUNNER_DARK("bladerunner_dark", "BladeRunner 2049"),
-    CLEAN_LIGHT("clean_light", "Minimal Material You");
+    CLEAN_LIGHT("clean_light", "Files Clean (Material 3)");
 
     fun next(): ThemeMode = when (this) {
         MATRIX_DARK -> BLADERUNNER_DARK
@@ -211,8 +211,8 @@ private val CleanLightColorScheme = lightColorScheme(
     onPrimaryContainer = CleanLightOnPrimaryContainer,
     secondary = CleanLightSecondary,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFC5EFF8),
-    onSecondaryContainer = Color(0xFF002026),
+    secondaryContainer = Color(0xFFD3E3FD),
+    onSecondaryContainer = Color(0xFF041E49),
     tertiary = CleanLightTertiary,
     onTertiary = Color.White,
     background = CleanLightBg,
@@ -225,13 +225,43 @@ private val CleanLightColorScheme = lightColorScheme(
     surfaceContainerLow = CleanLightSurface,
     surfaceContainer = CleanLightSurfaceLow,
     surfaceContainerHigh = CleanLightSurfaceHigh,
-    surfaceContainerHighest = Color(0xFFD2E0D8),
+    surfaceContainerHighest = Color(0xFFDCE5F2),
     outline = CleanLightOutline,
-    outlineVariant = Color(0xFFDBE7E0),
+    outlineVariant = Color(0xFFDFE3EB),
     error = StatusErrorLight,
     onError = Color.White,
     errorContainer = StatusErrorBgLight,
     onErrorContainer = Color(0xFF410002)
+)
+
+private val CleanDarkColorScheme = darkColorScheme(
+    primary = CleanDarkPrimary,
+    onPrimary = CleanDarkOnPrimary,
+    primaryContainer = CleanDarkPrimaryContainer,
+    onPrimaryContainer = CleanDarkOnPrimaryContainer,
+    secondary = CleanDarkSecondary,
+    onSecondary = Color(0xFF00344F),
+    secondaryContainer = Color(0xFF004B71),
+    onSecondaryContainer = Color(0xFFC9E6FF),
+    tertiary = CleanDarkTertiary,
+    onTertiary = Color(0xFF003919),
+    background = CleanDarkBg,
+    onBackground = CleanDarkTextPrimary,
+    surface = CleanDarkBg,
+    onSurface = CleanDarkTextPrimary,
+    surfaceVariant = CleanDarkSurface,
+    onSurfaceVariant = CleanDarkTextSecondary,
+    surfaceContainerLowest = Color(0xFF0D0F14),
+    surfaceContainerLow = CleanDarkSurfaceLow,
+    surfaceContainer = CleanDarkSurface,
+    surfaceContainerHigh = CleanDarkSurfaceHigh,
+    surfaceContainerHighest = Color(0xFF303846),
+    outline = CleanDarkOutline,
+    outlineVariant = Color(0xFF28303D),
+    error = StatusErrorDark,
+    onError = Color.White,
+    errorContainer = StatusErrorBgDark,
+    onErrorContainer = Color(0xFFFFDAD9)
 )
 
 private val CyberShapes = Shapes(
@@ -313,8 +343,9 @@ fun GlassCard(
 
 @Composable
 fun BladeRunnerOtgTheme(
-    themeMode: ThemeMode = ThemeMode.MATRIX_DARK,
-    appearanceMode: AppearanceMode = AppearanceMode.DARK,
+    themeMode: ThemeMode = ThemeMode.CLEAN_LIGHT,
+    appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    dynamicColorEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -324,10 +355,10 @@ fun BladeRunnerOtgTheme(
     val colorScheme = when (themeMode) {
         ThemeMode.MATRIX_DARK -> if (isDark) MatrixDarkColorScheme else CleanLightColorScheme
         ThemeMode.BLADERUNNER_DARK -> if (isDark) BladeRunnerDarkColorScheme else BladeRunnerLightColorScheme
-        ThemeMode.CLEAN_LIGHT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ThemeMode.CLEAN_LIGHT -> if (dynamicColorEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         } else {
-            if (isDark) MatrixDarkColorScheme else CleanLightColorScheme
+            if (isDark) CleanDarkColorScheme else CleanLightColorScheme
         }
     }
 

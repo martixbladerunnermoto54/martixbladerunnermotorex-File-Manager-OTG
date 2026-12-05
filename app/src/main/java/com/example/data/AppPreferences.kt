@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -39,8 +41,39 @@ enum class ViewMode(val label: String) {
     GRID("Grid")
 }
 
+enum class ListDensity(val label: String) {
+    COMFORTABLE("Comfortable"),
+    COMPACT("Compact")
+}
+
+enum class DecoderPreference(val label: String) {
+    HARDWARE_WITH_FALLBACK("Hardware + External Fallback"),
+    HARDWARE_ONLY("Hardware Only")
+}
+
+enum class EqualizerPreset(val label: String, val bandOffsetsMb: List<Short>) {
+    FLAT("Flat", listOf(0, 0, 0, 0, 0)),
+    BASS_BOOST("Bass Boost", listOf(500, 350, 0, 100, 150)),
+    VOCAL("Vocal Clarity", listOf(-150, 100, 450, 300, 0)),
+    ROCK("Rock", listOf(400, 200, -100, 250, 400)),
+    POP("Pop", listOf(-100, 250, 350, 200, -100)),
+    CLASSICAL("Classical", listOf(300, 150, -50, 200, 350))
+}
+
+enum class CsvDelimiterMode(val label: String, val delimiterChar: Char?) {
+    AUTO("Auto-Detect", null),
+    COMMA("Comma (,)", ','),
+    SEMICOLON("Semicolon (;)", ';'),
+    TAB("Tab (\\t)", '\t')
+}
+
+enum class PdfRenderQuality(val label: String, val scaleMultiplier: Float) {
+    STANDARD("Standard (Fast)", 1.0f),
+    HIGH("High (Crisp)", 1.6f)
+}
+
 enum class AppMode(val label: String, val subtitle: String) {
-    SIMPLE("Simple Mode", "Familiar home dashboard, clean actions & easy browsing"),
+    SIMPLE("Simple Mode", "Familiar Google-Files home dashboard, clean actions & easy browsing"),
     ADVANCED("Advanced Mode", "Dual-pane tools, checksums, diagnostics & batch workflows")
 }
 
@@ -66,22 +99,53 @@ data class AppModeCapabilities(
 }
 
 data class UserPreferences(
-    val themeMode: ThemeMode = ThemeMode.MATRIX_DARK,
-    val appearanceMode: AppearanceMode = AppearanceMode.DARK,
+    // General & UI
+    val themeMode: ThemeMode = ThemeMode.CLEAN_LIGHT,
+    val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    val dynamicColorEnabled: Boolean = true,
     val appMode: AppMode = AppMode.ADVANCED,
     val viewMode: ViewMode = ViewMode.LIST,
+    val gridColumns: Int = 3,
+    val listDensity: ListDensity = ListDensity.COMFORTABLE,
+    val thumbnailCacheLimitMb: Int = 64,
     val sortField: SortField = SortField.NAME,
     val sortDirection: SortDirection = SortDirection.ASC,
     val foldersFirst: Boolean = true,
     val showHiddenFiles: Boolean = false,
+    // Storage & File Operations
     val savedOtgTreeUris: Set<String> = emptySet(),
     val savedLocalTreeUris: Set<String> = emptySet(),
     val favoriteFolderEntries: Set<String> = emptySet(), // Encoded as "label|uriString"
     val recentLocationsRaw: String = "",
     val verifyTransfersSha256: Boolean = false,
     val conflictPolicy: ConflictPolicy = ConflictPolicy.ASK_EVERY_TIME,
+    val queueConcurrency: Int = 2,
+    val archiveAutoOpen: Boolean = true,
+    val recycleBinEnabled: Boolean = true,
+    val shizukuAssistEnabled: Boolean = false,
     val transferHistoryRaw: String = "",
-    val activeTransferCheckpointRaw: String = ""
+    val activeTransferCheckpointRaw: String = "",
+    // Video & Audio Engine
+    val useBuiltInMediaPlayers: Boolean = true,
+    val preferredDecoderMode: DecoderPreference = DecoderPreference.HARDWARE_WITH_FALLBACK,
+    val defaultPlaybackSpeed: Float = 1.0f,
+    val doubleTapSeekSeconds: Int = 10,
+    val subtitleEncoding: String = "UTF-8",
+    val subtitleFontScale: Float = 1.0f,
+    val audioGaplessEnabled: Boolean = true,
+    val equalizerPreset: EqualizerPreset = EqualizerPreset.FLAT,
+    // Office & Editor
+    val defaultTextEncoding: String = "UTF-8",
+    val editorWordWrap: Boolean = true,
+    val editorFontSizeSp: Int = 14,
+    val csvDelimiterMode: CsvDelimiterMode = CsvDelimiterMode.AUTO,
+    val pdfRenderQuality: PdfRenderQuality = PdfRenderQuality.STANDARD,
+    val officeNightInvert: Boolean = false,
+    // Security & Privacy
+    val vaultPinHash: String = "",
+    val vaultPinSalt: String = "",
+    val vaultAutoLockSeconds: Int = 60,
+    val vaultBiometricEnabled: Boolean = false
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -89,8 +153,12 @@ class AppPreferencesRepository(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val APPEARANCE_MODE = stringPreferencesKey("appearance_mode")
+        val DYNAMIC_COLOR_ENABLED = booleanPreferencesKey("dynamic_color_enabled")
         val APP_MODE = stringPreferencesKey("app_mode")
         val VIEW_MODE = stringPreferencesKey("view_mode")
+        val GRID_COLUMNS = intPreferencesKey("grid_columns")
+        val LIST_DENSITY = stringPreferencesKey("list_density")
+        val THUMBNAIL_CACHE_MB = intPreferencesKey("thumbnail_cache_mb")
         val SORT_FIELD = stringPreferencesKey("sort_field")
         val SORT_DIRECTION = stringPreferencesKey("sort_direction")
         val FOLDERS_FIRST = booleanPreferencesKey("folders_first")
@@ -101,20 +169,48 @@ class AppPreferencesRepository(private val context: Context) {
         val RECENT_LOCATIONS = stringPreferencesKey("recent_locations_history")
         val VERIFY_TRANSFERS_SHA256 = booleanPreferencesKey("verify_transfers_sha256")
         val CONFLICT_POLICY = stringPreferencesKey("transfer_conflict_policy")
+        val QUEUE_CONCURRENCY = intPreferencesKey("queue_concurrency")
+        val ARCHIVE_AUTO_OPEN = booleanPreferencesKey("archive_auto_open")
+        val RECYCLE_BIN_ENABLED = booleanPreferencesKey("recycle_bin_enabled")
+        val SHIZUKU_ASSIST_ENABLED = booleanPreferencesKey("shizuku_assist_enabled")
         val TRANSFER_HISTORY = stringPreferencesKey("transfer_history_log")
         val ACTIVE_TRANSFER_CHECKPOINT = stringPreferencesKey("active_transfer_checkpoint")
+        val USE_BUILT_IN_MEDIA = booleanPreferencesKey("use_built_in_media_players")
+        val DECODER_MODE = stringPreferencesKey("preferred_decoder_mode")
+        val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
+        val DOUBLE_TAP_SEEK_SEC = intPreferencesKey("double_tap_seek_seconds")
+        val SUBTITLE_ENCODING = stringPreferencesKey("subtitle_encoding")
+        val SUBTITLE_FONT_SCALE = floatPreferencesKey("subtitle_font_scale")
+        val AUDIO_GAPLESS = booleanPreferencesKey("audio_gapless_enabled")
+        val EQUALIZER_PRESET = stringPreferencesKey("equalizer_preset")
+        val DEFAULT_TEXT_ENCODING = stringPreferencesKey("default_text_encoding")
+        val EDITOR_WORD_WRAP = booleanPreferencesKey("editor_word_wrap")
+        val EDITOR_FONT_SIZE_SP = intPreferencesKey("editor_font_size_sp")
+        val CSV_DELIMITER_MODE = stringPreferencesKey("csv_delimiter_mode")
+        val PDF_RENDER_QUALITY = stringPreferencesKey("pdf_render_quality")
+        val OFFICE_NIGHT_INVERT = booleanPreferencesKey("office_night_invert")
+        val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
+        val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
+        val VAULT_AUTO_LOCK_SEC = intPreferencesKey("vault_auto_lock_seconds")
+        val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.bladerunnerPrefsDataStore.data.map { prefs ->
         UserPreferences(
-            themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
-            appearanceMode = prefs[Keys.APPEARANCE_MODE]?.let { AppearanceMode.fromKey(it) } ?: AppearanceMode.DARK,
+            themeMode = prefs[Keys.THEME_MODE]?.let { ThemeMode.fromKey(it) } ?: ThemeMode.CLEAN_LIGHT,
+            appearanceMode = prefs[Keys.APPEARANCE_MODE]?.let { AppearanceMode.fromKey(it) } ?: AppearanceMode.SYSTEM,
+            dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: true,
             appMode = prefs[Keys.APP_MODE]
                 ?.let { name -> AppMode.entries.firstOrNull { it.name == name } }
                 ?: AppMode.ADVANCED,
             viewMode = prefs[Keys.VIEW_MODE]
                 ?.let { name -> ViewMode.entries.firstOrNull { it.name == name } }
                 ?: ViewMode.LIST,
+            gridColumns = (prefs[Keys.GRID_COLUMNS] ?: 3).coerceIn(2, 4),
+            listDensity = prefs[Keys.LIST_DENSITY]
+                ?.let { name -> ListDensity.entries.firstOrNull { it.name == name } }
+                ?: ListDensity.COMFORTABLE,
+            thumbnailCacheLimitMb = (prefs[Keys.THUMBNAIL_CACHE_MB] ?: 64).coerceIn(16, 256),
             sortField = prefs[Keys.SORT_FIELD]
                 ?.let { name -> SortField.entries.firstOrNull { it.name == name } }
                 ?: SortField.NAME,
@@ -131,8 +227,38 @@ class AppPreferencesRepository(private val context: Context) {
             conflictPolicy = prefs[Keys.CONFLICT_POLICY]
                 ?.let { name -> ConflictPolicy.entries.firstOrNull { it.name == name } }
                 ?: ConflictPolicy.ASK_EVERY_TIME,
+            queueConcurrency = (prefs[Keys.QUEUE_CONCURRENCY] ?: 2).coerceIn(1, 3),
+            archiveAutoOpen = prefs[Keys.ARCHIVE_AUTO_OPEN] ?: true,
+            recycleBinEnabled = prefs[Keys.RECYCLE_BIN_ENABLED] ?: true,
+            shizukuAssistEnabled = prefs[Keys.SHIZUKU_ASSIST_ENABLED] ?: false,
             transferHistoryRaw = prefs[Keys.TRANSFER_HISTORY] ?: "",
-            activeTransferCheckpointRaw = prefs[Keys.ACTIVE_TRANSFER_CHECKPOINT] ?: ""
+            activeTransferCheckpointRaw = prefs[Keys.ACTIVE_TRANSFER_CHECKPOINT] ?: "",
+            useBuiltInMediaPlayers = prefs[Keys.USE_BUILT_IN_MEDIA] ?: true,
+            preferredDecoderMode = prefs[Keys.DECODER_MODE]
+                ?.let { name -> DecoderPreference.entries.firstOrNull { it.name == name } }
+                ?: DecoderPreference.HARDWARE_WITH_FALLBACK,
+            defaultPlaybackSpeed = (prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.25f, 4.0f),
+            doubleTapSeekSeconds = (prefs[Keys.DOUBLE_TAP_SEEK_SEC] ?: 10).coerceIn(5, 30),
+            subtitleEncoding = prefs[Keys.SUBTITLE_ENCODING] ?: "UTF-8",
+            subtitleFontScale = (prefs[Keys.SUBTITLE_FONT_SCALE] ?: 1.0f).coerceIn(0.8f, 1.6f),
+            audioGaplessEnabled = prefs[Keys.AUDIO_GAPLESS] ?: true,
+            equalizerPreset = prefs[Keys.EQUALIZER_PRESET]
+                ?.let { name -> EqualizerPreset.entries.firstOrNull { it.name == name } }
+                ?: EqualizerPreset.FLAT,
+            defaultTextEncoding = prefs[Keys.DEFAULT_TEXT_ENCODING] ?: "UTF-8",
+            editorWordWrap = prefs[Keys.EDITOR_WORD_WRAP] ?: true,
+            editorFontSizeSp = (prefs[Keys.EDITOR_FONT_SIZE_SP] ?: 14).coerceIn(11, 22),
+            csvDelimiterMode = prefs[Keys.CSV_DELIMITER_MODE]
+                ?.let { name -> CsvDelimiterMode.entries.firstOrNull { it.name == name } }
+                ?: CsvDelimiterMode.AUTO,
+            pdfRenderQuality = prefs[Keys.PDF_RENDER_QUALITY]
+                ?.let { name -> PdfRenderQuality.entries.firstOrNull { it.name == name } }
+                ?: PdfRenderQuality.STANDARD,
+            officeNightInvert = prefs[Keys.OFFICE_NIGHT_INVERT] ?: false,
+            vaultPinHash = prefs[Keys.VAULT_PIN_HASH] ?: "",
+            vaultPinSalt = prefs[Keys.VAULT_PIN_SALT] ?: "",
+            vaultAutoLockSeconds = (prefs[Keys.VAULT_AUTO_LOCK_SEC] ?: 60).coerceIn(0, 600),
+            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false
         )
     }
 
@@ -144,12 +270,28 @@ class AppPreferencesRepository(private val context: Context) {
         context.bladerunnerPrefsDataStore.edit { it[Keys.APPEARANCE_MODE] = mode.storageKey }
     }
 
+    suspend fun setDynamicColorEnabled(enabled: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.DYNAMIC_COLOR_ENABLED] = enabled }
+    }
+
     suspend fun setAppMode(mode: AppMode) {
         context.bladerunnerPrefsDataStore.edit { it[Keys.APP_MODE] = mode.name }
     }
 
     suspend fun setViewMode(mode: ViewMode) {
         context.bladerunnerPrefsDataStore.edit { it[Keys.VIEW_MODE] = mode.name }
+    }
+
+    suspend fun setGridColumns(columns: Int) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.GRID_COLUMNS] = columns.coerceIn(2, 4) }
+    }
+
+    suspend fun setListDensity(density: ListDensity) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.LIST_DENSITY] = density.name }
+    }
+
+    suspend fun setThumbnailCacheLimitMb(mb: Int) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.THUMBNAIL_CACHE_MB] = mb.coerceIn(16, 256) }
     }
 
     suspend fun setSortConfig(field: SortField, direction: SortDirection, foldersFirst: Boolean) {
@@ -226,6 +368,93 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setConflictPolicy(policy: ConflictPolicy) {
         context.bladerunnerPrefsDataStore.edit { it[Keys.CONFLICT_POLICY] = policy.name }
+    }
+
+    suspend fun setQueueConcurrency(concurrency: Int) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.QUEUE_CONCURRENCY] = concurrency.coerceIn(1, 3) }
+    }
+
+    suspend fun setArchiveAutoOpen(autoOpen: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.ARCHIVE_AUTO_OPEN] = autoOpen }
+    }
+
+    suspend fun setRecycleBinEnabled(enabled: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.RECYCLE_BIN_ENABLED] = enabled }
+    }
+
+    suspend fun setShizukuAssistEnabled(enabled: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.SHIZUKU_ASSIST_ENABLED] = enabled }
+    }
+
+    suspend fun setUseBuiltInMediaPlayers(enabled: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.USE_BUILT_IN_MEDIA] = enabled }
+    }
+
+    suspend fun setPreferredDecoderMode(mode: DecoderPreference) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.DECODER_MODE] = mode.name }
+    }
+
+    suspend fun setDefaultPlaybackSpeed(speed: Float) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.DEFAULT_PLAYBACK_SPEED] = speed.coerceIn(0.25f, 4.0f) }
+    }
+
+    suspend fun setDoubleTapSeekSeconds(seconds: Int) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.DOUBLE_TAP_SEEK_SEC] = seconds.coerceIn(5, 30) }
+    }
+
+    suspend fun setSubtitleEncoding(encoding: String) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.SUBTITLE_ENCODING] = encoding }
+    }
+
+    suspend fun setSubtitleFontScale(scale: Float) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.SUBTITLE_FONT_SCALE] = scale.coerceIn(0.8f, 1.6f) }
+    }
+
+    suspend fun setAudioGaplessEnabled(enabled: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.AUDIO_GAPLESS] = enabled }
+    }
+
+    suspend fun setEqualizerPreset(preset: EqualizerPreset) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.EQUALIZER_PRESET] = preset.name }
+    }
+
+    suspend fun setDefaultTextEncoding(encoding: String) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.DEFAULT_TEXT_ENCODING] = encoding }
+    }
+
+    suspend fun setEditorWordWrap(enabled: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.EDITOR_WORD_WRAP] = enabled }
+    }
+
+    suspend fun setEditorFontSizeSp(sizeSp: Int) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.EDITOR_FONT_SIZE_SP] = sizeSp.coerceIn(11, 22) }
+    }
+
+    suspend fun setCsvDelimiterMode(mode: CsvDelimiterMode) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.CSV_DELIMITER_MODE] = mode.name }
+    }
+
+    suspend fun setPdfRenderQuality(quality: PdfRenderQuality) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.PDF_RENDER_QUALITY] = quality.name }
+    }
+
+    suspend fun setOfficeNightInvert(enabled: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.OFFICE_NIGHT_INVERT] = enabled }
+    }
+
+    suspend fun setVaultPinCredentials(hash: String, salt: String) {
+        context.bladerunnerPrefsDataStore.edit {
+            it[Keys.VAULT_PIN_HASH] = hash
+            it[Keys.VAULT_PIN_SALT] = salt
+        }
+    }
+
+    suspend fun setVaultAutoLockSeconds(seconds: Int) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.VAULT_AUTO_LOCK_SEC] = seconds.coerceIn(0, 600) }
+    }
+
+    suspend fun setVaultBiometricEnabled(enabled: Boolean) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.VAULT_BIOMETRIC_ENABLED] = enabled }
     }
 
     suspend fun recordTransferHistory(entry: TransferHistoryEntry) {

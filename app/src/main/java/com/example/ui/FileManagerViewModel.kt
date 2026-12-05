@@ -176,7 +176,10 @@ data class ImageViewerState(
 enum class AppDestination {
     HOME,
     BROWSER,
-    DUAL_PANE
+    DUAL_PANE,
+    CLEAN_TOOLS,
+    MEDIA_HUB,
+    SETTINGS
 }
 
 data class FavoriteFolder(
@@ -742,6 +745,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun navigateToCleanTools() {
+        clearSelection()
+        if (_isSearchActive.value) toggleSearch(false)
+        _activeDestination.value = AppDestination.CLEAN_TOOLS
+    }
+
+    fun navigateToMediaHub() {
+        clearSelection()
+        if (_isSearchActive.value) toggleSearch(false)
+        _activeDestination.value = AppDestination.MEDIA_HUB
+    }
+
+    fun navigateToSettings() {
+        clearSelection()
+        if (_isSearchActive.value) toggleSearch(false)
+        _activeDestination.value = AppDestination.SETTINGS
+    }
+
     fun navigateToDualPane() {
         clearSelection()
         if (_isSearchActive.value) toggleSearch(false)
@@ -1169,7 +1190,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             navigateToBreadcrumb(crumbs.lastIndex - 1)
             return true
         }
-        if (_activeDestination.value == AppDestination.BROWSER) {
+        if (_activeDestination.value == AppDestination.BROWSER ||
+            _activeDestination.value == AppDestination.CLEAN_TOOLS ||
+            _activeDestination.value == AppDestination.MEDIA_HUB ||
+            _activeDestination.value == AppDestination.SETTINGS
+        ) {
             _activeDestination.value = AppDestination.HOME
             return true
         }
@@ -1630,6 +1655,36 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun buildOpenExternalIntent(item: FileItem): Intent = volumeEngine.buildOpenFileIntent(item)
 
     fun buildShareExternalIntent(item: FileItem): Intent = volumeEngine.buildShareFileIntent(item)
+
+    fun openStreamForUri(uri: Uri): java.io.InputStream? = storageRegistry.router.openInputStream(uri)
+
+    fun saveTextCopyToCurrentDir(fileName: String, content: String, encoding: TextEncoding) {
+        val currentDir = currentTabState().breadcrumbs.lastOrNull()?.uri ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = volumeEngine.createFile(currentDir, fileName, content)
+            result.onSuccess {
+                refreshCurrentDirectory()
+                emitMessage("Saved copy \"$fileName\" (${encoding.label})")
+            }.onFailure {
+                emitMessage("Save As failed: ${it.message}")
+            }
+        }
+    }
+
+    suspend fun exportTempFileToFirstMountedUsb(fileName: String, tempFile: java.io.File): Boolean {
+        val usbPartition = mountedUsbPartitions.value.firstOrNull { !it.isReadOnly } ?: return false
+        return runCatching {
+            tempFile.inputStream().use { input ->
+                storageRegistry.router.usbEngine.writeStreamToUsb(
+                    parentDirUri = usbPartition.rootUri,
+                    fileName = fileName,
+                    inputStream = input,
+                    expectedSizeBytes = tempFile.length()
+                )
+            }
+            true
+        }.getOrDefault(false)
+    }
 
     suspend fun loadThumbnail(uri: Uri, targetPx: Int = 160): Bitmap? =
         volumeEngine.loadDownsampledBitmap(uri, targetPx = targetPx, useCache = true)

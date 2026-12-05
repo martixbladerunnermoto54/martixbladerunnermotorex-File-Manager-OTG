@@ -126,6 +126,7 @@ data class TransferProgressState(
 
 enum class HashMatchResult(val label: String) {
     EMPTY(""),
+    MATCH_CRC32("MATCHES CRC32"),
     MATCH_MD5("MATCHES MD5"),
     MATCH_SHA1("MATCHES SHA-1"),
     MATCH_SHA256("MATCHES SHA-256"),
@@ -136,7 +137,8 @@ enum class HashMatchResult(val label: String) {
 data class FileHashes(
     val md5: String,
     val sha1: String = "",
-    val sha256: String
+    val sha256: String,
+    val crc32: String = ""
 ) {
     fun verifyExpectedHash(expectedRaw: String): HashMatchResult {
         val cleaned = expectedRaw.trim().replace(" ", "").replace("-", "").lowercase(Locale.ROOT)
@@ -145,6 +147,7 @@ data class FileHashes(
             cleaned == sha256.lowercase(Locale.ROOT) -> HashMatchResult.MATCH_SHA256
             sha1.isNotEmpty() && cleaned == sha1.lowercase(Locale.ROOT) -> HashMatchResult.MATCH_SHA1
             cleaned == md5.lowercase(Locale.ROOT) -> HashMatchResult.MATCH_MD5
+            crc32.isNotEmpty() && cleaned == crc32.lowercase(Locale.ROOT) -> HashMatchResult.MATCH_CRC32
             else -> HashMatchResult.MISMATCH
         }
     }
