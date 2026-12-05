@@ -413,6 +413,18 @@ fun FileInspectorDialog(
                                         copiedLabel = "SHA256"
                                     }
                                 )
+                                if (state.hashes.crc32.isNotEmpty()) {
+                                    HashCopyBlock(
+                                        label = "CRC32",
+                                        hashValue = state.hashes.crc32,
+                                        isCopied = copiedLabel == "CRC32",
+                                        testTag = "inspector_copy_crc32_button",
+                                        onCopy = {
+                                            clipboard.setText(AnnotatedString(state.hashes.crc32))
+                                            copiedLabel = "CRC32"
+                                        }
+                                    )
+                                }
 
                                 // Upgrade D: .sha256 / .md5 Sidecar Export
                                 if (canWriteCurrentDir) {
@@ -445,7 +457,7 @@ fun FileInspectorDialog(
                                 OutlinedTextField(
                                     value = expectedHashInput,
                                     onValueChange = { expectedHashInput = it },
-                                    label = { Text("Verify expected hash (MD5 / SHA-1 / SHA-256)") },
+                                    label = { Text("Verify expected hash (MD5 / SHA-1 / SHA-256 / CRC32)") },
                                     singleLine = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -483,11 +495,11 @@ fun FileInspectorDialog(
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text("Computing MD5, SHA-1 & SHA-256…")
+                                Text("Computing MD5, SHA-1, SHA-256 & CRC32…")
                             } else {
                                 Icon(CyberIcons.HashShield, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Compute MD5, SHA-1 & SHA-256")
+                                Text("Compute MD5, SHA-1, SHA-256 & CRC32")
                             }
                         }
                     }

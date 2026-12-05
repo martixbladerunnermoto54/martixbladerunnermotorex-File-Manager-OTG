@@ -150,7 +150,7 @@ object OfficeDocumentParser {
                             for (c in 0 until cellNodes.length) {
                                 val cNode = cellNodes.item(c)
                                 if (cNode.nodeType == Node.ELEMENT_NODE && (cNode as Element).localName == "tc") {
-                                    cells.add(extractAllText(cNode as Element, "t", "tab", "br").trim())
+                                    cells.add(extractAllText(cNode, "t", "tab", "br").trim())
                                 }
                             }
                             if (cells.isNotEmpty()) rows.add(cells)

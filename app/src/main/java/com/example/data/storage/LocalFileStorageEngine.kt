@@ -592,6 +592,7 @@ class LocalFileStorageEngine(context: Context) : OtgVolumeEngine {
             val md5 = MessageDigest.getInstance("MD5")
             val sha1 = MessageDigest.getInstance("SHA-1")
             val sha256 = MessageDigest.getInstance("SHA-256")
+            val crc32 = java.util.zip.CRC32()
             val buffer = ByteArray(BUFFER_SIZE_BYTES)
             BufferedInputStream(FileInputStream(file), BUFFER_SIZE_BYTES).use { bis ->
                 while (true) {
@@ -601,12 +602,14 @@ class LocalFileStorageEngine(context: Context) : OtgVolumeEngine {
                     md5.update(buffer, 0, read)
                     sha1.update(buffer, 0, read)
                     sha256.update(buffer, 0, read)
+                    crc32.update(buffer, 0, read)
                 }
             }
             FileHashes(
                 md5 = md5.digest().joinToString("") { "%02x".format(it) },
                 sha1 = sha1.digest().joinToString("") { "%02x".format(it) },
-                sha256 = sha256.digest().joinToString("") { "%02x".format(it) }
+                sha256 = sha256.digest().joinToString("") { "%02x".format(it) },
+                crc32 = "%08x".format(crc32.value)
             )
         }
     }

@@ -524,6 +524,8 @@ fun BatchRenameDialog(
     var useRegex by remember { mutableStateOf(false) }
     var ignoreCase by remember { mutableStateOf(true) }
     var appendCounter by remember { mutableStateOf(false) }
+    var templatePattern by remember { mutableStateOf("") }
+    var caseMode by remember { mutableStateOf(com.example.data.RenameCaseMode.KEEP) }
 
     val rule = com.example.data.BatchRenameRule(
         prefix = prefix,
@@ -532,7 +534,9 @@ fun BatchRenameDialog(
         replaceText = replaceText,
         useRegex = useRegex,
         ignoreCase = ignoreCase,
-        appendCounter = appendCounter
+        appendCounter = appendCounter,
+        templatePattern = templatePattern,
+        caseMode = caseMode
     )
 
     val plan = remember(items, rule, existingSiblingNames) {
@@ -551,6 +555,45 @@ fun BatchRenameDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                OutlinedTextField(
+                    value = templatePattern,
+                    onValueChange = { templatePattern = it },
+                    singleLine = true,
+                    label = { Text("Template (optional: {name}_{counter:03}_{date})") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("batch_rename_template_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.example.data.RenameCaseMode.entries.forEach { mode ->
+                        val selected = caseMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { caseMode = mode }
+                        ) {
+                            Text(
+                                text = when (mode) {
+                                    com.example.data.RenameCaseMode.KEEP -> "Keep"
+                                    com.example.data.RenameCaseMode.LOWER -> "lower"
+                                    com.example.data.RenameCaseMode.UPPER -> "UPPER"
+                                    com.example.data.RenameCaseMode.TITLE -> "Title"
+                                },
+                                style = TelemetryMonoSmall,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = findText,
                     onValueChange = { findText = it },

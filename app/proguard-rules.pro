@@ -33,6 +33,15 @@
 -keep enum com.example.data.AppMode { *; }
 -keep enum com.example.data.TextEncoding { *; }
 -keep enum com.example.data.WorkspaceTab { *; }
+-keep enum com.example.data.ListDensity { *; }
+-keep enum com.example.data.DecoderPreference { *; }
+-keep enum com.example.data.EqualizerPreset { *; }
+-keep enum com.example.data.CsvDelimiterMode { *; }
+-keep enum com.example.data.PdfRenderQuality { *; }
+-keep enum com.example.data.RenameCaseMode { *; }
+-keep enum com.example.data.NodeSource { *; }
+-keep enum com.example.data.media.VideoAspectMode { *; }
+-keep enum com.example.data.media.AudioRepeatMode { *; }
 -keep enum com.example.data.transfer.TransferJobStatus { *; }
 -keep enum com.example.data.transfer.ConflictPolicy { *; }
 -keep enum com.example.data.archive.ArchiveFormat { *; }

@@ -316,6 +316,8 @@ private fun BladeRunnerOtgApp(
         if (activeDestination == AppDestination.MEDIA_HUB && !hasScannedMediaOnce) {
             hasScannedMediaOnce = true
             superSuiteViewModel.scanMediaLibraries()
+        } else if (activeDestination == AppDestination.CLEAN_TOOLS) {
+            superSuiteViewModel.refreshTrashAndVaultCount()
         }
     }
 

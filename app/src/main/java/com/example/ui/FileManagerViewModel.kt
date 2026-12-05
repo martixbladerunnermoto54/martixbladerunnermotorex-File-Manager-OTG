@@ -1456,15 +1456,64 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun deleteItems(items: List<FileItem>) {
         if (items.isEmpty()) return
         if (!ensureCurrentDirWritable()) return
+        val useRecycleBin = preferences.value.recycleBinEnabled
         viewModelScope.launch {
-            volumeEngine.delete(items).fold(
-                onSuccess = { count ->
-                    emitMessage("Deleted $count item(s)")
+            val localTrashCandidates = if (useRecycleBin) {
+                items.filter { it.uriString.startsWith("file://") }
+            } else emptyList()
+            val directDeleteItems = if (localTrashCandidates.isEmpty()) {
+                items
+            } else {
+                val trashUris = localTrashCandidates.map { it.uriString }.toSet()
+                items.filterNot { it.uriString in trashUris }
+            }
+
+            var movedToTrashCount = 0
+            val trashFailedFallback = mutableListOf<FileItem>()
+            if (localTrashCandidates.isNotEmpty()) {
+                val recycleBin = com.example.data.tools.RecycleBinEngine(appContext)
+                for (item in localTrashCandidates) {
+                    val path = item.uri.path
+                    val localFile = path?.let { java.io.File(it) }
+                    if (localFile != null && localFile.exists()) {
+                        val moved = recycleBin.moveLocalFileToTrash(localFile)
+                        if (moved.isSuccess) movedToTrashCount++ else trashFailedFallback.add(item)
+                    } else {
+                        trashFailedFallback.add(item)
+                    }
+                }
+            }
+
+            val remainingToDelete = directDeleteItems + trashFailedFallback
+            var directDeletedCount = 0
+            var failureError: Throwable? = null
+            if (remainingToDelete.isNotEmpty()) {
+                volumeEngine.delete(remainingToDelete).fold(
+                    onSuccess = { count -> directDeletedCount = count },
+                    onFailure = { err -> failureError = err }
+                )
+            }
+
+            when {
+                failureError != null && movedToTrashCount == 0 -> {
+                    emitMessage(storageCoordinator.explainStorageError(failureError))
+                }
+                movedToTrashCount > 0 && directDeletedCount > 0 -> {
+                    emitMessage("Moved $movedToTrashCount item(s) to Recycle Bin & deleted $directDeletedCount item(s)")
                     clearSelection()
                     refreshCurrentDirectory()
-                },
-                onFailure = { emitMessage(storageCoordinator.explainStorageError(it)) }
-            )
+                }
+                movedToTrashCount > 0 -> {
+                    emitMessage("Moved $movedToTrashCount item(s) to Recycle Bin (recoverable in Clean & Tools)")
+                    clearSelection()
+                    refreshCurrentDirectory()
+                }
+                else -> {
+                    emitMessage("Deleted $directDeletedCount item(s)")
+                    clearSelection()
+                    refreshCurrentDirectory()
+                }
+            }
         }
     }
 
