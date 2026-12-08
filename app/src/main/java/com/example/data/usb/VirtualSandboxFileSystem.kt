@@ -11,9 +11,36 @@ import java.io.InputStream
  * free/used space bars, compatibility summaries, and >4 GiB FAT32 warnings inside an emulator.
  */
 class VirtualSandboxFileSystem(
-    override val volumeInfo: UserspaceVolumeInfo,
+    volumeInfo: UserspaceVolumeInfo,
     initialFiles: Map<String, Pair<ByteArray, Long>>
 ) : UserspaceFileSystem {
+
+    private val initialVolumeInfo: UserspaceVolumeInfo = volumeInfo
+
+    @Volatile
+    private var userReadOnlyLocked: Boolean = initialVolumeInfo.ntfsMountMode == NtfsMountMode.READ_ONLY_USER_LOCKED
+
+    override val volumeInfo: UserspaceVolumeInfo
+        get() {
+            if (initialVolumeInfo.fsType != UserspaceFsType.NTFS) return initialVolumeInfo
+            val mode = when {
+                initialVolumeInfo.isReadOnly -> initialVolumeInfo.ntfsMountMode ?: NtfsMountMode.READ_ONLY_DIRTY_FALLBACK
+                userReadOnlyLocked -> NtfsMountMode.READ_ONLY_USER_LOCKED
+                else -> NtfsMountMode.READ_WRITE
+            }
+            return initialVolumeInfo.copy(
+                isReadOnly = initialVolumeInfo.isReadOnly || userReadOnlyLocked,
+                ntfsMountMode = mode
+            )
+        }
+
+    @Synchronized
+    fun setUserReadOnlyLock(locked: Boolean): Boolean {
+        if (initialVolumeInfo.fsType != UserspaceFsType.NTFS) return false
+        if (initialVolumeInfo.isReadOnly && !locked) return false
+        userReadOnlyLocked = locked
+        return true
+    }
 
     private data class VirtualNode(
         val path: String,

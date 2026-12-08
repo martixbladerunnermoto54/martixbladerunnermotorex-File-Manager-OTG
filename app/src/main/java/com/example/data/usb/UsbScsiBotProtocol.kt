@@ -41,6 +41,12 @@ object UsbScsiBotProtocol {
     const val REQ_BULK_ONLY_MASS_STORAGE_RESET = 0xFF
     const val REQ_GET_MAX_LUN = 0xFE
 
+    // Standard USB control requests for BOT 1.0 Section 6.7 stall recovery
+    const val USB_REQ_TYPE_ENDPOINT_OUT = 0x02
+    const val USB_REQ_TYPE_CLASS_INTERFACE_OUT = 0x21
+    const val USB_REQ_CLEAR_FEATURE = 0x01
+    const val USB_FEATURE_ENDPOINT_HALT = 0x00
+
     data class CommandBlockWrapper(
         val tag: Int,
         val dataTransferLength: Int,
@@ -369,6 +375,7 @@ class UsbBulkBlockSession private constructor(
                 }
                 executeScsi(
                     connection = connection,
+                    interfaceId = usbInterface.id,
                     bulkIn = bulkIn,
                     bulkOut = bulkOut,
                     cdb = cdb,
@@ -417,6 +424,7 @@ class UsbBulkBlockSession private constructor(
                 }
                 executeScsi(
                     connection = connection,
+                    interfaceId = usbInterface.id,
                     bulkIn = bulkIn,
                     bulkOut = bulkOut,
                     cdb = cdb,
@@ -446,6 +454,7 @@ class UsbBulkBlockSession private constructor(
             runCatching {
                 executeScsi(
                     connection = connection,
+                    interfaceId = usbInterface.id,
                     bulkIn = bulkIn,
                     bulkOut = bulkOut,
                     cdb = UsbScsiBotProtocol.buildSynchronizeCache10(),
@@ -453,7 +462,8 @@ class UsbBulkBlockSession private constructor(
                     buffer = null,
                     length = 0,
                     lun = lun,
-                    tag = tagGen.getAndIncrement()
+                    tag = tagGen.getAndIncrement(),
+                    allowRetry = false
                 )
                 true
             }.getOrDefault(false)
@@ -466,6 +476,7 @@ class UsbBulkBlockSession private constructor(
             runCatching {
                 executeScsi(
                     connection = connection,
+                    interfaceId = usbInterface.id,
                     bulkIn = bulkIn,
                     bulkOut = bulkOut,
                     cdb = UsbScsiBotProtocol.buildSynchronizeCache10(),
@@ -473,7 +484,8 @@ class UsbBulkBlockSession private constructor(
                     buffer = null,
                     length = 0,
                     lun = lun,
-                    tag = tagGen.getAndIncrement()
+                    tag = tagGen.getAndIncrement(),
+                    allowRetry = false
                 )
             }
             cache.clear()
@@ -528,6 +540,7 @@ class UsbBulkBlockSession private constructor(
                 val inquiryInfo = runCatching {
                     executeScsi(
                         connection = connection,
+                        interfaceId = iface.id,
                         bulkIn = epIn,
                         bulkOut = epOut,
                         cdb = UsbScsiBotProtocol.buildInquiry(36),
@@ -549,6 +562,7 @@ class UsbBulkBlockSession private constructor(
                     val turResult = runCatching {
                         executeScsi(
                             connection = connection,
+                            interfaceId = iface.id,
                             bulkIn = epIn,
                             bulkOut = epOut,
                             cdb = UsbScsiBotProtocol.buildTestUnitReady(),
@@ -556,7 +570,8 @@ class UsbBulkBlockSession private constructor(
                             buffer = null,
                             length = 0,
                             lun = 0,
-                            tag = tag++
+                            tag = tag++,
+                            allowRetry = false
                         )
                     }
                     if (turResult.isSuccess) {
@@ -567,6 +582,7 @@ class UsbBulkBlockSession private constructor(
                     val sense = runCatching {
                         executeScsi(
                             connection = connection,
+                            interfaceId = iface.id,
                             bulkIn = epIn,
                             bulkOut = epOut,
                             cdb = UsbScsiBotProtocol.buildRequestSense(18),
@@ -574,7 +590,8 @@ class UsbBulkBlockSession private constructor(
                             buffer = senseBuf,
                             length = senseBuf.size,
                             lun = 0,
-                            tag = tag++
+                            tag = tag++,
+                            allowRetry = false
                         )
                         UsbScsiBotProtocol.parseSense(senseBuf)
                     }.getOrNull()
@@ -584,22 +601,14 @@ class UsbBulkBlockSession private constructor(
                     Thread.sleep(100L)
                 }
                 if (!ready) {
-                    // Attempt one BOT reset before failing
-                    connection.controlTransfer(
-                        0x21,
-                        UsbScsiBotProtocol.REQ_BULK_ONLY_MASS_STORAGE_RESET,
-                        0,
-                        iface.id,
-                        null,
-                        0,
-                        UsbScsiBotProtocol.DEFAULT_TIMEOUT_MS
-                    )
+                    performBotResetRecovery(connection, iface.id, epIn, epOut)
                 }
 
                 // Query READ CAPACITY (10), falling back to READ CAPACITY (16) for >2 TiB drives
                 val cap10Buf = ByteArray(8)
                 executeScsi(
                     connection = connection,
+                    interfaceId = iface.id,
                     bulkIn = epIn,
                     bulkOut = epOut,
                     cdb = UsbScsiBotProtocol.buildReadCapacity10(),
@@ -614,6 +623,7 @@ class UsbBulkBlockSession private constructor(
                     val cap16Buf = ByteArray(32)
                     executeScsi(
                         connection = connection,
+                        interfaceId = iface.id,
                         bulkIn = epIn,
                         bulkOut = epOut,
                         cdb = UsbScsiBotProtocol.buildReadCapacity16(),
@@ -642,8 +652,44 @@ class UsbBulkBlockSession private constructor(
             }
         }
 
+        private fun clearEndpointHalt(connection: UsbDeviceConnection, endpoint: UsbEndpoint) {
+            runCatching {
+                connection.controlTransfer(
+                    UsbScsiBotProtocol.USB_REQ_TYPE_ENDPOINT_OUT,
+                    UsbScsiBotProtocol.USB_REQ_CLEAR_FEATURE,
+                    UsbScsiBotProtocol.USB_FEATURE_ENDPOINT_HALT,
+                    endpoint.address,
+                    null,
+                    0,
+                    2_000
+                )
+            }
+        }
+
+        private fun performBotResetRecovery(
+            connection: UsbDeviceConnection,
+            interfaceId: Int,
+            bulkIn: UsbEndpoint,
+            bulkOut: UsbEndpoint
+        ) {
+            runCatching {
+                connection.controlTransfer(
+                    UsbScsiBotProtocol.USB_REQ_TYPE_CLASS_INTERFACE_OUT,
+                    UsbScsiBotProtocol.REQ_BULK_ONLY_MASS_STORAGE_RESET,
+                    0,
+                    interfaceId,
+                    null,
+                    0,
+                    UsbScsiBotProtocol.DEFAULT_TIMEOUT_MS
+                )
+            }
+            clearEndpointHalt(connection, bulkIn)
+            clearEndpointHalt(connection, bulkOut)
+        }
+
         private fun executeScsi(
             connection: UsbDeviceConnection,
+            interfaceId: Int,
             bulkIn: UsbEndpoint,
             bulkOut: UsbEndpoint,
             cdb: ByteArray,
@@ -651,59 +697,118 @@ class UsbBulkBlockSession private constructor(
             buffer: ByteArray?,
             length: Int,
             lun: Byte,
-            tag: Int
+            tag: Int,
+            allowRetry: Boolean = true
         ) {
-            val cbw = UsbScsiBotProtocol.CommandBlockWrapper(
-                tag = tag,
-                dataTransferLength = length,
-                directionFlags = direction,
-                lun = lun,
-                commandBlock = cdb
-            ).toByteArray()
+            var lastError: IOException? = null
+            val maxAttempts = if (allowRetry) 2 else 1
 
-            val cbwSent = connection.bulkTransfer(
-                bulkOut,
-                cbw,
-                cbw.size,
-                UsbScsiBotProtocol.DEFAULT_TIMEOUT_MS
-            )
-            if (cbwSent != UsbScsiBotProtocol.CBW_SIZE) {
-                throw IOException("USB CBW transfer failed (sent $cbwSent/${UsbScsiBotProtocol.CBW_SIZE}).")
-            }
+            for (attempt in 0 until maxAttempts) {
+                val attemptTag = if (attempt == 0) tag else (tag xor 0x40000000)
+                val cbw = UsbScsiBotProtocol.CommandBlockWrapper(
+                    tag = attemptTag,
+                    dataTransferLength = length,
+                    directionFlags = direction,
+                    lun = lun,
+                    commandBlock = cdb
+                ).toByteArray()
 
-            if (length > 0 && buffer != null) {
-                val endpoint = if (direction == UsbScsiBotProtocol.DIR_IN) bulkIn else bulkOut
-                var offset = 0
-                while (offset < length) {
-                    val xfer = connection.bulkTransfer(
-                        endpoint,
-                        buffer,
-                        offset,
-                        length - offset,
+                val cbwSent = connection.bulkTransfer(
+                    bulkOut,
+                    cbw,
+                    cbw.size,
+                    UsbScsiBotProtocol.DEFAULT_TIMEOUT_MS
+                )
+                if (cbwSent != UsbScsiBotProtocol.CBW_SIZE) {
+                    performBotResetRecovery(connection, interfaceId, bulkIn, bulkOut)
+                    lastError = IOException("USB CBW transfer failed (sent $cbwSent/${UsbScsiBotProtocol.CBW_SIZE}).")
+                    if (attempt + 1 < maxAttempts) continue
+                    throw lastError
+                }
+
+                var dataStalled = false
+                var dataError: IOException? = null
+                if (length > 0 && buffer != null) {
+                    val endpoint = if (direction == UsbScsiBotProtocol.DIR_IN) bulkIn else bulkOut
+                    var offset = 0
+                    while (offset < length) {
+                        val xfer = connection.bulkTransfer(
+                            endpoint,
+                            buffer,
+                            offset,
+                            length - offset,
+                            UsbScsiBotProtocol.DEFAULT_TIMEOUT_MS
+                        )
+                        if (xfer <= 0) {
+                            // USB BOT 1.0 Section 6.7: clear stalled data pipe then attempt CSW read
+                            clearEndpointHalt(connection, endpoint)
+                            dataStalled = true
+                            dataError = IOException("USB bulk data transfer stalled at offset $offset/$length (code $xfer).")
+                            break
+                        }
+                        offset += xfer
+                    }
+                }
+
+                val cswBuf = ByteArray(UsbScsiBotProtocol.CSW_SIZE)
+                var cswRead = connection.bulkTransfer(
+                    bulkIn,
+                    cswBuf,
+                    cswBuf.size,
+                    UsbScsiBotProtocol.DEFAULT_TIMEOUT_MS
+                )
+                if (cswRead != UsbScsiBotProtocol.CSW_SIZE) {
+                    // BOT 1.0 Section 6.7.2/6.7.3: if first CSW stalls, clear bulk-IN halt and retry CSW once
+                    clearEndpointHalt(connection, bulkIn)
+                    cswRead = connection.bulkTransfer(
+                        bulkIn,
+                        cswBuf,
+                        cswBuf.size,
                         UsbScsiBotProtocol.DEFAULT_TIMEOUT_MS
                     )
-                    if (xfer <= 0) {
-                        throw IOException("USB bulk data transfer failed at offset $offset/$length (code $xfer).")
-                    }
-                    offset += xfer
                 }
+
+                if (cswRead != UsbScsiBotProtocol.CSW_SIZE) {
+                    performBotResetRecovery(connection, interfaceId, bulkIn, bulkOut)
+                    lastError = dataError ?: IOException("USB CSW read failed (read $cswRead/${UsbScsiBotProtocol.CSW_SIZE}).")
+                    if (attempt + 1 < maxAttempts) continue
+                    throw lastError
+                }
+
+                val cswParsed = UsbScsiBotProtocol.parseCsw(cswBuf, expectedTag = attemptTag)
+                if (cswParsed.isFailure) {
+                    performBotResetRecovery(connection, interfaceId, bulkIn, bulkOut)
+                    lastError = IOException(cswParsed.exceptionOrNull()?.message ?: "Invalid USB CSW response.")
+                    if (attempt + 1 < maxAttempts) continue
+                    throw lastError
+                }
+
+                val csw = cswParsed.getOrThrow()
+                if (csw.isPhaseError) {
+                    performBotResetRecovery(connection, interfaceId, bulkIn, bulkOut)
+                    lastError = IOException("USB SCSI phase error (status=${csw.status}, residue=${csw.dataResidue}).")
+                    if (attempt + 1 < maxAttempts) continue
+                    throw lastError
+                }
+
+                if (dataStalled && dataError != null) {
+                    if (csw.status == UsbScsiBotProtocol.CSW_STATUS_FAILED) {
+                        throw IOException("USB SCSI command failed after data stall (residue=${csw.dataResidue}).")
+                    }
+                    performBotResetRecovery(connection, interfaceId, bulkIn, bulkOut)
+                    lastError = dataError
+                    if (attempt + 1 < maxAttempts) continue
+                    throw lastError
+                }
+
+                if (!csw.isSuccess) {
+                    throw IOException("USB SCSI command failed (CSW status=${csw.status}, residue=${csw.dataResidue}).")
+                }
+
+                return
             }
 
-            val cswBuf = ByteArray(UsbScsiBotProtocol.CSW_SIZE)
-            val cswRead = connection.bulkTransfer(
-                bulkIn,
-                cswBuf,
-                cswBuf.size,
-                UsbScsiBotProtocol.DEFAULT_TIMEOUT_MS
-            )
-            if (cswRead != UsbScsiBotProtocol.CSW_SIZE) {
-                throw IOException("USB CSW read failed (read $cswRead/${UsbScsiBotProtocol.CSW_SIZE}).")
-            }
-
-            val csw = UsbScsiBotProtocol.parseCsw(cswBuf, expectedTag = tag).getOrThrow()
-            if (!csw.isSuccess) {
-                throw IOException("USB SCSI command failed (CSW status=${csw.status}, residue=${csw.dataResidue}).")
-            }
+            throw lastError ?: IOException("USB SCSI command failed after retry.")
         }
     }
 }

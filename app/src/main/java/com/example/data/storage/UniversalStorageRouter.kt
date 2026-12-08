@@ -397,7 +397,7 @@ class UniversalStorageRouter(context: Context) : OtgVolumeEngine {
                     }
 
                     else -> {
-                        val destDocDir = DocumentFile.fromTreeUri(appContext, targetDirUri)
+                        val destDocDir = StorageSafetyHelpers.resolveSafDocument(appContext, targetDirUri)
                             ?: throw IOException("SAF destination folder unavailable.")
                         val uniqueName = StorageSafetyHelpers.resolveUniqueSafName(destDocDir, safeName)
                         val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" }
@@ -406,23 +406,24 @@ class UniversalStorageRouter(context: Context) : OtgVolumeEngine {
                             ?: throw IOException("Cannot create \"$uniqueName\" on SAF volume.")
                         try {
                             openSrc().use { sourceStream ->
-                                val outStream = resolver.openOutputStream(destDoc.uri, "wt")
-                                    ?: throw IOException("Cannot write \"$uniqueName\" on SAF volume.")
-                                BufferedInputStream(sourceStream, BUFFER_SIZE_BYTES).use { bis ->
-                                    BufferedOutputStream(outStream, BUFFER_SIZE_BYTES).use { bos ->
-                                        while (true) {
-                                            coroutineContext.ensureActive()
-                                            val read = bis.read(buffer)
-                                            if (read <= 0) break
-                                            bos.write(buffer, 0, read)
-                                            bytesTransferred += read
-                                            val now = SystemClock.elapsedRealtime()
-                                            if (now - lastEmitMs >= 150L) {
-                                                lastEmitMs = now
-                                                emitProgress(safeName)
+                                StorageSafetyHelpers.openSafOutputStreamSafe(resolver, destDoc.uri).use { outHandle ->
+                                    BufferedInputStream(sourceStream, BUFFER_SIZE_BYTES).use { bis ->
+                                        BufferedOutputStream(outHandle.outputStream, BUFFER_SIZE_BYTES).use { bos ->
+                                            while (true) {
+                                                coroutineContext.ensureActive()
+                                                val read = bis.read(buffer)
+                                                if (read <= 0) break
+                                                bos.write(buffer, 0, read)
+                                                bytesTransferred += read
+                                                val now = SystemClock.elapsedRealtime()
+                                                if (now - lastEmitMs >= 150L) {
+                                                    lastEmitMs = now
+                                                    emitProgress(safeName)
+                                                }
                                             }
+                                            bos.flush()
+                                            outHandle.syncAndFlush()
                                         }
-                                        bos.flush()
                                     }
                                 }
                             }
@@ -515,7 +516,7 @@ class UniversalStorageRouter(context: Context) : OtgVolumeEngine {
                 UsbBlockStorageEngine.buildUsbUri(parsed.deviceId, parsed.partitionIndex, nextPath)
             }
             else -> {
-                val parentDoc = DocumentFile.fromTreeUri(appContext, parentUri) ?: return null
+                val parentDoc = StorageSafetyHelpers.resolveSafDocument(appContext, parentUri) ?: return null
                 parentDoc.findFile(childName)?.takeIf { it.isDirectory }?.uri
             }
         }

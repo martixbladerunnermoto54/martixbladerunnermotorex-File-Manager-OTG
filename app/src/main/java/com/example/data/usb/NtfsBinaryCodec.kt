@@ -31,6 +31,7 @@ internal object NtfsBinaryCodec {
     const val FILE_ATTR_DIRECTORY = 0x10000000L
 
     const val VOLUME_FLAG_DIRTY = 0x0001
+    const val VOLUME_FLAG_RESIZE_LOG_FILE = 0x0002
 
     private const val FILETIME_EPOCH_DIFF = 116444736000000000L
     const val I30_NAME = "\$I30"

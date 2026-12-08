@@ -65,13 +65,18 @@ import com.example.data.analysis.MediaCodecInspector
 import com.example.data.analysis.MediaCodecReport
 import com.example.data.analysis.PdfAndApkInspector
 import com.example.data.analysis.PdfPreviewReport
+import com.example.data.apk.ApkXapkConverterEngine
 import com.example.data.archive.ArchiveEngine
 import com.example.data.archive.ArchiveFormat
 import com.example.data.archive.CompressionLevel
 import com.example.data.search.FileSearchEngine
 import com.example.data.search.SearchQuerySpec
 import com.example.data.storage.FileSplitJoinEngine
+import com.example.data.storage.StorageDiagnosticMapper
 import com.example.data.storage.UsbBlockStorageEngine
+import com.example.data.storage.WriteRouteKind
+import com.example.data.storage.WriteRouteResolution
+import com.example.data.storage.WriteRouteResolver
 import com.example.data.diagnostics.OtgStorageHealthChecker
 import com.example.data.usb.DeviceDiagnosticExporter
 import com.example.data.usb.UsbHardwareTelemetry
@@ -257,6 +262,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val mediaCodecInspector = MediaCodecInspector(appContext, storageRegistry.router::openInputStream)
     private val exifPrivacyInspector = ExifPrivacyInspector(appContext, storageRegistry.router::openInputStream)
     private val pdfAndApkInspector = PdfAndApkInspector(appContext, storageRegistry.router::openInputStream)
+    private val writeRouteResolver = WriteRouteResolver(appContext, storageRegistry.router.usbEngine)
+    private val apkXapkConverter = ApkXapkConverterEngine(appContext, storageRegistry.router)
+
+    private val _activeWriteRouteKind = MutableStateFlow(WriteRouteKind.DIRECT_FILE_PATH)
+    val activeWriteRouteKind: StateFlow<WriteRouteKind> = _activeWriteRouteKind.asStateFlow()
+
+    private val _pendingWriteRoutePrompt = MutableStateFlow<WriteRouteResolution?>(null)
+    val pendingWriteRoutePrompt: StateFlow<WriteRouteResolution?> = _pendingWriteRoutePrompt.asStateFlow()
+
+    private val _dismissedNtfsBannerKeys = MutableStateFlow<Set<String>>(emptySet())
+    val dismissedNtfsBannerKeys: StateFlow<Set<String>> = _dismissedNtfsBannerKeys.asStateFlow()
+
+    private val _apkConversionProgress = MutableStateFlow<TransferProgressState?>(null)
+    val apkConversionProgress: StateFlow<TransferProgressState?> = _apkConversionProgress.asStateFlow()
+    private var apkConversionJob: Job? = null
 
     private val transferEngine: TransferEngine = TransferEngine(
         context = appContext,
@@ -291,11 +311,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         storageCoordinator = storageCoordinator,
         scope = viewModelScope,
         onUsbDetachedCancelTransfers = {
-            val hadAuxTransfer = archiveController.hasActiveOperation() || utilitiesController.hasActiveOperation()
+            val hadAuxTransfer = archiveController.hasActiveOperation() ||
+                utilitiesController.hasActiveOperation() ||
+                apkConversionJob?.isActive == true
             val hadQueuedTransfer = transferEngine.hasActiveTransfer()
             if (hadAuxTransfer) {
                 archiveController.cancelActiveOperation("USB OTG unplugged")
                 utilitiesController.cancelActiveOperation("USB OTG unplugged")
+                apkConversionJob?.cancel(CancellationException("USB OTG unplugged"))
+                _apkConversionProgress.value = null
             }
             if (hadQueuedTransfer) {
                 transferEngine.cancelActive("USB OTG unplugged")
@@ -501,11 +525,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val _zipTransferProgress = MutableStateFlow(TransferProgressState())
     val transferProgress: StateFlow<TransferProgressState> = combine(
         transferEngine.activeProgress,
-        _zipTransferProgress
-    ) { queueProg, zipProg ->
+        _zipTransferProgress,
+        _apkConversionProgress
+    ) { queueProg, zipProg, apkProg ->
         when {
             queueProg.isActive -> queueProg
             zipProg.isActive -> zipProg
+            apkProg != null && apkProg.isActive -> apkProg
             else -> TransferProgressState()
         }
     }.stateIn(
@@ -519,8 +545,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         storageCoordinator = storageCoordinator,
         scope = viewModelScope,
         progressSink = _zipTransferProgress,
-        ensureCurrentDirWritable = ::ensureCurrentDirWritable,
-        currentDirUri = { currentTabState().breadcrumbs.lastOrNull()?.uri },
+        ensureCurrentDirWritable = { resolveCurrentWritableDirUri() != null },
+        currentDirUri = ::resolveCurrentWritableDirUri,
         clearBrowserSelection = ::clearSelection,
         refreshCurrentDir = ::refreshCurrentDirectory,
         refreshTabIfMounted = ::refreshTabIfMounted,
@@ -540,8 +566,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         pdfAndApkInspector = pdfAndApkInspector,
         scope = viewModelScope,
         progressSink = _zipTransferProgress,
-        ensureCurrentDirWritable = ::ensureCurrentDirWritable,
-        currentDirUri = { currentTabState().breadcrumbs.lastOrNull()?.uri },
+        ensureCurrentDirWritable = { resolveCurrentWritableDirUri() != null },
+        currentDirUri = ::resolveCurrentWritableDirUri,
         currentBrowserItems = { browserState.value.items },
         resolveScanRoot = ::resolveActiveScanRoot,
         refreshCurrentDir = ::refreshCurrentDirectory,
@@ -594,6 +620,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         browseOverviewJob?.cancel()
         categoryLoadJob?.cancel()
         healthCheckJob?.cancel()
+        apkConversionJob?.cancel()
         storageDiscoveryController.stop()
         transferEngine.shutdown()
         dualPaneController.cancelJobs()
@@ -802,8 +829,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun requestUsbHardwarePermission(deviceId: Int) = storageDiscoveryController.requestUsbHardwarePermission(deviceId)
     fun mountDirectUsbDevice(deviceId: Int) = storageDiscoveryController.mountDirectUsbDevice(deviceId)
-    fun remountNtfsWritable(deviceId: Int, partitionIndex: Int) =
-        storageDiscoveryController.remountNtfsWritable(deviceId, partitionIndex)
+    fun setNtfsUserReadOnlyLock(deviceId: Int, partitionIndex: Int, locked: Boolean) =
+        storageDiscoveryController.setNtfsUserReadOnlyLock(deviceId, partitionIndex, locked)
+    fun unlockNtfsReadWriteOverride(deviceId: Int, partitionIndex: Int) =
+        storageDiscoveryController.unlockNtfsReadWriteOverride(deviceId, partitionIndex)
+    fun dismissNtfsDirtyBanner(deviceId: Int, partitionIndex: Int) {
+        _dismissedNtfsBannerKeys.update { it + "$deviceId:$partitionIndex" }
+    }
+    fun dismissWriteRoutePrompt() {
+        _pendingWriteRoutePrompt.value = null
+    }
     fun safelyEjectUsbDevice(deviceId: Int) = storageDiscoveryController.safelyEjectUsbDevice(deviceId)
     fun toggleVirtualOtgSandbox(enabled: Boolean) = storageDiscoveryController.toggleVirtualOtgSandbox(enabled)
 
@@ -1442,8 +1477,43 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         capabilitiesJob?.cancel()
         capabilitiesJob = viewModelScope.launch {
             val caps = runCatching { volumeEngine.detectCapabilities(dirUri) }.getOrNull()
+            val allRoots = _savedOtgRoots.value + _savedLocalRoots.value
+            val route = runCatching {
+                writeRouteResolver.describeRouteBadge(
+                    currentUri = dirUri,
+                    savedRoots = allRoots,
+                    hasPhysicalUsbAttached = usbDevices.value.isNotEmpty()
+                )
+            }.getOrDefault(WriteRouteKind.DIRECT_FILE_PATH)
             if (currentTabState().breadcrumbs.lastOrNull()?.uri == dirUri) {
                 _activeCapabilities.value = caps
+                _activeWriteRouteKind.value = route
+            }
+        }
+    }
+
+    /**
+     * Resolves [destinationUri] through [WriteRouteResolver]. Returns the effective writable [Uri]
+     * (auto-routed to SAF or USB OTG if needed), or displays the recovery dialog and returns `null`.
+     */
+    private fun resolveCurrentWritableDirUri(): Uri? {
+        val rawUri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: return null
+        return resolveWritableDestinationUri(rawUri)
+    }
+
+    private fun resolveWritableDestinationUri(destinationUri: Uri): Uri? {
+        val allRoots = _savedOtgRoots.value + _savedLocalRoots.value
+        val resolution = writeRouteResolver.resolveForUri(
+            destinationUri = destinationUri,
+            savedRoots = allRoots,
+            hasPhysicalUsbAttached = usbDevices.value.isNotEmpty()
+        )
+        return when (resolution) {
+            is WriteRouteResolution.Resolved -> resolution.effectiveUri ?: destinationUri
+            is WriteRouteResolution.NeedsUserAction,
+            is WriteRouteResolution.BlockedReadOnly -> {
+                _pendingWriteRoutePrompt.value = resolution
+                null
             }
         }
     }
@@ -1553,12 +1623,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun pasteClipboardToCurrentDir() {
         val clip = _clipboardState.value ?: return
-        if (!ensureCurrentDirWritable()) return
-        val destUri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: currentTabState().activeRoot?.treeUri
-        if (destUri == null) {
+        val rawDestUri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: currentTabState().activeRoot?.treeUri
+        if (rawDestUri == null) {
             emitMessage("Open a destination folder first to paste.")
             return
         }
+        val destUri = resolveWritableDestinationUri(rawDestUri) ?: return
         if (clip.mode == TransferMode.MOVE) {
             _clipboardState.value = null
         }
@@ -1575,31 +1645,134 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     // Create / Rename / Batch Rename / Delete
     fun createNewFolder(name: String) {
-        if (!ensureCurrentDirWritable()) return
-        val uri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: return
+        val rawUri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: return
+        val uri = resolveWritableDestinationUri(rawUri) ?: return
         viewModelScope.launch {
             volumeEngine.createDirectory(uri, name).fold(
                 onSuccess = { created ->
                     emitMessage("Created folder \"$created\"")
                     refreshAfterMutation()
                 },
-                onFailure = { emitMessage(storageCoordinator.explainStorageError(it)) }
+                onFailure = { emitMessage(StorageDiagnosticMapper.classify(it, name).userMessage) }
             )
         }
     }
 
     fun createNewTextFile(name: String, content: String) {
-        if (!ensureCurrentDirWritable()) return
-        val uri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: return
+        val rawUri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: return
+        val uri = resolveWritableDestinationUri(rawUri) ?: return
         viewModelScope.launch {
             volumeEngine.createFile(uri, name, content).fold(
                 onSuccess = { created ->
                     emitMessage("Created \"$created\"")
                     refreshAfterMutation()
                 },
-                onFailure = { emitMessage(storageCoordinator.explainStorageError(it)) }
+                onFailure = { emitMessage(StorageDiagnosticMapper.classify(it, name).userMessage) }
             )
         }
+    }
+
+    /**
+     * Converts a single `.apk` (or multi-selected split `.apk` + `.obb` items) into a `.xapk` bundle,
+     * OR extracts an `.xapk` / `.apks` / `.apkm` bundle into standalone `.apk` file(s) in the active folder.
+     */
+    fun convertApkOrXapkItem(item: FileItem) {
+        if (ApkXapkConverterEngine.isXapkBundleFile(item.name)) {
+            convertXapkToApks(item)
+        } else if (ApkXapkConverterEngine.isApkFile(item.name)) {
+            convertApksToXapk(listOf(item))
+        } else {
+            emitMessage("Select an .apk, .xapk, .apks, or .apkm file to convert.")
+        }
+    }
+
+    fun convertApksToXapk(items: List<FileItem>, customOutputName: String? = null) {
+        val rawDest = currentTabState().breadcrumbs.lastOrNull()?.uri ?: currentTabState().activeRoot?.treeUri
+        if (rawDest == null) {
+            emitMessage("Open a destination folder first.")
+            return
+        }
+        val destUri = resolveWritableDestinationUri(rawDest) ?: return
+        apkConversionJob?.cancel()
+        var currentJob: Job? = null
+        currentJob = viewModelScope.launch {
+            try {
+                _apkConversionProgress.value = TransferProgressState(
+                    isActive = true,
+                    mode = TransferMode.ZIP_COMPRESS,
+                    currentFileName = "Preparing ${items.size} APK file(s)…",
+                    totalFiles = items.size
+                )
+                apkXapkConverter.convertApksToXapk(
+                    sourceItems = items,
+                    outputDirUri = destUri,
+                    rawOutputName = customOutputName,
+                    onProgress = { _apkConversionProgress.value = it }
+                ).fold(
+                    onSuccess = { result ->
+                        clearSelection()
+                        emitMessage(result.summary)
+                        refreshAfterMutation()
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) {
+                            emitMessage("XAPK packaging cancelled")
+                        } else {
+                            emitMessage(StorageDiagnosticMapper.classify(err, "XAPK export").userMessage)
+                        }
+                    }
+                )
+            } finally {
+                if (apkConversionJob === currentJob) {
+                    _apkConversionProgress.value = null
+                }
+            }
+        }
+        apkConversionJob = currentJob
+    }
+
+    fun convertXapkToApks(xapkItem: FileItem) {
+        val rawDest = currentTabState().breadcrumbs.lastOrNull()?.uri ?: currentTabState().activeRoot?.treeUri
+        if (rawDest == null) {
+            emitMessage("Open a destination folder first.")
+            return
+        }
+        val destUri = resolveWritableDestinationUri(rawDest) ?: return
+        apkConversionJob?.cancel()
+        var currentJob: Job? = null
+        currentJob = viewModelScope.launch {
+            try {
+                _apkConversionProgress.value = TransferProgressState(
+                    isActive = true,
+                    mode = TransferMode.ZIP_EXTRACT,
+                    currentFileName = "Extracting ${xapkItem.name}…",
+                    totalFiles = 1
+                )
+                apkXapkConverter.convertXapkToApks(
+                    xapkItem = xapkItem,
+                    outputDirUri = destUri,
+                    onProgress = { _apkConversionProgress.value = it }
+                ).fold(
+                    onSuccess = { result ->
+                        clearSelection()
+                        emitMessage(result.summary)
+                        refreshAfterMutation()
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) {
+                            emitMessage("XAPK extraction cancelled")
+                        } else {
+                            emitMessage(StorageDiagnosticMapper.classify(err, xapkItem.name).userMessage)
+                        }
+                    }
+                )
+            } finally {
+                if (apkConversionJob === currentJob) {
+                    _apkConversionProgress.value = null
+                }
+            }
+        }
+        apkConversionJob = currentJob
     }
 
     fun renameItem(item: FileItem, newName: String) {
@@ -1771,13 +1944,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun executeTransfer(items: List<FileItem>, destUri: Uri, mode: TransferMode) {
         if (items.isEmpty()) return
+        val effectiveDestUri = resolveWritableDestinationUri(destUri) ?: return
         clearSelection()
         val prefs = preferences.value
-        val destLabel = resolveDestinationLabel(destUri)
+        val destLabel = resolveDestinationLabel(effectiveDestUri)
         transferEngine.enqueue(
             TransferRequest(
                 items = items,
-                destinationDirUri = destUri,
+                destinationDirUri = effectiveDestUri,
                 destinationLabel = destLabel,
                 mode = mode,
                 conflictPolicy = prefs.conflictPolicy,
@@ -1873,6 +2047,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         archiveController.cancelActiveOperation("Cancelled by user")
         utilitiesController.cancelActiveOperation("Cancelled by user")
+        apkConversionJob?.cancel(CancellationException("Cancelled by user"))
+        _apkConversionProgress.value = null
     }
 
     // Inspector, Viewers, Recursive Search, Duplicate Finder & Split/Join (delegated to FileUtilitiesController)

@@ -414,9 +414,9 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
             val created = parent.createFile(mime, unique)
                 ?: throw IOException("Could not create file \"$unique\".")
             if (initialContent.isNotEmpty()) {
-                resolver.openOutputStream(created.uri, "wt")?.use { out ->
-                    out.write(initialContent.toByteArray(Charsets.UTF_8))
-                    out.flush()
+                StorageSafetyHelpers.openSafOutputStreamSafe(resolver, created.uri).use { handle ->
+                    handle.outputStream.write(initialContent.toByteArray(Charsets.UTF_8))
+                    handle.syncAndFlush()
                 }
             }
             created.name ?: unique
@@ -573,24 +573,24 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
                     val input = resolver.openInputStream(source.uri)
                         ?: throw IOException("Stream unavailable for \"$safeName\" (drive unplugged?)")
                     input.use { rawIn ->
-                        val output = resolver.openOutputStream(destFile.uri, "wt")
-                            ?: throw IOException("Write stream unavailable for \"$targetName\"")
-
-                        BufferedInputStream(rawIn, BUFFER_SIZE_BYTES).use { bis ->
-                            BufferedOutputStream(output, BUFFER_SIZE_BYTES).use { bos ->
-                                while (true) {
-                                    coroutineContext.ensureActive()
-                                    val read = bis.read(buffer)
-                                    if (read <= 0) break
-                                    bos.write(buffer, 0, read)
-                                    bytesTransferred += read
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (now - lastEmitMs >= 150L) {
-                                        lastEmitMs = now
-                                        emitProgress(safeName)
+                        StorageSafetyHelpers.openSafOutputStreamSafe(resolver, destFile.uri).use { outHandle ->
+                            BufferedInputStream(rawIn, BUFFER_SIZE_BYTES).use { bis ->
+                                BufferedOutputStream(outHandle.outputStream, BUFFER_SIZE_BYTES).use { bos ->
+                                    while (true) {
+                                        coroutineContext.ensureActive()
+                                        val read = bis.read(buffer)
+                                        if (read <= 0) break
+                                        bos.write(buffer, 0, read)
+                                        bytesTransferred += read
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (now - lastEmitMs >= 150L) {
+                                            lastEmitMs = now
+                                            emitProgress(safeName)
+                                        }
                                     }
+                                    bos.flush()
+                                    outHandle.syncAndFlush()
                                 }
-                                bos.flush()
                             }
                         }
                     }
@@ -665,58 +665,60 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
             }
 
             try {
-                val rawOut = resolver.openOutputStream(zipDoc.uri, "wt")
-                    ?: throw IOException("Unable to open ZIP output stream.")
-                val buffer = ByteArray(BUFFER_SIZE_BYTES)
-                var lastEmitMs = 0L
+                StorageSafetyHelpers.openSafOutputStreamSafe(resolver, zipDoc.uri).use { outHandle ->
+                    val buffer = ByteArray(BUFFER_SIZE_BYTES)
+                    var lastEmitMs = 0L
 
-                val visitedDirs = HashSet<String>()
-                ZipOutputStream(BufferedOutputStream(rawOut, BUFFER_SIZE_BYTES)).use { zos ->
-                    suspend fun writeEntry(doc: DocumentFile, pathPrefix: String) {
-                        coroutineContext.ensureActive()
-                        if (doc.uri == zipDoc.uri) return
-                        val safeName = FileFormatting.sanitizeName(doc.name ?: "entry")
-                        val entryPath = if (pathPrefix.isEmpty()) safeName else "$pathPrefix/$safeName"
+                    val visitedDirs = HashSet<String>()
+                    ZipOutputStream(BufferedOutputStream(outHandle.outputStream, BUFFER_SIZE_BYTES)).use { zos ->
+                        suspend fun writeEntry(doc: DocumentFile, pathPrefix: String) {
+                            coroutineContext.ensureActive()
+                            if (doc.uri == zipDoc.uri) return
+                            val safeName = FileFormatting.sanitizeName(doc.name ?: "entry")
+                            val entryPath = if (pathPrefix.isEmpty()) safeName else "$pathPrefix/$safeName"
 
-                        if (doc.isDirectory) {
-                            if (!visitedDirs.add(providerScopedKey(doc.uri))) return
-                            val children = doc.listFiles()
-                            if (children.isEmpty()) {
-                                zos.putNextEntry(ZipEntry("$entryPath/"))
-                                zos.closeEntry()
-                            } else {
-                                children.forEach { writeEntry(it, entryPath) }
+                            if (doc.isDirectory) {
+                                if (!visitedDirs.add(providerScopedKey(doc.uri))) return
+                                val children = doc.listFiles()
+                                if (children.isEmpty()) {
+                                    zos.putNextEntry(ZipEntry("$entryPath/"))
+                                    zos.closeEntry()
+                                } else {
+                                    children.forEach { writeEntry(it, entryPath) }
+                                }
+                                return
                             }
-                            return
-                        }
 
-                        emitProgress(safeName)
-                        zos.putNextEntry(ZipEntry(entryPath))
-                        val input = resolver.openInputStream(doc.uri)
-                            ?: throw IOException("Cannot read \"$safeName\" while zipping.")
-                        BufferedInputStream(input, BUFFER_SIZE_BYTES).use { bis ->
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val read = bis.read(buffer)
-                                if (read <= 0) break
-                                zos.write(buffer, 0, read)
-                                bytesProcessed += read
-                                val now = SystemClock.elapsedRealtime()
-                                if (now - lastEmitMs >= 150L) {
-                                    lastEmitMs = now
-                                    emitProgress(safeName)
+                            emitProgress(safeName)
+                            zos.putNextEntry(ZipEntry(entryPath))
+                            val input = resolver.openInputStream(doc.uri)
+                                ?: throw IOException("Cannot read \"$safeName\" while zipping.")
+                            BufferedInputStream(input, BUFFER_SIZE_BYTES).use { bis ->
+                                while (true) {
+                                    coroutineContext.ensureActive()
+                                    val read = bis.read(buffer)
+                                    if (read <= 0) break
+                                    zos.write(buffer, 0, read)
+                                    bytesProcessed += read
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastEmitMs >= 150L) {
+                                        lastEmitMs = now
+                                        emitProgress(safeName)
+                                    }
                                 }
                             }
+                            zos.closeEntry()
+                            completedFiles++
+                            emitProgress(safeName)
                         }
-                        zos.closeEntry()
-                        completedFiles++
-                        emitProgress(safeName)
-                    }
 
-                    for (doc in sourceDocs) {
-                        writeEntry(doc, "")
+                        for (doc in sourceDocs) {
+                            writeEntry(doc, "")
+                        }
+                        zos.finish()
+                        zos.flush()
+                        outHandle.syncAndFlush()
                     }
-                    zos.finish()
                 }
                 uniqueZipName
             } catch (ce: CancellationException) {
@@ -804,24 +806,25 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
                         val compressedHint = entry.compressedSize
                         var entryBytes = 0L
                         try {
-                            val outStream = resolver.openOutputStream(outDoc.uri, "wt")
-                                ?: throw IOException("Cannot write extracted file \"$uniqueName\".")
-                            BufferedOutputStream(outStream, BUFFER_SIZE_BYTES).use { bos ->
-                                while (true) {
-                                    coroutineContext.ensureActive()
-                                    val read = zis.read(buffer)
-                                    if (read <= 0) break
-                                    entryBytes += read
-                                    guard.recordBytesWritten(read, entryBytes, compressedHint)
-                                    bos.write(buffer, 0, read)
-                                    bytesExtracted += read
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (now - lastEmitMs >= 150L) {
-                                        lastEmitMs = now
-                                        emitProgress(uniqueName)
+                            StorageSafetyHelpers.openSafOutputStreamSafe(resolver, outDoc.uri).use { outHandle ->
+                                BufferedOutputStream(outHandle.outputStream, BUFFER_SIZE_BYTES).use { bos ->
+                                    while (true) {
+                                        coroutineContext.ensureActive()
+                                        val read = zis.read(buffer)
+                                        if (read <= 0) break
+                                        entryBytes += read
+                                        guard.recordBytesWritten(read, entryBytes, compressedHint)
+                                        bos.write(buffer, 0, read)
+                                        bytesExtracted += read
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (now - lastEmitMs >= 150L) {
+                                            lastEmitMs = now
+                                            emitProgress(uniqueName)
+                                        }
                                     }
+                                    bos.flush()
+                                    outHandle.syncAndFlush()
                                 }
-                                bos.flush()
                             }
                             extractedCount++
                         } catch (t: Throwable) {

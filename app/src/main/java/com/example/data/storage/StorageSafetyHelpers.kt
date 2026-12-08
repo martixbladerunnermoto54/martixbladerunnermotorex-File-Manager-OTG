@@ -1,11 +1,53 @@
 package com.example.data.storage
 
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.usb.normalizePath
 import kotlinx.coroutines.CancellationException
+import java.io.Closeable
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.util.Locale
+
+/**
+ * Wraps a SAF [OutputStream] together with its optional [ParcelFileDescriptor] so callers can
+ * invoke [syncAndFlush] (`FileDescriptor.sync()`) before closing to prevent removable USB/SD
+ * cache loss on abrupt disconnect.
+ */
+class SafOutputHandle(
+    val outputStream: OutputStream,
+    private val pfd: ParcelFileDescriptor?
+) : Closeable {
+    fun syncAndFlush() {
+        outputStream.flush()
+        pfd?.let { descriptor ->
+            runCatching { descriptor.fileDescriptor.sync() }
+        }
+    }
+
+    override fun close() {
+        var firstErr: Throwable? = null
+        try {
+            outputStream.close()
+        } catch (t: Throwable) {
+            firstErr = t
+        }
+        if (pfd != null) {
+            try {
+                pfd.close()
+            } catch (t: Throwable) {
+                if (firstErr == null) firstErr = t
+            }
+        }
+        if (firstErr != null) throw firstErr
+    }
+}
 
 /**
  * Shared cancellation-safe and path/URI safety utilities across all three storage tiers
@@ -25,6 +67,69 @@ object StorageSafetyHelpers {
         } catch (t: Throwable) {
             Result.failure(t)
         }
+    }
+
+    /**
+     * Resolves a SAF [DocumentFile] safely for both tree root URIs and nested/single document URIs.
+     */
+    fun resolveSafDocument(context: Context, uri: Uri): DocumentFile? {
+        return try {
+            DocumentFile.fromTreeUri(context, uri)
+        } catch (_: IllegalArgumentException) {
+            runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+        } catch (_: SecurityException) {
+            null
+        } catch (_: NullPointerException) {
+            null
+        } ?: runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+    }
+
+    /**
+     * Opens a writable SAF stream using resilient mode fallbacks (`"wt"` -> `"w"` via
+     * [ContentResolver.openFileDescriptor] for `fd.sync()` support, falling back to
+     * [ContentResolver.openOutputStream]) to work reliably across OEM providers (ColorOS,
+     * Realme UI, Samsung One UI, MIUI, Android TV).
+     */
+    fun openSafOutputStreamSafe(resolver: ContentResolver, uri: Uri): SafOutputHandle {
+        val modes = listOf("wt", "w")
+        var lastErr: Throwable? = null
+
+        for (mode in modes) {
+            try {
+                val pfd = resolver.openFileDescriptor(uri, mode)
+                if (pfd != null) {
+                    val fos = FileOutputStream(pfd.fileDescriptor)
+                    return SafOutputHandle(fos, pfd)
+                }
+            } catch (t: Throwable) {
+                lastErr = t
+            }
+        }
+
+        for (mode in modes) {
+            try {
+                val stream = resolver.openOutputStream(uri, mode)
+                if (stream != null) {
+                    return SafOutputHandle(stream, null)
+                }
+            } catch (t: Throwable) {
+                lastErr = t
+            }
+        }
+
+        throw IOException(
+            lastErr?.message ?: "Unable to open writable SAF stream for destination file.",
+            lastErr
+        )
+    }
+
+    /**
+     * Generates a clean alphanumeric temporary sibling name (no leading dot) so OEM SAF providers
+     * that reject hidden dotfiles or auto-append extensions handle staged replacements cleanly.
+     */
+    fun buildSafTempName(targetName: String, token: Int = (System.nanoTime() and 0xFFFF).toInt()): String {
+        val hex = token.and(0xFFFF).toString(16).padStart(4, '0')
+        return "brtmp_${hex}_$targetName"
     }
 
     /**

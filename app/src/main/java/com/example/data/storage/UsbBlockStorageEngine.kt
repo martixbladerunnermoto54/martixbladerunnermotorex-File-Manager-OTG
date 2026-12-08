@@ -19,6 +19,9 @@ import com.example.data.TransferMode
 import com.example.data.TransferProgressState
 import com.example.data.archive.ArchiveExtractionGuard
 import com.example.data.archive.ArchiveSecurityPolicy
+import com.example.data.usb.NtfsMountMode
+import com.example.data.usb.NtfsSafetyReport
+import com.example.data.usb.NtfsUserspaceFileSystem
 import com.example.data.usb.PartitionScheme
 import com.example.data.usb.PartitionTableParser
 import com.example.data.usb.PureKotlinUsbBlockBridge
@@ -56,9 +59,12 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.concurrent.withLock
 import kotlin.coroutines.coroutineContext
 
 @Immutable
@@ -78,10 +84,16 @@ data class MountedUsbPartitionSummary(
     val isVirtualSandbox: Boolean,
     val compatibilityReport: StorageCompatibilityReport,
     val isDirtyVolume: Boolean = false,
-    val canForceMountWritable: Boolean = false
+    val canUnlockNtfsOverride: Boolean = false,
+    val ntfsMountMode: NtfsMountMode? = null,
+    val ntfsSafetyReport: NtfsSafetyReport? = null
 ) {
     val usedFraction: Float
         get() = if (totalBytes > 0L) (usedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+
+    val canToggleUserReadOnly: Boolean
+        get() = fsType == UserspaceFsType.NTFS &&
+            (ntfsMountMode == NtfsMountMode.READ_WRITE || ntfsMountMode == NtfsMountMode.READ_ONLY_USER_LOCKED)
 }
 
 /**
@@ -116,9 +128,19 @@ class UsbBlockStorageEngine(
         val deviceId: Int,
         val blockSession: RawBlockSession?,
         val mutex: Mutex = Mutex(),
+        val ioLock: ReentrantLock = ReentrantLock(),
+        val ejected: AtomicBoolean = AtomicBoolean(false),
         val partitions: MutableMap<Int, MountedPartitionHandle> = LinkedHashMap(),
         val isVirtualSandbox: Boolean = false
-    )
+    ) {
+        suspend inline fun <T> withDeviceLock(crossinline block: () -> T): T =
+            mutex.withLock {
+                ioLock.withLock {
+                    if (ejected.get()) throw IOException("USB drive was safely ejected or disconnected.")
+                    block()
+                }
+            }
+    }
 
     private val sessions = ConcurrentHashMap<Int, MountedDeviceSession>()
 
@@ -262,20 +284,26 @@ class UsbBlockStorageEngine(
                     freeBytes = 46L * 1024L * 1024L * 1024L,
                     isReadOnly = false,
                     maxSingleFileBytes = null,
-                    warningNote = "Virtual NTFS Sandbox • Full Read/Write NTFS userspace bridge (>4 GiB file support)."
+                    warningNote = "Virtual NTFS Sandbox • Full Read/Write NTFS userspace bridge (>4 GiB file support).",
+                    ntfsMountMode = NtfsMountMode.READ_WRITE,
+                    ntfsSafetyReport = NtfsSafetyReport(
+                        mountMode = NtfsMountMode.READ_WRITE,
+                        flags = emptySet(),
+                        diagnosticSummary = "Clean NTFS volume (Virtual Sandbox)."
+                    )
                 ),
                 files = ntfsFiles
             )
 
             val exfatFiles = mapOf(
                 "/README_EXFAT.txt" to (
-                    "Virtual exFAT Pen Drive (Preview Sandbox)\nDemonstrates ColorOS / Realme UI / TCL Android TV exFAT Bridge Mode without tapping Android's Format popup.\n".toByteArray() to 154L
+                    "Virtual exFAT Pen Drive (Preview Sandbox)\nMounted via Pure-Kotlin Tier-3 Full Read/Write exFAT Driver (>4 GiB file support without tapping Android's Format popup).\n".toByteArray() to 146L
                 ),
                 "/TV_Media/Documentary_HDR.mp4" to (
                     "SAMPLE_EXFAT_VIDEO_STREAM".toByteArray() to (6L * 1024L * 1024L * 1024L)
                 ),
                 "/Photos/Camera_Test_Info.txt" to (
-                    "exFAT supports files larger than 4 GiB natively.\n".toByteArray() to 49L
+                    "exFAT supports files larger than 4 GiB natively with full Read/Write.\n".toByteArray() to 70L
                 )
             )
             mountSandboxDrive(
@@ -288,9 +316,9 @@ class UsbBlockStorageEngine(
                     volumeLabel = "SANDBOX_EXFAT_64G",
                     totalBytes = 64L * 1024L * 1024L * 1024L,
                     freeBytes = 21L * 1024L * 1024L * 1024L,
-                    isReadOnly = true,
+                    isReadOnly = false,
                     maxSingleFileBytes = null,
-                    warningNote = "Virtual exFAT Sandbox • Demonstrates portable exFAT browsing for Realme / Oppo / TCL Android TV."
+                    warningNote = "Virtual exFAT Sandbox • Full Read/Write exFAT userspace bridge (>4 GiB file support)."
                 ),
                 files = exfatFiles
             )
@@ -385,15 +413,18 @@ class UsbBlockStorageEngine(
 
     private suspend fun ejectDeviceInternal(deviceId: Int) {
         val devSession = sessions.remove(deviceId) ?: return
+        devSession.ejected.set(true)
         OtgStreamContentProvider.revokeDeviceStreams(deviceId)
         devSession.mutex.withLock {
-            devSession.partitions.values.forEach { handle ->
-                runCatching { handle.fs.sync() }
-                runCatching { handle.fs.close() }
+            devSession.ioLock.withLock {
+                devSession.partitions.values.forEach { handle ->
+                    runCatching { handle.fs.sync() }
+                    runCatching { handle.fs.close() }
+                }
+                devSession.partitions.clear()
+                runCatching { devSession.blockSession?.syncCache() }
+                runCatching { devSession.blockSession?.close() }
             }
-            devSession.partitions.clear()
-            runCatching { devSession.blockSession?.syncCache() }
-            runCatching { devSession.blockSession?.close() }
         }
     }
 
@@ -405,27 +436,37 @@ class UsbBlockStorageEngine(
     }
 
     /**
-     * Explicitly clears an NTFS dirty flag on user confirmation and switches the partition to Read/Write.
+     * Per-session "Force Read-Only" toggle for clean NTFS volumes.
+     * Dirty, hibernated, or hardware write-protected volumes cannot be unlocked to Read/Write on Android.
      */
-    suspend fun remountPartitionWritable(
+    suspend fun setPartitionUserReadOnlyLock(
         deviceId: Int,
-        partitionIndex: Int
+        partitionIndex: Int,
+        locked: Boolean
     ): Result<MountedUsbPartitionSummary> = withContext(Dispatchers.IO) {
         StorageSafetyHelpers.runSuspendCatching {
             val devSession = sessions[deviceId] ?: throw IOException("USB drive is no longer mounted.")
             val handle = devSession.partitions[partitionIndex]
                 ?: throw IOException("USB partition ${partitionIndex + 1} is not mounted.")
-            val ntfsFs = handle.fs as? com.example.data.usb.NtfsUserspaceFileSystem
-                ?: throw UnsupportedOperationException("Only NTFS volumes with a dirty flag support Read-Write remounting.")
-            val ok = devSession.mutex.withLock {
-                val cleared = ntfsFs.clearDirtyFlagAndEnableWrite()
-                if (cleared) ntfsFs.sync()
-                cleared
+            val ok = devSession.withDeviceLock {
+                when (val fs = handle.fs) {
+                    is NtfsUserspaceFileSystem -> {
+                        val updated = fs.setUserReadOnlyLock(locked)
+                        if (updated) fs.sync()
+                        updated
+                    }
+                    is VirtualSandboxFileSystem -> fs.setUserReadOnlyLock(locked)
+                    else -> throw UnsupportedOperationException(
+                        "Per-session Force Read-Only toggle is supported on NTFS partitions."
+                    )
+                }
             }
             if (!ok) {
-                throw IOException("Unable to enable Read/Write on this NTFS drive (hardware may be write-protected).")
+                throw UnsupportedOperationException(
+                    "This NTFS volume is locked Read-Only to protect data (dirty flag, Windows Fast Startup, or hardware lock). Connect it to a Windows PC and run chkdsk to re-enable writing."
+                )
             }
-            val info = ntfsFs.volumeInfo
+            val info = handle.fs.volumeInfo
             val updatedCompat = StorageCompatibilityEngine.evaluate(
                 driveLabel = info.volumeLabel,
                 detectedFs = info.fsType,
@@ -439,7 +480,48 @@ class UsbBlockStorageEngine(
             devSession.partitions[partitionIndex] = handle.copy(compatibility = updatedCompat)
             publishMountedSnapshot()
             _mountedPartitions.value.firstOrNull { it.deviceId == deviceId && it.partitionIndex == partitionIndex }
-                ?: throw IOException("Partition summary unavailable after remount.")
+                ?: throw IOException("Partition summary unavailable after updating NTFS lock state.")
+        }
+    }
+
+    /**
+     * Explicit user-initiated override to unlock Read/Write on a dirty/hibernated NTFS drive.
+     * Never triggered automatically at mount time; requires explicit tap on "Unlock R/W Override".
+     */
+    suspend fun unlockNtfsDirtyOverride(
+        deviceId: Int,
+        partitionIndex: Int
+    ): Result<MountedUsbPartitionSummary> = withContext(Dispatchers.IO) {
+        StorageSafetyHelpers.runSuspendCatching {
+            val devSession = sessions[deviceId] ?: throw IOException("USB drive is no longer mounted.")
+            val handle = devSession.partitions[partitionIndex]
+                ?: throw IOException("USB partition ${partitionIndex + 1} is not mounted.")
+            val unlocked = devSession.withDeviceLock {
+                when (val fs = handle.fs) {
+                    is NtfsUserspaceFileSystem -> fs.enableDirtyOverrideReadWrite()
+                    else -> throw UnsupportedOperationException("NTFS dirty override applies only to NTFS partitions.")
+                }
+            }
+            if (!unlocked) {
+                throw UnsupportedOperationException(
+                    "Unable to unlock Read/Write: drive reports hardware write-protection or incomplete NTFS metadata."
+                )
+            }
+            val info = handle.fs.volumeInfo
+            val updatedCompat = StorageCompatibilityEngine.evaluate(
+                driveLabel = info.volumeLabel,
+                detectedFs = info.fsType,
+                partitionScheme = handle.partition.scheme,
+                hasOsKernelMount = handle.hasOsKernelMount,
+                hasSafAccess = handle.hasOsKernelMount,
+                isWriteProtectedHardware = devSession.blockSession?.isReadOnly == true,
+                isVirtualSandbox = handle.isVirtualSandbox,
+                isDirtyVolumeReadOnly = false
+            )
+            devSession.partitions[partitionIndex] = handle.copy(compatibility = updatedCompat)
+            publishMountedSnapshot()
+            _mountedPartitions.value.firstOrNull { it.deviceId == deviceId && it.partitionIndex == partitionIndex }
+                ?: throw IOException("Partition summary unavailable after unlocking NTFS override.")
         }
     }
 
@@ -462,7 +544,7 @@ class UsbBlockStorageEngine(
             val handle = devSession.partitions[src.partitionIndex] ?: throw IOException("USB partition missing.")
             requireWritable(handle, "moving items")
             val safeName = FileFormatting.sanitizeName(newName)
-            val moved = devSession.mutex.withLock {
+            val moved = devSession.withDeviceLock {
                 val ok = handle.fs.move(src.path, dst.path, safeName)
                 if (ok) handle.fs.sync()
                 ok
@@ -492,7 +574,9 @@ class UsbBlockStorageEngine(
                     isVirtualSandbox = h.isVirtualSandbox,
                     compatibilityReport = h.compatibility,
                     isDirtyVolume = info.isDirtyVolume,
-                    canForceMountWritable = info.canForceMountWritable
+                    canUnlockNtfsOverride = info.canForceMountWritable,
+                    ntfsMountMode = info.ntfsMountMode,
+                    ntfsSafetyReport = info.ntfsSafetyReport
                 )
             }
         }.sortedWith(compareBy<MountedUsbPartitionSummary> { it.isVirtualSandbox }.thenBy { it.deviceId }.thenBy { it.partitionIndex })
@@ -501,19 +585,73 @@ class UsbBlockStorageEngine(
 
     fun openInputStream(uri: Uri): InputStream? {
         val parsed = parseUsbUri(uri) ?: return null
-        val handle = sessions[parsed.deviceId]?.partitions?.get(parsed.partitionIndex) ?: return null
-        return handle.fs.openInputStream(parsed.path)
+        val devSession = sessions[parsed.deviceId] ?: return null
+        if (devSession.ejected.get()) return null
+        val handle = devSession.partitions[parsed.partitionIndex] ?: return null
+        val delegate = devSession.ioLock.withLock {
+            if (devSession.ejected.get()) return null
+            handle.fs.openInputStream(parsed.path)
+        }
+        return LockedUsbInputStream(delegate, devSession)
+    }
+
+    /**
+     * Synchronizes blocking USB stream reads against [MountedDeviceSession.ioLock] per read call so
+     * concurrent directory refreshes or Safe Eject cannot corrupt in-flight SCSI BOT transfers.
+     */
+    private class LockedUsbInputStream(
+        private val delegate: InputStream,
+        private val devSession: MountedDeviceSession
+    ) : InputStream() {
+        private val closed = AtomicBoolean(false)
+
+        override fun read(): Int {
+            if (closed.get() || devSession.ejected.get()) {
+                throw IOException("USB drive was safely ejected or disconnected.")
+            }
+            return devSession.ioLock.withLock {
+                if (closed.get() || devSession.ejected.get()) {
+                    throw IOException("USB drive was safely ejected or disconnected.")
+                }
+                delegate.read()
+            }
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (closed.get() || devSession.ejected.get()) {
+                throw IOException("USB drive was safely ejected or disconnected.")
+            }
+            return devSession.ioLock.withLock {
+                if (closed.get() || devSession.ejected.get()) {
+                    throw IOException("USB drive was safely ejected or disconnected.")
+                }
+                delegate.read(b, off, len)
+            }
+        }
+
+        override fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            devSession.ioLock.withLock {
+                runCatching { delegate.close() }
+            }
+        }
     }
 
     private fun requireWritable(handle: MountedPartitionHandle, operationLabel: String) {
         val info = handle.fs.volumeInfo
         if (info.isReadOnly) {
-            if (info.canForceMountWritable) {
-                throw UnsupportedOperationException(
-                    "${info.fsType.label} has an unclean Windows eject flag and is mounted Read-Only. Tap 'Mount Read-Write' to allow $operationLabel."
+            when (info.ntfsMountMode) {
+                NtfsMountMode.READ_ONLY_DIRTY_FALLBACK -> throw UnsupportedOperationException(
+                    "Mounted Read-Only to Protect Data: this NTFS drive was not safely ejected or has Windows Fast Startup enabled. Connect it to a Windows PC and run chkdsk (or safely eject) before $operationLabel."
                 )
+                NtfsMountMode.READ_ONLY_USER_LOCKED -> throw UnsupportedOperationException(
+                    "NTFS drive is locked Read-Only for this session (Force Read-Only is enabled). Disable Force Read-Only in drive options before $operationLabel."
+                )
+                NtfsMountMode.READ_ONLY_HARDWARE -> throw UnsupportedOperationException(
+                    "USB drive is hardware write-protected and does not allow $operationLabel."
+                )
+                else -> throw UnsupportedOperationException(buildReadOnlyMessage(info.fsType, operationLabel))
             }
-            throw UnsupportedOperationException(buildReadOnlyMessage(info.fsType, operationLabel))
         }
     }
 
@@ -529,7 +667,7 @@ class UsbBlockStorageEngine(
         val handle = devSession.partitions[parsed.partitionIndex]
             ?: throw IOException("USB partition is no longer mounted.")
         requireWritable(handle, "writing files")
-        val written = devSession.mutex.withLock {
+        val written = devSession.withDeviceLock {
             val entry = handle.fs.writeFile(parsed.path, fileName, inputStream, expectedSizeBytes, onBytesWritten)
             handle.fs.sync()
             entry
@@ -544,7 +682,7 @@ class UsbBlockStorageEngine(
         val handle = devSession.partitions[parsed.partitionIndex]
             ?: throw IOException("USB partition is no longer mounted.")
         requireWritable(handle, "creating folders")
-        val finalPath = devSession.mutex.withLock {
+        val finalPath = devSession.withDeviceLock {
             val path = ensureDirectoryPathLocked(handle.fs, parsed.path, segments)
             handle.fs.sync()
             path
@@ -557,7 +695,7 @@ class UsbBlockStorageEngine(
         val parsed = parseUsbUri(dirUri) ?: return@withContext emptySet()
         val devSession = sessions[parsed.deviceId] ?: return@withContext emptySet()
         val handle = devSession.partitions[parsed.partitionIndex] ?: return@withContext emptySet()
-        devSession.mutex.withLock {
+        devSession.withDeviceLock {
             runCatching { handle.fs.listDirectory(parsed.path).map { it.name }.toSet() }
                 .getOrDefault(emptySet())
         }
@@ -569,7 +707,7 @@ class UsbBlockStorageEngine(
         val handle = devSession.partitions[parsed.partitionIndex] ?: return@withContext false
         if (handle.fs.volumeInfo.isReadOnly) return@withContext false
         val targetPath = joinPath(parsed.path, fileName)
-        val ok = devSession.mutex.withLock {
+        val ok = devSession.withDeviceLock {
             val res = handle.fs.delete(targetPath)
             if (res) handle.fs.sync()
             res
@@ -648,7 +786,7 @@ class UsbBlockStorageEngine(
             val handle = devSession.partitions[parsed.partitionIndex]
                 ?: return@withContext Result.failure(IOException("USB partition ${parsed.partitionIndex + 1} not mounted."))
 
-            val entries = devSession.mutex.withLock {
+            val entries = devSession.withDeviceLock {
                 handle.fs.listDirectory(parsed.path)
             }
             val items = entries.map { e -> toFileItem(parsed.deviceId, parsed.partitionIndex, e) }
@@ -664,7 +802,7 @@ class UsbBlockStorageEngine(
         val parsed = parseUsbUri(treeUri) ?: return@withContext null
         val devSession = sessions[parsed.deviceId] ?: return@withContext null
         val handle = devSession.partitions[parsed.partitionIndex] ?: return@withContext null
-        val info = devSession.mutex.withLock { handle.fs.volumeInfo }
+        val info = runCatching { devSession.withDeviceLock { handle.fs.volumeInfo } }.getOrNull() ?: return@withContext null
         if (info.totalBytes <= 0L) return@withContext null
         val used = info.usedBytes
         val frac = (used.toDouble() / info.totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
@@ -684,7 +822,7 @@ class UsbBlockStorageEngine(
             val handle = devSession.partitions[parsed.partitionIndex] ?: throw IOException("Partition missing.")
             requireWritable(handle, "creating folders")
             val safe = FileFormatting.sanitizeName(rawName)
-            val created = devSession.mutex.withLock {
+            val created = devSession.withDeviceLock {
                 val entry = handle.fs.createDirectory(parsed.path, safe)
                 handle.fs.sync()
                 entry
@@ -707,7 +845,7 @@ class UsbBlockStorageEngine(
                 requireWritable(handle, "creating files")
                 val safe = FileFormatting.sanitizeName(rawName)
                 val bytes = initialContent.toByteArray(Charsets.UTF_8)
-                val created = devSession.mutex.withLock {
+                val created = devSession.withDeviceLock {
                     val entry = handle.fs.writeFile(
                         parentPath = parsed.path,
                         name = safe,
@@ -733,7 +871,7 @@ class UsbBlockStorageEngine(
             val handle = devSession.partitions[parsed.partitionIndex] ?: throw IOException("Partition missing.")
             requireWritable(handle, "renaming items")
             val safe = FileFormatting.sanitizeName(newRawName)
-            val ok = devSession.mutex.withLock {
+            val ok = devSession.withDeviceLock {
                 val res = handle.fs.rename(parsed.path, safe)
                 handle.fs.sync()
                 res
@@ -785,7 +923,7 @@ class UsbBlockStorageEngine(
                 val devSession = sessions[parsed.deviceId] ?: continue
                 val handle = devSession.partitions[parsed.partitionIndex] ?: continue
                 requireWritable(handle, "deleting items")
-                val ok = devSession.mutex.withLock {
+                val ok = devSession.withDeviceLock {
                     val res = handle.fs.delete(parsed.path)
                     handle.fs.sync()
                     res
@@ -851,7 +989,7 @@ class UsbBlockStorageEngine(
                     val visitKey = "${srcParsed.deviceId}:${srcParsed.partitionIndex}:${srcParsed.path}"
                     if (!visitedSourcePaths.add(visitKey)) return
 
-                    val created = destSession.mutex.withLock {
+                    val created = destSession.withDeviceLock {
                         destHandle.fs.createDirectory(targetPath, item.name)
                     }
                     val children = listFiles(item.uri).getOrDefault(emptyList())
@@ -884,12 +1022,12 @@ class UsbBlockStorageEngine(
                 }
 
                 val srcBytes = if (srcSession === destSession) {
-                    // Same USB device: Kotlin Mutex is non-reentrant, so stage safely to cacheDir first
+                    // Same USB device: stage safely to cacheDir first so reads and writes do not interleave
                     val stageFile = File(appContext.cacheDir, "usb_stage_${System.nanoTime()}.tmp")
                     try {
                         var stagedLen = 0L
                         val buf = ByteArray(BUFFER_SIZE_BYTES)
-                        srcSession.mutex.withLock {
+                        srcSession.withDeviceLock {
                             srcHandle.fs.openInputStream(srcParsed.path).use { input ->
                                 BufferedOutputStream(FileOutputStream(stageFile), BUFFER_SIZE_BYTES).use { bos ->
                                     while (true) {
@@ -903,7 +1041,7 @@ class UsbBlockStorageEngine(
                                 }
                             }
                         }
-                        destSession.mutex.withLock {
+                        destSession.withDeviceLock {
                             BufferedInputStream(FileInputStream(stageFile), BUFFER_SIZE_BYTES).use { stagedIn ->
                                 destHandle.fs.writeFile(
                                     parentPath = targetPath,
@@ -923,14 +1061,18 @@ class UsbBlockStorageEngine(
                     val secondSession = if (srcSession.deviceId < destSession.deviceId) destSession else srcSession
                     firstSession.mutex.withLock {
                         secondSession.mutex.withLock {
-                            srcHandle.fs.openInputStream(srcParsed.path).use { input ->
-                                destHandle.fs.writeFile(
-                                    parentPath = targetPath,
-                                    name = item.name,
-                                    inputStream = input,
-                                    expectedSizeBytes = item.sizeBytes,
-                                    onBytesWritten = progressEmitter
-                                )
+                            firstSession.ioLock.withLock {
+                                secondSession.ioLock.withLock {
+                                    srcHandle.fs.openInputStream(srcParsed.path).use { input ->
+                                        destHandle.fs.writeFile(
+                                            parentPath = targetPath,
+                                            name = item.name,
+                                            inputStream = input,
+                                            expectedSizeBytes = item.sizeBytes,
+                                            onBytesWritten = progressEmitter
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -943,7 +1085,7 @@ class UsbBlockStorageEngine(
             for (item in items) {
                 copyRecursive(item, destParsed.path)
             }
-            destSession.mutex.withLock { destHandle.fs.sync() }
+            destSession.withDeviceLock { destHandle.fs.sync() }
             publishMountedSnapshot()
             Result.success(completed)
         } catch (ce: CancellationException) {

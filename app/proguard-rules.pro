@@ -52,6 +52,12 @@
 -keep enum com.example.data.usb.UserspaceFsType { *; }
 -keep enum com.example.data.usb.PartitionScheme { *; }
 -keep enum com.example.data.usb.UsbDeviceRole { *; }
+-keep enum com.example.data.usb.NtfsMountMode { *; }
+-keep enum com.example.data.usb.NtfsSafetyFlag { *; }
+-keep enum com.example.data.storage.WriteRouteKind { *; }
+-keep enum com.example.data.storage.WriteRecoveryAction { *; }
+-keep enum com.example.data.storage.StorageTargetKind { *; }
+-keep enum com.example.data.storage.StorageErrorCode { *; }
 -keep enum com.example.data.diagnostics.HealthCheckStatus { *; }
 -keep enum com.example.ui.theme.ThemeMode { *; }
 -keep enum com.example.ui.theme.AppearanceMode { *; }

@@ -41,9 +41,9 @@ class NtfsUserspaceFileSystem private constructor(
     private val mftRecordSize: Int,
     private val label: String,
     private var mftDataRuns: List<NtfsDataRun>,
-    private val hasWritableMetadata: Boolean,
-    @Volatile private var dirtyVolumeFlag: Boolean,
-    @Volatile private var readOnlyState: Boolean,
+    private val initialSafetyReport: NtfsSafetyReport,
+    @Volatile private var userReadOnlyLocked: Boolean = false,
+    @Volatile private var dirtyOverrideUnlocked: Boolean = false,
     @Volatile private var freeBytesCached: Long
 ) : UserspaceFileSystem {
 
@@ -51,6 +51,35 @@ class NtfsUserspaceFileSystem private constructor(
     private val vcnPerIndexBlock: Long =
         if (indexBlockSize >= clusterSizeBytes) (indexBlockSize / clusterSizeBytes).toLong().coerceAtLeast(1L) else 1L
     private val residentWriteLimit: Int = (mftRecordSize - 448).coerceIn(128, 512)
+
+    val mountMode: NtfsMountMode
+        get() = when {
+            userReadOnlyLocked -> NtfsMountMode.READ_ONLY_USER_LOCKED
+            dirtyOverrideUnlocked && !slice.isReadOnly -> NtfsMountMode.READ_WRITE
+            initialSafetyReport.mountMode != NtfsMountMode.READ_WRITE -> initialSafetyReport.mountMode
+            else -> NtfsMountMode.READ_WRITE
+        }
+
+    val safetyReport: NtfsSafetyReport
+        get() = when {
+            mountMode == NtfsMountMode.READ_ONLY_USER_LOCKED -> initialSafetyReport.copy(
+                mountMode = NtfsMountMode.READ_ONLY_USER_LOCKED,
+                diagnosticSummary = "Read-Only lock enabled by user for this session."
+            )
+            dirtyOverrideUnlocked -> initialSafetyReport.copy(
+                mountMode = NtfsMountMode.READ_WRITE,
+                diagnosticSummary = "User explicitly unlocked Read/Write Override on this NTFS volume."
+            )
+            else -> initialSafetyReport
+        }
+
+    private val readOnlyState: Boolean
+        get() = !mountMode.isWritable
+
+    private val canOverrideDirtyToWritable: Boolean
+        get() = mountMode == NtfsMountMode.READ_ONLY_DIRTY_FALLBACK &&
+            !slice.isReadOnly &&
+            !initialSafetyReport.flags.contains(NtfsSafetyFlag.INCOMPLETE_METADATA)
 
     private data class ParsedMftRecord(
         val recordNumber: Long,
@@ -74,70 +103,99 @@ class NtfsUserspaceFileSystem private constructor(
 
     override val volumeInfo: UserspaceVolumeInfo
         get() {
-            val canForce = dirtyVolumeFlag && !slice.isReadOnly && hasWritableMetadata
-            val warning = when {
-                slice.isReadOnly ->
-                    "USB drive is hardware write-protected. Mounted Read-Only."
-                dirtyVolumeFlag && readOnlyState ->
-                    "NTFS volume has a dirty/unclean-eject flag from Windows. Mounted Read-Only for safety — tap 'Mount Read-Write' to clear the flag and enable writing."
-                !hasWritableMetadata ->
-                    "NTFS volume metadata is incomplete or non-standard. Mounted Read-Only for safety."
-                else -> null
+            val activeMode = mountMode
+            val report = safetyReport
+            val warning = when (activeMode) {
+                NtfsMountMode.READ_ONLY_DIRTY_FALLBACK ->
+                    report.bannerMessage ?: NtfsSafetyReport.DIRTY_BANNER_MESSAGE
+                NtfsMountMode.READ_ONLY_USER_LOCKED ->
+                    "Force Read-Only is enabled for this NTFS drive. Disable it in the drive menu to allow writes."
+                NtfsMountMode.READ_ONLY_HARDWARE ->
+                    report.diagnosticSummary.ifBlank { "NTFS volume is hardware or metadata read-only." }
+                NtfsMountMode.READ_WRITE -> null
             }
             return UserspaceVolumeInfo(
                 fsType = UserspaceFsType.NTFS,
                 volumeLabel = label,
                 totalBytes = totalBytes,
                 freeBytes = freeBytesCached.coerceIn(0L, totalBytes),
-                isReadOnly = readOnlyState,
+                isReadOnly = !activeMode.isWritable,
                 maxSingleFileBytes = null,
                 warningNote = warning,
-                isDirtyVolume = dirtyVolumeFlag,
-                canForceMountWritable = canForce
+                isDirtyVolume = activeMode == NtfsMountMode.READ_ONLY_DIRTY_FALLBACK,
+                canForceMountWritable = canOverrideDirtyToWritable,
+                ntfsMountMode = activeMode,
+                ntfsSafetyReport = report
             )
         }
 
     /**
-     * Explicitly clears the NTFS `$Volume` dirty flag (`0x0001`), flushes disk cache,
-     * and switches this mounted volume into full Read/Write mode.
+     * Per-session **Force Read-Only** lock toggle.
+     * - Clean volumes (or user-overridden volumes) can be locked to [NtfsMountMode.READ_ONLY_USER_LOCKED]
+     *   and unlocked back to [NtfsMountMode.READ_WRITE].
+     * - Dirty/hibernated volumes stay locked until explicitly overridden via [enableDirtyOverrideReadWrite].
      */
     @Synchronized
-    fun clearDirtyFlagAndEnableWrite(): Boolean {
-        if (slice.isReadOnly || !hasWritableMetadata) return false
-        val volOffset = mftRecordByteOffset(3L) ?: return false
-        val raw = slice.readBytes(volOffset, mftRecordSize)
-        if (String(raw, 0, 4, Charsets.US_ASCII) != "FILE") return false
-        val prevUsn = readU16Le(raw, readU16Le(raw, 4))
-        NtfsBinaryCodec.applyUsaFixup(raw, bytesPerSector)
-
-        var attrOff = readU16Le(raw, 20)
-        var cleared = false
-        while (attrOff in 24 until (mftRecordSize - 8)) {
-            val type = readU32Le(raw, attrOff).toInt()
-            if (type == -1 || type == 0) break
-            val len = readU32Le(raw, attrOff + 4).toInt()
-            if (len < 16 || attrOff + len > mftRecordSize) break
-            val nonRes = (raw[attrOff + 8].toInt() and 0xFF) != 0
-            if (!nonRes && type == ATTR_VOLUME_INFO) {
-                val valOff = attrOff + readU16Le(raw, attrOff + 20)
-                if (valOff + 12 <= attrOff + len) {
-                    val flags = readU16Le(raw, valOff + 10)
-                    writeU16Le(raw, valOff + 10, flags and VOLUME_FLAG_DIRTY.inv())
-                    cleared = true
-                    break
-                }
-            }
-            attrOff += len
+    fun setUserReadOnlyLock(locked: Boolean): Boolean {
+        if (!locked && !initialSafetyReport.isCleanForWrite && !dirtyOverrideUnlocked) {
+            return false
         }
-        if (cleared) {
-            NtfsBinaryCodec.stampUsaFixup(raw, bytesPerSector, prevUsn)
-            slice.writeBytes(volOffset, raw)
-            slice.sync()
+        userReadOnlyLocked = locked
+        if (locked) {
+            runCatching { sync() }
         }
-        dirtyVolumeFlag = false
-        readOnlyState = false
         return true
     }
+
+    /**
+     * Explicit user-initiated override to unlock Read/Write mode on a dirty NTFS drive.
+     * Never invoked automatically at mount time; only triggered when the user explicitly taps
+     * "Unlock R/W Override".
+     */
+    @Synchronized
+    fun enableDirtyOverrideReadWrite(): Boolean {
+        if (slice.isReadOnly || initialSafetyReport.flags.contains(NtfsSafetyFlag.INCOMPLETE_METADATA)) {
+            return false
+        }
+        // Best-effort clear of VOLUME_IS_DIRTY / VOLUME_RESIZE_LOG_FILE bits in $Volume (record #3)
+        runCatching {
+            val volRec = readMftRecord(3L)
+            if (volRec != null) {
+                val updatedAttrs = volRec.rawAttributes.map { attr ->
+                    if (!attr.nonResident && attr.type == ATTR_VOLUME_INFO) {
+                        val copy = attr.rawBytes.copyOf()
+                        val valOff = readU16Le(copy, 20)
+                        if (valOff + 12 <= copy.size) {
+                            val currentFlags = readU16Le(copy, valOff + 10)
+                            val cleared = currentFlags and (VOLUME_FLAG_DIRTY or NtfsBinaryCodec.VOLUME_FLAG_RESIZE_LOG_FILE).inv()
+                            writeU16Le(copy, valOff + 10, cleared)
+                        }
+                        attr.copy(rawBytes = copy)
+                    } else {
+                        attr
+                    }
+                }
+                val stamped = NtfsBinaryCodec.buildMftRecord(
+                    recordNumber = 3L,
+                    sequenceNumber = volRec.sequenceNumber,
+                    flags = MFT_FLAG_IN_USE,
+                    attributes = updatedAttrs.map { it.rawBytes },
+                    mftRecordSize = mftRecordSize,
+                    bytesPerSector = bytesPerSector,
+                    previousUsn = volRec.previousUsn
+                )
+                writeMftRecordRaw(3L, stamped)
+                slice.sync()
+            }
+        }
+        dirtyOverrideUnlocked = true
+        userReadOnlyLocked = false
+        return true
+    }
+
+    /** Backward-compatible alias for [enableDirtyOverrideReadWrite]. */
+    @Synchronized
+    fun clearDirtyFlagAndEnableWrite(): Boolean = enableDirtyOverrideReadWrite()
 
     override fun listDirectory(path: String): List<UserspaceFsEntry> {
         val norm = normalizePath(path)
@@ -565,15 +623,18 @@ class NtfsUserspaceFileSystem private constructor(
     }
 
     private fun ensureWritable(operationLabel: String) {
-        if (!readOnlyState) return
-        if (dirtyVolumeFlag && !slice.isReadOnly && hasWritableMetadata) {
-            throw UnsupportedOperationException(
-                "NTFS drive has an unclean Windows eject flag and is mounted Read-Only for safety. Tap 'Mount Read-Write' on the drive banner to allow $operationLabel."
+        when (mountMode) {
+            NtfsMountMode.READ_WRITE -> return
+            NtfsMountMode.READ_ONLY_DIRTY_FALLBACK -> throw UnsupportedOperationException(
+                "Mounted Read-Only to protect data ($operationLabel blocked). Connect this NTFS drive to a Windows PC and run chkdsk or safely eject to re-enable writing."
+            )
+            NtfsMountMode.READ_ONLY_USER_LOCKED -> throw UnsupportedOperationException(
+                "Force Read-Only is enabled for this NTFS drive ($operationLabel blocked). Disable Force Read-Only in the drive menu to write."
+            )
+            NtfsMountMode.READ_ONLY_HARDWARE -> throw UnsupportedOperationException(
+                "NTFS volume is mounted Read-Only and does not allow $operationLabel (${initialSafetyReport.diagnosticSummary})."
             )
         }
-        throw UnsupportedOperationException(
-            "NTFS volume is mounted Read-Only and does not allow $operationLabel."
-        )
     }
 
     private fun validateEntryName(rawName: String): String {
@@ -1520,12 +1581,14 @@ class NtfsUserspaceFileSystem private constructor(
     }
 
     companion object {
+        private const val LOGFILE_MFT_RECORD = 2L
+        private const val VOLUME_MFT_RECORD = 3L
         private const val ROOT_MFT_RECORD = 5L
         private const val FIRST_USER_MFT_RECORD = 24L
 
         internal fun mount(
             slice: PartitionBlockSlice,
-            forceClearDirty: Boolean = false
+            inspectionTimeoutMs: Long = NtfsSafetyInspector.DEFAULT_TIMEOUT_MS
         ): NtfsUserspaceFileSystem {
             val boot = slice.readBytes(0L, 512)
             if (String(boot, 3, 8, Charsets.US_ASCII) != "NTFS    ") {
@@ -1565,7 +1628,6 @@ class NtfsUserspaceFileSystem private constructor(
             }
 
             var label = "NTFS USB"
-            var isDirty = false
             val probeFs = NtfsUserspaceFileSystem(
                 slice = slice,
                 bytesPerSector = bytesPerSector,
@@ -1576,14 +1638,17 @@ class NtfsUserspaceFileSystem private constructor(
                 mftRecordSize = mftRecordSize,
                 label = label,
                 mftDataRuns = mftRuns,
-                hasWritableMetadata = false,
-                dirtyVolumeFlag = false,
-                readOnlyState = true,
+                initialSafetyReport = NtfsSafetyReport.hardwareReadOnly(
+                    flags = setOf(NtfsSafetyFlag.INCOMPLETE_METADATA),
+                    summary = "Mount-time probe"
+                ),
+                userReadOnlyLocked = false,
                 freeBytesCached = 0L
             )
 
-            // Parse $Volume (MFT #3) label & dirty bit
-            val volOffset = probeFs.mftRecordByteOffset(3L)
+            // Parse $Volume (MFT #3) display label & $VOLUME_INFORMATION flags
+            var parsedVolumeFlags: Int? = null
+            val volOffset = probeFs.mftRecordByteOffset(VOLUME_MFT_RECORD)
             if (volOffset != null) {
                 val volRec = runCatching { slice.readBytes(volOffset, mftRecordSize) }.getOrNull()
                 if (volRec != null && String(volRec, 0, 4, Charsets.US_ASCII) == "FILE") {
@@ -1599,8 +1664,7 @@ class NtfsUserspaceFileSystem private constructor(
                         } else if (!attr.nonResident && attr.type == ATTR_VOLUME_INFO) {
                             val valOff = readU16Le(a, 20)
                             if (valOff + 12 <= a.size) {
-                                val volFlags = readU16Le(a, valOff + 10)
-                                isDirty = (volFlags and VOLUME_FLAG_DIRTY) != 0
+                                parsedVolumeFlags = readU16Le(a, valOff + 10)
                             }
                         }
                     }
@@ -1610,10 +1674,26 @@ class NtfsUserspaceFileSystem private constructor(
             val hasRoot5 = probeFs.readMftRecord(ROOT_MFT_RECORD)?.isDirectory == true
             val hasBmp6 = probeFs.readMftRecord(6L) != null
             val hasWritableMeta = hasMft0 && hasRoot5 && hasBmp6
-            val freeBytes = probeFs.estimateFreeBytesFromBitmap()
-            val startReadOnly = slice.isReadOnly || !hasWritableMeta || (isDirty && !forceClearDirty)
 
-            val fs = NtfsUserspaceFileSystem(
+            val safetyReport = NtfsSafetyInspector.inspect(
+                isHardwareReadOnly = slice.isReadOnly,
+                hasWritableMetadata = hasWritableMeta,
+                readVolumeInfoFlags = { parsedVolumeFlags },
+                readHiberfilHeader = {
+                    val hiberRecNum = probeFs.findChildRecordNumber(ROOT_MFT_RECORD, "hiberfil.sys")
+                    if (hiberRecNum != null) {
+                        probeFs.readRecordDataPrefix(hiberRecNum, NtfsSafetyInspector.HIBERFIL_PREFIX_LEN)
+                    } else null
+                },
+                readLogFileHeader = {
+                    probeFs.readRecordDataPrefix(LOGFILE_MFT_RECORD, NtfsSafetyInspector.LOGFILE_PREFIX_LEN)
+                },
+                timeoutMs = inspectionTimeoutMs
+            )
+
+            val freeBytes = probeFs.estimateFreeBytesFromBitmap()
+
+            return NtfsUserspaceFileSystem(
                 slice = slice,
                 bytesPerSector = bytesPerSector,
                 clusterSizeBytes = clusterSize,
@@ -1623,16 +1703,25 @@ class NtfsUserspaceFileSystem private constructor(
                 mftRecordSize = mftRecordSize,
                 label = label,
                 mftDataRuns = mftRuns,
-                hasWritableMetadata = hasWritableMeta,
-                dirtyVolumeFlag = isDirty,
-                readOnlyState = startReadOnly,
+                initialSafetyReport = safetyReport,
+                userReadOnlyLocked = false,
                 freeBytesCached = freeBytes
             )
-            if (isDirty && forceClearDirty && !slice.isReadOnly && hasWritableMeta) {
-                fs.clearDirtyFlagAndEnableWrite()
-            }
-            return fs
         }
+    }
+
+    private fun readRecordDataPrefix(recNum: Long, maxBytes: Int): ByteArray? {
+        val rec = readMftRecord(recNum) ?: return null
+        if (rec.isDirectory) return null
+        if (rec.residentData != null) {
+            return if (rec.residentData.size <= maxBytes) rec.residentData else rec.residentData.copyOf(maxBytes)
+        }
+        if (rec.nonResidentRuns.isEmpty() || rec.fileSize <= 0L) return null
+        val len = minOf(rec.fileSize, maxBytes.toLong()).toInt()
+        return NtfsSafetyInspector.readPrefixSafely(
+            NtfsRunsInputStream(slice, rec.nonResidentRuns, clusterSizeBytes, len.toLong()),
+            len
+        )
     }
 }
 

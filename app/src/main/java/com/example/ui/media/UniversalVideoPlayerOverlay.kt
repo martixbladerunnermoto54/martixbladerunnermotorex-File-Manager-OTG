@@ -4,10 +4,12 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
 import android.util.Rational
 import android.view.TextureView
+import androidx.annotation.RequiresApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -70,6 +72,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -159,6 +163,24 @@ fun UniversalVideoPlayerOverlay(
         )
     }
 
+    var pipSourceRect by remember { mutableStateOf<Rect?>(null) }
+
+    // Keep Android 12+ auto-PiP & smooth source-rect transition synced while video is playing
+    LaunchedEffect(activity, state.videoWidth, state.videoHeight, state.isVideoPlaying, pipSourceRect) {
+        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && PlatformCompat.supportsPictureInPicture()) {
+            runCatching {
+                activity.setPictureInPictureParams(
+                    buildSafePipParams(
+                        videoWidth = state.videoWidth,
+                        videoHeight = state.videoHeight,
+                        sourceRect = pipSourceRect,
+                        autoEnter = state.isVideoPlaying
+                    )
+                )
+            }
+        }
+    }
+
     // Auto-hide gesture HUD pill smoothly after 1.1s
     LaunchedEffect(gestureHudText) {
         if (gestureHudText != null) {
@@ -184,6 +206,15 @@ fun UniversalVideoPlayerOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
+            if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && PlatformCompat.supportsPictureInPicture()) {
+                runCatching {
+                    activity.setPictureInPictureParams(
+                        PictureInPictureParams.Builder()
+                            .setAutoEnterEnabled(false)
+                            .build()
+                    )
+                }
+            }
             if (isLandscapeForced) {
                 activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
@@ -196,6 +227,18 @@ fun UniversalVideoPlayerOverlay(
             .fillMaxSize()
             .background(Color.Black)
             .clipToBounds()
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInWindow()
+                val rect = Rect(
+                    bounds.left.roundToInt(),
+                    bounds.top.roundToInt(),
+                    bounds.right.roundToInt(),
+                    bounds.bottom.roundToInt()
+                )
+                if (!rect.isEmpty && rect != pipSourceRect) {
+                    pipSourceRect = rect
+                }
+            }
             .testTag("universal_video_player_overlay")
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -530,13 +573,13 @@ fun UniversalVideoPlayerOverlay(
                                 onClick = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                         runCatching {
-                                            val ratio = if (state.videoWidth > 0 && state.videoHeight > 0) {
-                                                Rational(state.videoWidth, state.videoHeight)
-                                            } else {
-                                                Rational(16, 9)
-                                            }
                                             activity.enterPictureInPictureMode(
-                                                PictureInPictureParams.Builder().setAspectRatio(ratio).build()
+                                                buildSafePipParams(
+                                                    videoWidth = state.videoWidth,
+                                                    videoHeight = state.videoHeight,
+                                                    sourceRect = pipSourceRect,
+                                                    autoEnter = state.isVideoPlaying
+                                                )
                                             )
                                         }
                                     }
@@ -997,3 +1040,31 @@ fun UniversalVideoPlayerOverlay(
         }
     }
 }
+
+@RequiresApi(Build.VERSION_CODES.O)
+private fun buildSafePipParams(
+    videoWidth: Int,
+    videoHeight: Int,
+    sourceRect: Rect?,
+    autoEnter: Boolean
+): PictureInPictureParams {
+    val rawRatio = if (videoWidth > 0 && videoHeight > 0) {
+        videoWidth.toFloat() / videoHeight.toFloat()
+    } else {
+        16f / 9f
+    }
+    // Android enforces PiP aspect ratios strictly inside [1/2.39, 2.39/1]
+    val clamped = rawRatio.coerceIn(0.42f, 2.38f)
+    val safeRational = Rational((clamped * 1000f).roundToInt(), 1000)
+    val builder = PictureInPictureParams.Builder()
+        .setAspectRatio(safeRational)
+    if (sourceRect != null && !sourceRect.isEmpty) {
+        builder.setSourceRectHint(sourceRect)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        builder.setAutoEnterEnabled(autoEnter)
+        builder.setSeamlessResizeEnabled(true)
+    }
+    return builder.build()
+}
+

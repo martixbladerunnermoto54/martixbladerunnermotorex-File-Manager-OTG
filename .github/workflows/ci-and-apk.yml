@@ -72,16 +72,10 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: 8. Run JVM & Robolectric unit tests
-        run: gradle --no-daemon --no-configuration-cache :app:testDebugUnitTest --stacktrace
+      - name: 8. Run Unit Tests, Android Lint & Build Debug APK
+        run: gradle --no-configuration-cache :app:testDebugUnitTest :app:lintDebug :app:lintVitalRelease :app:assembleDebug --stacktrace
 
-      - name: 9. Run Android Lint (Debug & Release Vital)
-        run: gradle --no-daemon --no-configuration-cache :app:lintDebug :app:lintVitalRelease --stacktrace
-
-      - name: 10. Build Debug APK
-        run: gradle --no-daemon :app:assembleDebug --stacktrace
-
-      - name: 11. Build R8-Minified Release APK (& Conditional Signed Release AAB)
+      - name: 9. Build R8-Minified Release APK (& Conditional Signed Release AAB)
         id: release_build
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -97,7 +91,7 @@ jobs:
             KEYSTORE_PATH="$KEYSTORE_FILE" \
             STORE_PASSWORD="$KEYSTORE_PASSWORD" \
             KEY_PASSWORD="$KEY_PASSWORD" \
-            gradle --no-daemon --no-configuration-cache :app:assembleRelease :app:bundleRelease --stacktrace
+            gradle --no-configuration-cache :app:assembleRelease :app:bundleRelease --stacktrace
             echo "signing_mode=official" >> "$GITHUB_OUTPUT"
             echo "has_signing_secrets=true" >> "$GITHUB_OUTPUT"
           else
@@ -113,16 +107,16 @@ jobs:
             KEYSTORE_PATH="$KEYSTORE_FILE" \
             STORE_PASSWORD="$EPHEMERAL_PASS" \
             KEY_PASSWORD="$EPHEMERAL_PASS" \
-            gradle --no-daemon --no-configuration-cache :app:assembleRelease --stacktrace
+            gradle --no-configuration-cache :app:assembleRelease --stacktrace
             echo "signing_mode=ci-ephemeral" >> "$GITHUB_OUTPUT"
             echo "has_signing_secrets=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 12. Clean up temporary release keystore
+      - name: 10. Clean up temporary release keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
 
-      - name: 13. Stage Debug APK, Release APK, Conditional AAB & SHA-256 checksums
+      - name: 11. Stage Debug APK, Release APK, Conditional AAB & SHA-256 checksums
         run: |
           rm -rf release-dist release-debug-dist release-apk-dist release-aab-dist
           mkdir -p release-dist release-debug-dist release-apk-dist release-aab-dist
@@ -154,7 +148,7 @@ jobs:
           ls -lh release-dist/
           cat release-dist/SHA256SUMS.txt
 
-      - name: 14. Upload unit test reports
+      - name: 12. Upload unit test reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -163,7 +157,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: 15. Upload Android Lint report
+      - name: 13. Upload Android Lint report
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -172,7 +166,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: 16. Upload Debug APK artifact
+      - name: 14. Upload Debug APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: bladerunner-otg-debug-apk
@@ -180,7 +174,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 17. Upload Release APK artifact
+      - name: 15. Upload Release APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: bladerunner-otg-release-apk
@@ -188,7 +182,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 18. Upload Signed Release AAB artifact (when signing secrets configured)
+      - name: 16. Upload Signed Release AAB artifact (when signing secrets configured)
         if: steps.release_build.outputs.has_signing_secrets == 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -197,10 +191,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 19. Publish GitHub Release on version tags (v*)
+      - name: 17. Attach APKs to GitHub Release on version tags (v*)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
-        with:
-          generate_release_notes: true
-          files: |
-            release-dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Existing GitHub Release/Pre-release found for $TAG — uploading APK assets..."
+            gh release upload "$TAG" release-dist/* --clobber
+          else
+            echo "No Release found for $TAG — creating Release with APK assets..."
+            gh release create "$TAG" release-dist/* --title "BladeRunner OTG $TAG" --generate-notes
+          fi

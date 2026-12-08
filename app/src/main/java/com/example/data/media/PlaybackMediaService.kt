@@ -51,9 +51,12 @@ object Media3SessionHost {
     }
 
     fun startServiceIfNeeded(context: Context) {
-        runCatching {
-            val intent = Intent(context.applicationContext, PlaybackMediaService::class.java)
-            context.applicationContext.startService(intent)
+        if (activeService != null) return
+        val appContext = context.applicationContext
+        val intent = Intent(appContext, PlaybackMediaService::class.java)
+        val started = runCatching { appContext.startService(intent) }.isSuccess
+        if (!started && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            runCatching { androidx.core.content.ContextCompat.startForegroundService(appContext, intent) }
         }
     }
 

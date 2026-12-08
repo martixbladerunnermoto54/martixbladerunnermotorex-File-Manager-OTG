@@ -19,6 +19,7 @@ import com.example.data.storage.UsbBlockStorageEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -37,6 +39,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -287,7 +291,7 @@ class TransferEngine(
             )
         }
 
-        val runner = scope.launch {
+        val runner = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val outcome = executeRequest(request)
                 val finalSnap = synchronized(queueLock) {
@@ -352,6 +356,7 @@ class TransferEngine(
         synchronized(queueLock) {
             activeRunnerJob = runner
         }
+        runner.start()
     }
 
     private data class ExecutionOutcome(
@@ -816,7 +821,7 @@ class TransferEngine(
         onFileCompleted: (verified: Boolean) -> Unit,
         onFileSkipped: () -> Unit
     ): Boolean {
-        val parentDoc = DocumentFile.fromTreeUri(appContext, targetDirUri)
+        val parentDoc = StorageSafetyHelpers.resolveSafDocument(appContext, targetDirUri)
             ?: throw IOException("SAF destination folder unavailable.")
         if (!parentDoc.exists() || !parentDoc.isDirectory || !parentDoc.canWrite()) {
             throw IOException("SAF destination folder is read-only or unavailable.")
@@ -866,11 +871,16 @@ class TransferEngine(
             }
         }
 
-        val mime = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" }
-            ?: StorageSafetyHelpers.guessMimeType(targetName)
-        // If replacing on SAF, stage into a temporary sibling file so existing data is preserved on failure/cancel
+        val mime = if (replaceExistingDoc != null) {
+            // Use generic octet-stream for staged replacement so OEM SAF providers do not auto-append duplicate extensions
+            "application/octet-stream"
+        } else {
+            item.mimeType.takeIf { it.isNotBlank() && it != "*/*" }
+                ?: StorageSafetyHelpers.guessMimeType(targetName)
+        }
+        // If replacing on SAF, stage into a clean non-dot sibling file so existing data is preserved on failure/cancel
         val stagedName = if (replaceExistingDoc != null) {
-            ".${targetName}.${System.nanoTime() and 0xFFFF}.br_tmp"
+            StorageSafetyHelpers.buildSafTempName(targetName)
         } else {
             targetName
         }
@@ -885,25 +895,25 @@ class TransferEngine(
         var replacedOldDeleted = false
         try {
             openSourceStream(item).use { sourceStream ->
-                val outStream = resolver.openOutputStream(writtenDoc.uri, "wt")
-                    ?: throw IOException("Cannot open write stream for \"$targetName\".")
-
-                BufferedInputStream(sourceStream, buffer.size).use { bis ->
-                    BufferedOutputStream(outStream, buffer.size).use { bos ->
-                        while (true) {
-                            awaitIfPaused()
-                            val read = bis.read(buffer)
-                            if (read <= 0) break
-                            bos.write(buffer, 0, read)
-                            sourceDigest?.update(buffer, 0, read)
-                            onBytesRead(read)
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
-                                lastEmitMs = now
-                                onProgressTick(targetName)
+                StorageSafetyHelpers.openSafOutputStreamSafe(resolver, writtenDoc.uri).use { outHandle ->
+                    BufferedInputStream(sourceStream, buffer.size).use { bis ->
+                        BufferedOutputStream(outHandle.outputStream, buffer.size).use { bos ->
+                            while (true) {
+                                awaitIfPaused()
+                                val read = bis.read(buffer)
+                                if (read <= 0) break
+                                bos.write(buffer, 0, read)
+                                sourceDigest?.update(buffer, 0, read)
+                                onBytesRead(read)
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                                    lastEmitMs = now
+                                    onProgressTick(targetName)
+                                }
                             }
+                            bos.flush()
+                            outHandle.syncAndFlush()
                         }
-                        bos.flush()
                     }
                 }
             }
@@ -1021,51 +1031,146 @@ class TransferEngine(
             }
         }
 
-        // Stage through app cacheDir so pause/resume, SHA-256 verification, and same-USB transfers never deadlock SCSI BOT
-        val stageFile = File(appContext.cacheDir, "transfer_usb_${System.nanoTime()}.br_tmp")
+        val dstParsed = UsbBlockStorageEngine.parseUsbUri(targetDirUri)
+            ?: throw IOException("Invalid USB destination URI.")
+        val srcParsed = if (item.uri.scheme == UsbBlockStorageEngine.USB_SCHEME) {
+            UsbBlockStorageEngine.parseUsbUri(item.uri)
+        } else null
+        val isSameUsbDevice = srcParsed != null && srcParsed.deviceId == dstParsed.deviceId
+
         val sourceDigest = if (request.verifySha256) TransferVerifier.newSha256Digest() else null
         val buffer = ByteArray(TransferVerifier.STREAM_BUFFER_BYTES)
         var lastEmitMs = 0L
-        var stagedSize = 0L
+        val expectedBytesWritten = AtomicLong(0L)
+        val writeStarted = AtomicBoolean(false)
 
         try {
-            openSourceStream(item).use { sourceStream ->
-                BufferedInputStream(sourceStream, buffer.size).use { bis ->
-                    BufferedOutputStream(FileOutputStream(stageFile), buffer.size).use { bos ->
-                        while (true) {
-                            awaitIfPaused()
-                            val read = bis.read(buffer)
-                            if (read <= 0) break
-                            bos.write(buffer, 0, read)
-                            sourceDigest?.update(buffer, 0, read)
-                            stagedSize += read
-                            onBytesRead(read)
+            val writtenEntry = if (!isSameUsbDevice) {
+                // Direct 64 KiB streaming from Internal/SAF/other-USB -> Target USB (zero internal cache duplication!)
+                if (replaceExisting && existingMatch != null) {
+                    usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)
+                }
+                val activeContext = coroutineContext
+                val reportedBytes = AtomicLong(0L)
+                writeStarted.set(true)
+                openSourceStream(item).use { rawSource ->
+                    val bufferedSource = BufferedInputStream(rawSource, buffer.size)
+                    val cooperativeInput = object : InputStream() {
+                        private fun checkPauseOrCancel() {
+                            if (!activeContext.isActive) {
+                                throw CancellationException("Transfer cancelled during USB write.")
+                            }
+                            while (_isPaused.value) {
+                                if (!activeContext.isActive) {
+                                    throw CancellationException("Transfer cancelled while paused.")
+                                }
+                                try {
+                                    Thread.sleep(50L)
+                                } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    throw CancellationException("Transfer interrupted.")
+                                }
+                            }
+                        }
+
+                        override fun read(): Int {
+                            checkPauseOrCancel()
+                            val v = bufferedSource.read()
+                            if (v >= 0) {
+                                sourceDigest?.update(v.toByte())
+                                expectedBytesWritten.incrementAndGet()
+                            }
+                            return v
+                        }
+
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            checkPauseOrCancel()
+                            val n = bufferedSource.read(b, off, len)
+                            if (n > 0) {
+                                sourceDigest?.update(b, off, n)
+                                expectedBytesWritten.addAndGet(n.toLong())
+                            }
+                            return n
+                        }
+
+                        override fun close() {
+                            bufferedSource.close()
+                        }
+                    }
+
+                    usbEngine.writeStreamToUsb(
+                        parentDirUri = targetDirUri,
+                        fileName = targetName,
+                        inputStream = cooperativeInput,
+                        expectedSizeBytes = item.sizeBytes.coerceAtLeast(0L)
+                    ) { writtenSoFar ->
+                        val prev = reportedBytes.getAndSet(writtenSoFar)
+                        val delta = (writtenSoFar - prev).coerceAtLeast(0L).toInt()
+                        if (delta > 0) onBytesRead(delta)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                            lastEmitMs = now
+                            onProgressTick(targetName)
+                        }
+                    }
+                }
+            } else {
+                // Same physical USB device only: stage through cacheDir so reads and writes do not interleave on one BOT pipe
+                val stageFile = File(appContext.cacheDir, "transfer_usb_${System.nanoTime()}.br_tmp")
+                try {
+                    var stagedSize = 0L
+                    openSourceStream(item).use { sourceStream ->
+                        BufferedInputStream(sourceStream, buffer.size).use { bis ->
+                            BufferedOutputStream(FileOutputStream(stageFile), buffer.size).use { bos ->
+                                while (true) {
+                                    awaitIfPaused()
+                                    val read = bis.read(buffer)
+                                    if (read <= 0) break
+                                    bos.write(buffer, 0, read)
+                                    sourceDigest?.update(buffer, 0, read)
+                                    stagedSize += read
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                                        lastEmitMs = now
+                                        onProgressTick(targetName)
+                                    }
+                                }
+                                bos.flush()
+                            }
+                        }
+                    }
+                    expectedBytesWritten.set(stagedSize)
+                    if (replaceExisting && existingMatch != null) {
+                        usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)
+                    }
+                    val reportedBytes = AtomicLong(0L)
+                    writeStarted.set(true)
+                    BufferedInputStream(FileInputStream(stageFile), buffer.size).use { stagedIn ->
+                        usbEngine.writeStreamToUsb(
+                            parentDirUri = targetDirUri,
+                            fileName = targetName,
+                            inputStream = stagedIn,
+                            expectedSizeBytes = stagedSize
+                        ) { writtenSoFar ->
+                            val prev = reportedBytes.getAndSet(writtenSoFar)
+                            val delta = (writtenSoFar - prev).coerceAtLeast(0L).toInt()
+                            if (delta > 0) onBytesRead(delta)
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
                                 lastEmitMs = now
                                 onProgressTick(targetName)
                             }
                         }
-                        bos.flush()
                     }
+                } finally {
+                    runCatching { stageFile.delete() }
                 }
             }
 
-            if (replaceExisting && existingMatch != null) {
-                usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)
-            }
-
-            val writtenEntry = BufferedInputStream(FileInputStream(stageFile), buffer.size).use { stagedIn ->
-                usbEngine.writeStreamToUsb(
-                    parentDirUri = targetDirUri,
-                    fileName = targetName,
-                    inputStream = stagedIn,
-                    expectedSizeBytes = stagedSize
-                )
-            }
-            if (writtenEntry.sizeBytes != stagedSize) {
+            val totalTransferred = expectedBytesWritten.get()
+            if (writtenEntry.sizeBytes != totalTransferred) {
                 runCatching { usbEngine.deleteEntryAt(targetDirUri, targetName) }
-                throw IOException("USB write verification failed for \"$targetName\" (expected $stagedSize B, wrote ${writtenEntry.sizeBytes} B).")
+                throw IOException("USB write verification failed for \"$targetName\" (expected $totalTransferred B, wrote ${writtenEntry.sizeBytes} B).")
             }
 
             var verified = false
@@ -1073,10 +1178,8 @@ class TransferEngine(
                 awaitIfPaused()
                 onVerifying(targetName)
                 val expectedSha = TransferVerifier.digestToHex(sourceDigest)
-                val parsedParent = UsbBlockStorageEngine.parseUsbUri(targetDirUri)
-                    ?: throw IOException("Invalid USB destination URI during verification.")
-                val writtenPath = if (parsedParent.path == "/") "/$targetName" else "${parsedParent.path}/$targetName"
-                val writtenUri = UsbBlockStorageEngine.buildUsbUri(parsedParent.deviceId, parsedParent.partitionIndex, writtenPath)
+                val writtenPath = if (dstParsed.path == "/") "/$targetName" else "${dstParsed.path}/$targetName"
+                val writtenUri = UsbBlockStorageEngine.buildUsbUri(dstParsed.deviceId, dstParsed.partitionIndex, writtenPath)
                 val verifyStream = usbEngine.openInputStream(writtenUri)
                     ?: throw IOException("Cannot open \"$targetName\" on USB drive for SHA-256 verification.")
                 val check = TransferVerifier.verifyDestinationStream(expectedSha, verifyStream)
@@ -1096,8 +1199,16 @@ class TransferEngine(
                 }
             }
             return true
-        } finally {
-            runCatching { stageFile.delete() }
+        } catch (ce: CancellationException) {
+            if (writeStarted.get()) {
+                runCatching { usbEngine.deleteEntryAt(targetDirUri, targetName) }
+            }
+            throw ce
+        } catch (t: Throwable) {
+            if (writeStarted.get()) {
+                runCatching { usbEngine.deleteEntryAt(targetDirUri, targetName) }
+            }
+            throw t
         }
     }
 
@@ -1262,7 +1373,7 @@ class TransferEngine(
                 usbEngine.ensureDirectoryPath(parentUri, listOf(folderName))
             }
             else -> {
-                val parentDoc = DocumentFile.fromTreeUri(appContext, parentUri)
+                val parentDoc = StorageSafetyHelpers.resolveSafDocument(appContext, parentUri)
                     ?: throw IOException("SAF destination folder unavailable.")
                 val childDoc = parentDoc.findFile(folderName)?.takeIf { it.isDirectory }
                     ?: parentDoc.createDirectory(folderName)

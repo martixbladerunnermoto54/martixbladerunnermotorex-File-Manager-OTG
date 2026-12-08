@@ -276,9 +276,9 @@ object OtgStorageHealthChecker {
         }
         val storageHint = when {
             mscDevices.isNotEmpty() && fsCount == 0 ->
-                "Do NOT tap Android's 'Format' popup. Use 'Mount Direct USB OTG' on the Home Dashboard to mount FAT12/16/32 (R/W) or exFAT/NTFS/ext2-4 (Safe Read-Only)."
+                "Do NOT tap Android's 'Format' popup. Use 'Mount Direct USB OTG' on the Home Dashboard to mount FAT12/16/32, exFAT, or NTFS (Full R/W) and ext2-4 (Safe Read-Only)."
             input.mountedUsbPartitions.any { it.isReadOnly } ->
-                "exFAT, NTFS, and ext2/3/4 partitions mount in Safe Read-Only mode to protect drive journals; copy files to phone storage or FAT32 drives to modify them."
+                "One or more mounted partitions are in Safe Read-Only mode (dirty/hibernated NTFS, user-locked, write-protected hardware, or ext2/3/4). Use Drive Options to toggle Read-Only lock or run chkdsk on Windows."
             else -> null
         }
         checks.add(

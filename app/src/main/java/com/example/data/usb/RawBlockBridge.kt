@@ -68,7 +68,7 @@ class PureKotlinUsbBlockBridge : RawBlockBridge {
             RawBlockProbeResult(
                 supported = true,
                 transportLabel = "Tier-3 Pure-Kotlin USB BOT/SCSI Ready",
-                notes = "Supports direct MBR/GPT discovery, FAT12/16/32 Read/Write, and exFAT/NTFS/ext4 Read-Only without OS kernel mounting."
+                notes = "Supports direct MBR/GPT discovery, FAT12/16/32, exFAT, and clean NTFS Read/Write (with dirty-NTFS & ext2/3/4 Safe Read-Only) without OS kernel mounting."
             )
         } else {
             RawBlockProbeResult(

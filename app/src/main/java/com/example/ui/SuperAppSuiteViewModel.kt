@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -372,7 +373,7 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
             val ratio = minOf(1f, maxDim.toFloat() / maxOf(rawW, rawH).toFloat())
             val w = (rawW * ratio).toInt().coerceAtLeast(200)
             val h = (rawH * ratio).toInt().coerceAtLeast(200)
-            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val bitmap = createBitmap(w, h)
             bitmap.eraseColor(Color.WHITE)
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             return bitmap

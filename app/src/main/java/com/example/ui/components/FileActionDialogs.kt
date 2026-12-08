@@ -72,6 +72,7 @@ fun MultiSelectBottomActionBar(
     onMove: () -> Unit,
     onCompressZip: () -> Unit,
     onExtractZip: () -> Unit,
+    onConvertApkXapk: () -> Unit = {},
     onRenameOrBatch: () -> Unit,
     onInspect: () -> Unit,
     onDelete: () -> Unit,
@@ -80,6 +81,12 @@ fun MultiSelectBottomActionBar(
     val glass = LocalCyberGlass.current
     val count = selectedItems.size
     val singleZip = selectedItems.singleOrNull()?.isZipArchive == true
+    val singleXapk = selectedItems.singleOrNull()?.let {
+        !it.isDirectory && com.example.data.apk.ApkXapkConverterEngine.isXapkBundleFile(it.name)
+    } == true
+    val canPackageApksToXapk = !singleXapk && selectedItems.isNotEmpty() &&
+        selectedItems.all { !it.isDirectory && com.example.data.apk.ApkXapkConverterEngine.isApkOrObbName(it.name) } &&
+        selectedItems.any { com.example.data.apk.ApkXapkConverterEngine.isApkFile(it.name) }
     val sendLabel = if (activeTab == WorkspaceTab.OTG_DRIVE) "→ Local" else "→ OTG"
 
     Surface(
@@ -135,6 +142,15 @@ fun MultiSelectBottomActionBar(
                     enabled = canWriteCurrentDir,
                     onClick = onExtractZip,
                     testTag = "bottom_action_extract"
+                )
+            }
+            if (singleXapk || canPackageApksToXapk) {
+                BottomActionItem(
+                    label = if (singleXapk) "→ APK" else "→ XAPK",
+                    icon = CyberIcons.ArchiveZip,
+                    enabled = canWriteCurrentDir,
+                    onClick = onConvertApkXapk,
+                    testTag = "bottom_action_convert_apk_xapk"
                 )
             }
             BottomActionItem(
@@ -1070,4 +1086,116 @@ private fun SavedMountRow(
         }
     }
 }
+
+/**
+ * D-pad & touch accessible recovery dialog displayed when [com.example.data.storage.WriteRouteResolver]
+ * cannot write directly to a read-only OS mount or locked volume.
+ */
+@Composable
+fun WriteRouteRecoveryDialog(
+    resolution: com.example.data.storage.WriteRouteResolution,
+    onRequestSafFolder: (volumeHint: String?) -> Unit,
+    onSwitchToUsbOtgMode: () -> Unit,
+    onUnlockNtfsOverride: (deviceId: Int, partitionIndex: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val title = when (resolution) {
+        is com.example.data.storage.WriteRouteResolution.NeedsUserAction -> resolution.title
+        is com.example.data.storage.WriteRouteResolution.BlockedReadOnly -> resolution.title
+        is com.example.data.storage.WriteRouteResolution.Resolved -> "Write Access Ready"
+    }
+    val message = when (resolution) {
+        is com.example.data.storage.WriteRouteResolution.NeedsUserAction -> resolution.message
+        is com.example.data.storage.WriteRouteResolution.BlockedReadOnly -> resolution.reason
+        is com.example.data.storage.WriteRouteResolution.Resolved -> resolution.displaySummary
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                when (resolution) {
+                    is com.example.data.storage.WriteRouteResolution.NeedsUserAction -> {
+                        if (resolution.primaryAction == com.example.data.storage.WriteRecoveryAction.REQUEST_SAF_FOLDER) {
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onRequestSafFolder(resolution.volumeHint)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .tvFocusOutline(RoundedCornerShape(24.dp))
+                                    .testTag("write_route_grant_saf_button")
+                            ) {
+                                Text("Grant Folder Access (SAF)", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            }
+                        }
+                        if (resolution.secondaryAction == com.example.data.storage.WriteRecoveryAction.USE_USB_OTG_BRIDGE) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onSwitchToUsbOtgMode()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .tvFocusOutline(RoundedCornerShape(24.dp))
+                                    .testTag("write_route_switch_usb_button")
+                            ) {
+                                Text("Switch to USB OTG Mode")
+                            }
+                        }
+                    }
+
+                    is com.example.data.storage.WriteRouteResolution.BlockedReadOnly -> {
+                        val devId = resolution.usbDeviceId
+                        val partIdx = resolution.usbPartitionIndex
+                        if (resolution.canUnlockOverride && devId != null && partIdx != null) {
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onUnlockNtfsOverride(devId, partIdx)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .tvFocusOutline(RoundedCornerShape(24.dp))
+                                    .testTag("write_route_unlock_ntfs_button")
+                            ) {
+                                Text("Unlock NTFS R/W Override", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    is com.example.data.storage.WriteRouteResolution.Resolved -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .height(48.dp)
+                    .tvFocusOutline(RoundedCornerShape(24.dp))
+                    .testTag("write_route_continue_readonly_button")
+            ) {
+                Text("Continue Read-Only")
+            }
+        }
+    )
+}
+
 

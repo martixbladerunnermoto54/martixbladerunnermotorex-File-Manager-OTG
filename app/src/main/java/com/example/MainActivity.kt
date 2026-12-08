@@ -87,6 +87,9 @@ import com.example.ui.components.RenameItemDialog
 import com.example.ui.components.SavedMountsSheet
 import com.example.ui.components.StorageAccessExplanationDialog
 import com.example.ui.components.TransferProgressDialog
+import com.example.ui.components.WriteRouteRecoveryDialog
+import com.example.data.storage.WriteRouteKind
+import com.example.data.storage.WriteRouteResolver
 import com.example.ui.diagnostics.OtgHealthCheckSheet
 import com.example.ui.dualpane.DirectoryCompareSyncSheet
 import com.example.ui.dualpane.DualPaneScreen
@@ -201,6 +204,9 @@ private fun BladeRunnerOtgApp(
     val healthCheckState by viewModel.healthCheckState.collectAsStateWithLifecycle()
     val interruptedCheckpoint by viewModel.interruptedTransferCheckpoint.collectAsStateWithLifecycle()
     val clipboardState by viewModel.clipboardState.collectAsStateWithLifecycle()
+    val activeWriteRouteKind by viewModel.activeWriteRouteKind.collectAsStateWithLifecycle()
+    val pendingWriteRoutePrompt by viewModel.pendingWriteRoutePrompt.collectAsStateWithLifecycle()
+    val dismissedNtfsBannerKeys by viewModel.dismissedNtfsBannerKeys.collectAsStateWithLifecycle()
 
     val mediaState by superSuiteViewModel.mediaState.collectAsStateWithLifecycle()
     val mediaHubState by superSuiteViewModel.mediaHubState.collectAsStateWithLifecycle()
@@ -236,7 +242,7 @@ private fun BladeRunnerOtgApp(
     var destinationSheetPayload by remember { mutableStateOf<Pair<List<FileItem>, TransferMode>?>(null) }
 
     val modeCaps = remember(preferences.appMode) { AppModeCapabilities.forMode(preferences.appMode) }
-    val canWriteCurrentDir = activeCapabilities?.canWrite != false
+    val canWriteCurrentDir = activeCapabilities?.canWrite != false || activeWriteRouteKind != WriteRouteKind.READ_ONLY
     val activeQueueCount = remember(transferQueueJobs) { transferQueueJobs.count { !it.status.isTerminal } }
     val allSavedRoots = remember(savedOtgRoots, savedLocalRoots, savedCloudRoots) { viewModel.allSavedRoots() }
     val dualPaneRoots = remember(internalStorage, externalVolumes, mountedUsbPartitions, savedOtgRoots, savedLocalRoots) {
@@ -671,6 +677,14 @@ private fun BladeRunnerOtgApp(
                                     onMove = { viewModel.cutToClipboard(selectedItems) },
                                     onCompressZip = { zipTargets = selectedItems },
                                     onExtractZip = { selectedItems.singleOrNull()?.let { viewModel.openArchiveBrowser(it) } },
+                                    onConvertApkXapk = {
+                                        val single = selectedItems.singleOrNull()
+                                        if (single != null && com.example.data.apk.ApkXapkConverterEngine.isXapkBundleFile(single.name)) {
+                                            viewModel.convertXapkToApks(single)
+                                        } else {
+                                            viewModel.convertApksToXapk(selectedItems)
+                                        }
+                                    },
                                     onRenameOrBatch = {
                                         if (selectedItems.size == 1) renameTarget = selectedItems.first()
                                         else if (selectedItems.size > 1) batchRenameTargets = selectedItems
@@ -843,6 +857,8 @@ private fun BladeRunnerOtgApp(
                             activeTabSavedRoots = activeTabSavedRoots,
                             storageRecoveryBanner = storageRecoveryBanner,
                             activeCapabilities = activeCapabilities,
+                            activeWriteRouteKind = activeWriteRouteKind,
+                            dismissedNtfsBannerKeys = dismissedNtfsBannerKeys,
                             canWriteCurrentDir = canWriteCurrentDir,
                             showPowerFileTools = modeCaps.showPowerFileUtilities,
                             loadThumbnail = viewModel::loadThumbnail,
@@ -852,7 +868,9 @@ private fun BladeRunnerOtgApp(
                             },
                             onMountFolder = { mountTabTreeLauncher.launch(null) },
                             onMountDirectUsb = viewModel::mountDirectUsbDevice,
-                            onRemountNtfsWritable = viewModel::remountNtfsWritable,
+                            onToggleNtfsForceReadOnly = viewModel::setNtfsUserReadOnlyLock,
+                            onUnlockNtfsOverride = viewModel::unlockNtfsReadWriteOverride,
+                            onDismissNtfsDirtyBanner = viewModel::dismissNtfsDirtyBanner,
                             onSafelyEjectUsb = viewModel::safelyEjectUsbDevice,
                             onRequestUsbPermission = viewModel::requestUsbHardwarePermission,
                             onOpenStorageAccessHelper = { showStorageAccessDialog = true },
@@ -885,6 +903,7 @@ private fun BladeRunnerOtgApp(
                             onCompressItem = { zipTargets = listOf(it) },
                             onExtractZipItem = { viewModel.openArchiveBrowser(it) },
                             onSplitOrJoinItem = { splitJoinTarget = it },
+                            onConvertApkXapkItem = viewModel::convertApkOrXapkItem,
                             onRenameItem = { renameTarget = it },
                             onInspectItem = { viewModel.openInspector(it) },
                             onDeleteItem = { deleteTargets = listOf(it) },
@@ -1080,6 +1099,22 @@ private fun BladeRunnerOtgApp(
             snapshot = storageAccess,
             onOpenSettingsOrRequest = ::launchStorageAccessRequest,
             onDismiss = { showStorageAccessDialog = false }
+        )
+    }
+
+    pendingWriteRoutePrompt?.let { resolution ->
+        WriteRouteRecoveryDialog(
+            resolution = resolution,
+            onRequestSafFolder = { volumeHint ->
+                mountTabTreeLauncher.launch(WriteRouteResolver.buildSafInitialTreeHintUri(volumeHint))
+            },
+            onSwitchToUsbOtgMode = {
+                viewModel.navigateToUsbOtgTab()
+            },
+            onUnlockNtfsOverride = { deviceId, partitionIndex ->
+                viewModel.unlockNtfsReadWriteOverride(deviceId, partitionIndex)
+            },
+            onDismiss = viewModel::dismissWriteRoutePrompt
         )
     }
 

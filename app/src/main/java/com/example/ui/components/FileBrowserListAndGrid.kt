@@ -200,6 +200,7 @@ fun FileItemsBrowser(
     onCompressItem: (FileItem) -> Unit,
     onExtractZipItem: (FileItem) -> Unit,
     onSplitOrJoinItem: (FileItem) -> Unit,
+    onConvertApkXapk: (FileItem) -> Unit = {},
     onRenameItem: (FileItem) -> Unit,
     onInspectItem: (FileItem) -> Unit,
     onDeleteItem: (FileItem) -> Unit,
@@ -238,6 +239,7 @@ fun FileItemsBrowser(
                     onCompress = { onCompressItem(item) },
                     onExtractZip = { onExtractZipItem(item) },
                     onSplitOrJoin = { onSplitOrJoinItem(item) },
+                    onConvertApkXapk = { onConvertApkXapk(item) },
                     onRename = { onRenameItem(item) },
                     onInspect = { onInspectItem(item) },
                     onDelete = { onDeleteItem(item) }
@@ -277,6 +279,7 @@ fun FileItemsBrowser(
                     onCompress = { onCompressItem(item) },
                     onExtractZip = { onExtractZipItem(item) },
                     onSplitOrJoin = { onSplitOrJoinItem(item) },
+                    onConvertApkXapk = { onConvertApkXapk(item) },
                     onRename = { onRenameItem(item) },
                     onInspect = { onInspectItem(item) },
                     onDelete = { onDeleteItem(item) }
@@ -308,6 +311,7 @@ private fun FileListRow(
     onCompress: () -> Unit,
     onExtractZip: () -> Unit,
     onSplitOrJoin: () -> Unit,
+    onConvertApkXapk: () -> Unit,
     onRename: () -> Unit,
     onInspect: () -> Unit,
     onDelete: () -> Unit
@@ -400,6 +404,7 @@ private fun FileListRow(
                         onCompress = onCompress,
                         onExtractZip = onExtractZip,
                         onSplitOrJoin = onSplitOrJoin,
+                        onConvertApkXapk = onConvertApkXapk,
                         onRename = onRename,
                         onInspect = onInspect,
                         onDelete = onDelete
@@ -432,6 +437,7 @@ private fun FileGridCard(
     onCompress: () -> Unit,
     onExtractZip: () -> Unit,
     onSplitOrJoin: () -> Unit,
+    onConvertApkXapk: () -> Unit,
     onRename: () -> Unit,
     onInspect: () -> Unit,
     onDelete: () -> Unit
@@ -533,6 +539,7 @@ private fun FileGridCard(
                             onCompress = onCompress,
                             onExtractZip = onExtractZip,
                             onSplitOrJoin = onSplitOrJoin,
+                            onConvertApkXapk = onConvertApkXapk,
                             onRename = onRename,
                             onInspect = onInspect,
                             onDelete = onDelete
@@ -606,6 +613,7 @@ private fun FileOverflowMenu(
     onCompress: () -> Unit,
     onExtractZip: () -> Unit,
     onSplitOrJoin: () -> Unit,
+    onConvertApkXapk: () -> Unit,
     onRename: () -> Unit,
     onInspect: () -> Unit,
     onDelete: () -> Unit
@@ -665,6 +673,21 @@ private fun FileOverflowMenu(
             onClick = { onDismiss(); onCompress() }
         )
         if (!item.isDirectory) {
+            val isApk = com.example.data.apk.ApkXapkConverterEngine.isApkFile(item.name)
+            val isXapk = com.example.data.apk.ApkXapkConverterEngine.isXapkBundleFile(item.name)
+            if (isApk || isXapk) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (isApk) "Convert APK → XAPK$readOnlySuffix"
+                            else "Convert XAPK → APK$readOnlySuffix"
+                        )
+                    },
+                    enabled = canWriteCurrentDir,
+                    leadingIcon = { Icon(CyberIcons.ApkPackage, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = { onDismiss(); onConvertApkXapk() }
+                )
+            }
             val isPartFile = com.example.data.storage.FileSplitJoinCore.parsePartName(item.name) != null
             if (isPartFile || showPowerFileTools) {
                 DropdownMenuItem(

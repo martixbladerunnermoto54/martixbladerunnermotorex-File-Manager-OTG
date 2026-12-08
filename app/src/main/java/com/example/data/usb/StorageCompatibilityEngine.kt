@@ -74,16 +74,16 @@ object StorageCompatibilityEngine {
                 } else null
             }
 
-            !hasOsKernelMount && detectedFs == UserspaceFsType.NTFS && !isWriteProtectedHardware && !isDirtyVolumeReadOnly -> {
+            !hasOsKernelMount && (detectedFs == UserspaceFsType.NTFS || detectedFs == UserspaceFsType.EXFAT) && !isWriteProtectedHardware && !isDirtyVolumeReadOnly -> {
                 verdict = CompatibilityVerdict.BRIDGE_COMPATIBLE
-                summary = "Your device OS did not mount this NTFS drive natively, so BladeRunner OTG provides Direct USB Read/Write (files > 4 GiB supported)."
-                limitation = "Always tap 'Safely Eject OTG' before unplugging so NTFS metadata and buffers are flushed cleanly."
+                summary = "Your device OS did not mount this ${detectedFs.label} drive natively, so BladeRunner OTG provides Direct USB Read/Write (files > 4 GiB supported)."
+                limitation = "Always tap 'Safely Eject OTG' before unplugging so ${detectedFs.label} metadata and buffers are flushed cleanly."
             }
 
             !hasOsKernelMount && detectedFs == UserspaceFsType.NTFS && isDirtyVolumeReadOnly && !isWriteProtectedHardware -> {
                 verdict = CompatibilityVerdict.BRIDGE_COMPATIBLE
-                summary = "NTFS drive has a dirty/unclean-eject flag from Windows and is temporarily Read-Only for safety."
-                limitation = "Tap 'Mount NTFS Read-Write' to clear the dirty flag and enable creating, copying, moving, renaming, and deleting files."
+                summary = "Mounted Read-Only to Protect Data: this NTFS drive was not safely ejected or has Windows Fast Startup enabled."
+                limitation = "Connect it to a Windows PC and run chkdsk (or safely eject), or tap 'Unlock R/W Override' if you accept overriding the dirty flag."
             }
 
             !hasOsKernelMount && (detectedFs == UserspaceFsType.FAT32 || detectedFs == UserspaceFsType.FAT16 || detectedFs == UserspaceFsType.FAT12) && !isWriteProtectedHardware -> {
@@ -92,8 +92,7 @@ object StorageCompatibilityEngine {
                 limitation = "FAT32 single-file limit is 4 GiB - 1 byte. Use Split/Join before copying files >= 4 GiB."
             }
 
-            !hasOsKernelMount && (detectedFs == UserspaceFsType.EXFAT ||
-                detectedFs == UserspaceFsType.EXT2 || detectedFs == UserspaceFsType.EXT3 || detectedFs == UserspaceFsType.EXT4) -> {
+            !hasOsKernelMount && (detectedFs == UserspaceFsType.EXT2 || detectedFs == UserspaceFsType.EXT3 || detectedFs == UserspaceFsType.EXT4) -> {
                 verdict = CompatibilityVerdict.BRIDGE_COMPATIBLE
                 summary = "Your device OS lacks portable ${detectedFs.label} mount support; BladeRunner OTG bridges access via Pure-Kotlin USB OTG Safe Read-Only mode."
                 limitation = "Safe Read-Only mode protects the drive's ${detectedFs.label} metadata/journal. You can browse, copy files to phone storage, and stream media offline without reformatting."

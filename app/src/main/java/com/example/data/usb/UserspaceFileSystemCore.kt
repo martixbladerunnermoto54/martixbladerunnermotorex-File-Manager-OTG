@@ -10,7 +10,7 @@ enum class UserspaceFsType(
     FAT12("FAT12", true),
     FAT16("FAT16", true),
     FAT32("FAT32", true),
-    EXFAT("exFAT", false),
+    EXFAT("exFAT", true),
     NTFS("NTFS", true),
     EXT2("ext2", false),
     EXT3("ext3", false),
@@ -36,7 +36,9 @@ data class UserspaceVolumeInfo(
     val maxSingleFileBytes: Long?,
     val warningNote: String? = null,
     val isDirtyVolume: Boolean = false,
-    val canForceMountWritable: Boolean = false
+    val canForceMountWritable: Boolean = false,
+    val ntfsMountMode: NtfsMountMode? = null,
+    val ntfsSafetyReport: NtfsSafetyReport? = null
 ) {
     val usedBytes: Long get() = (totalBytes - freeBytes).coerceAtLeast(0L)
 }
@@ -199,6 +201,11 @@ internal fun writeU32Le(bytes: ByteArray, offset: Int, value: Long) {
     bytes[offset + 1] = ((value ushr 8) and 0xFFL).toByte()
     bytes[offset + 2] = ((value ushr 16) and 0xFFL).toByte()
     bytes[offset + 3] = ((value ushr 24) and 0xFFL).toByte()
+}
+
+internal fun writeU64Le(bytes: ByteArray, offset: Int, value: Long) {
+    writeU32Le(bytes, offset, value and 0xFFFFFFFFL)
+    writeU32Le(bytes, offset + 4, (value ushr 32) and 0xFFFFFFFFL)
 }
 
 internal fun decodeUtf16Le(bytes: ByteArray, offset: Int, charCount: Int): String {

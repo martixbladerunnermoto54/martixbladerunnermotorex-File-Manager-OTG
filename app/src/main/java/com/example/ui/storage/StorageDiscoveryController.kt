@@ -246,16 +246,32 @@ class StorageDiscoveryController(
         }
     }
 
-    fun remountNtfsWritable(deviceId: Int, partitionIndex: Int) {
+    fun setNtfsUserReadOnlyLock(deviceId: Int, partitionIndex: Int, locked: Boolean) {
         scope.launch {
-            usbBlockEngine.remountPartitionWritable(deviceId, partitionIndex).fold(
+            usbBlockEngine.setPartitionUserReadOnlyLock(deviceId, partitionIndex, locked).fold(
                 onSuccess = { summary ->
-                    onNotice("NTFS READ/WRITE ENABLED: ${summary.displayName} (dirty flag cleared & synced)")
+                    val status = if (locked) "Force Read-Only ENABLED" else "Read/Write RESTORED"
+                    onNotice("NTFS $status: ${summary.displayName}")
                     onRefreshActiveDirectory()
                     onUsbStateChanged()
                 },
                 onFailure = { err ->
-                    onNotice("Unable to enable NTFS Read/Write: ${err.message ?: "Drive may be write-protected"}")
+                    onNotice(err.message ?: "Unable to change NTFS Read-Only lock state.")
+                }
+            )
+        }
+    }
+
+    fun unlockNtfsReadWriteOverride(deviceId: Int, partitionIndex: Int) {
+        scope.launch {
+            usbBlockEngine.unlockNtfsDirtyOverride(deviceId, partitionIndex).fold(
+                onSuccess = { summary ->
+                    onNotice("NTFS R/W OVERRIDE UNLOCKED: ${summary.displayName} (always Safe Eject before unplugging)")
+                    onRefreshActiveDirectory()
+                    onUsbStateChanged()
+                },
+                onFailure = { err ->
+                    onNotice("Unable to unlock NTFS Read/Write: ${err.message ?: "Drive may be hardware write-protected"}")
                 }
             )
         }

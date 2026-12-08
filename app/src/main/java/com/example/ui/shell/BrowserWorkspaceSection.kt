@@ -31,10 +31,17 @@ import com.example.data.FileItem
 import com.example.data.SavedFolderRoot
 import com.example.data.ViewMode
 import com.example.data.WorkspaceTab
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
 import com.example.data.storage.MountedUsbPartitionSummary
 import com.example.data.storage.StorageAccessSnapshot
 import com.example.data.storage.StorageCapabilities
 import com.example.data.storage.UsbBlockStorageEngine
+import com.example.data.storage.WriteRouteKind
+import com.example.data.usb.NtfsMountMode
+import com.example.data.usb.NtfsSafetyReport
 import com.example.data.usb.UsbHardwareTelemetry
 import com.example.ui.BrowserUiState
 import com.example.ui.StorageRecoveryBannerState
@@ -47,6 +54,7 @@ import com.example.ui.icons.CyberIcons
 import com.example.ui.theme.LocalCyberGlass
 import com.example.ui.theme.TelemetryMonoSmall
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrowserWorkspaceSection(
     browserState: BrowserUiState,
@@ -57,13 +65,17 @@ fun BrowserWorkspaceSection(
     activeTabSavedRoots: List<SavedFolderRoot>,
     storageRecoveryBanner: StorageRecoveryBannerState?,
     activeCapabilities: StorageCapabilities?,
+    activeWriteRouteKind: WriteRouteKind = WriteRouteKind.DIRECT_FILE_PATH,
+    dismissedNtfsBannerKeys: Set<String> = emptySet(),
     canWriteCurrentDir: Boolean,
     showPowerFileTools: Boolean,
     loadThumbnail: suspend (Uri, Int) -> Bitmap?,
     onSelectTab: (WorkspaceTab) -> Unit,
     onMountFolder: () -> Unit,
     onMountDirectUsb: (Int) -> Unit,
-    onRemountNtfsWritable: (deviceId: Int, partitionIndex: Int) -> Unit = { _, _ -> },
+    onToggleNtfsForceReadOnly: (deviceId: Int, partitionIndex: Int, locked: Boolean) -> Unit = { _, _, _ -> },
+    onUnlockNtfsOverride: (deviceId: Int, partitionIndex: Int) -> Unit = { _, _ -> },
+    onDismissNtfsDirtyBanner: (deviceId: Int, partitionIndex: Int) -> Unit = { _, _ -> },
     onSafelyEjectUsb: (Int) -> Unit,
     onRequestUsbPermission: (Int) -> Unit,
     onOpenStorageAccessHelper: () -> Unit,
@@ -87,6 +99,7 @@ fun BrowserWorkspaceSection(
     onCompressItem: (FileItem) -> Unit,
     onExtractZipItem: (FileItem) -> Unit,
     onSplitOrJoinItem: (FileItem) -> Unit,
+    onConvertApkXapkItem: (FileItem) -> Unit = {},
     onRenameItem: (FileItem) -> Unit,
     onInspectItem: (FileItem) -> Unit,
     onDeleteItem: (FileItem) -> Unit,
@@ -174,18 +187,164 @@ fun BrowserWorkspaceSection(
         }
 
         if (browserState.activeRoot != null) {
-            val activeDirtyNtfsPartition = browserState.activeRoot.treeUri
+            val activeUsbPartition = browserState.activeRoot.treeUri
                 .takeIf { it.scheme == UsbBlockStorageEngine.USB_SCHEME }
                 ?.let { UsbBlockStorageEngine.parseUsbUri(it) }
                 ?.let { parsed ->
                     mountedUsbPartitions.firstOrNull {
-                        it.deviceId == parsed.deviceId &&
-                            it.partitionIndex == parsed.partitionIndex &&
-                            it.canForceMountWritable
+                        it.deviceId == parsed.deviceId && it.partitionIndex == parsed.partitionIndex
                     }
                 }
 
-            if (activeCapabilities?.canWrite == false || activeDirtyNtfsPartition != null) {
+            // Compact Drive Mode & Active Write Route Status Strip
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("drive_write_route_strip"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Active Write Route Badge
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (activeWriteRouteKind == WriteRouteKind.READ_ONLY) {
+                        glass.statusWarnBg
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    },
+                    modifier = Modifier.testTag("active_write_route_chip")
+                ) {
+                    Text(
+                        text = "Write Route: ${activeWriteRouteKind.badgeLabel}",
+                        style = TelemetryMonoSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (activeWriteRouteKind == WriteRouteKind.READ_ONLY) {
+                            glass.statusWarn
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+
+                // USB Filesystem & NTFS Mode Chip (e.g. "NTFS • R/W", "NTFS • Read-Only", "exFAT • R/W")
+                if (activeUsbPartition != null) {
+                    val fsChipText = activeUsbPartition.ntfsMountMode?.chipLabel
+                        ?: "${activeUsbPartition.fsType.label} • ${if (activeUsbPartition.isReadOnly) "Read-Only" else "R/W"}"
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (activeUsbPartition.isReadOnly) glass.statusWarnBg else glass.statusOnlineBg,
+                        modifier = Modifier.testTag("usb_fs_mode_chip")
+                    ) {
+                        Text(
+                            text = fsChipText,
+                            style = TelemetryMonoSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (activeUsbPartition.isReadOnly) glass.statusWarn else glass.statusOnline,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    // Per-session "Force Read-Only" toggle for clean NTFS drives
+                    if (activeUsbPartition.canToggleUserReadOnly) {
+                        val isLocked = activeUsbPartition.ntfsMountMode == NtfsMountMode.READ_ONLY_USER_LOCKED
+                        FilterChip(
+                            selected = isLocked,
+                            onClick = {
+                                onToggleNtfsForceReadOnly(
+                                    activeUsbPartition.deviceId,
+                                    activeUsbPartition.partitionIndex,
+                                    !isLocked
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (isLocked) "Force Read-Only: ON" else "Force Read-Only",
+                                    style = TelemetryMonoSmall
+                                )
+                            },
+                            modifier = Modifier.testTag("ntfs_force_readonly_toggle")
+                        )
+                    }
+
+                    // Prominent Safe Eject chip
+                    if (!activeUsbPartition.isVirtualSandbox) {
+                        AssistChip(
+                            onClick = { onSafelyEjectUsb(activeUsbPartition.deviceId) },
+                            label = { Text("Safe Eject", style = TelemetryMonoSmall) },
+                            modifier = Modifier.testTag("browser_safe_eject_chip")
+                        )
+                    }
+                }
+            }
+
+            // Dismissible NTFS Dirty/Hibernated Read-Only Protection Banner
+            val bannerKey = activeUsbPartition?.let { "${it.deviceId}:${it.partitionIndex}" }
+            val showNtfsDirtyBanner = activeUsbPartition != null &&
+                activeUsbPartition.ntfsMountMode == NtfsMountMode.READ_ONLY_DIRTY_FALLBACK &&
+                bannerKey !in dismissedNtfsBannerKeys
+
+            if (showNtfsDirtyBanner) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = glass.statusWarnBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ntfs_dirty_readonly_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = activeUsbPartition.ntfsSafetyReport?.bannerTitle
+                                ?: NtfsSafetyReport.DIRTY_BANNER_TITLE,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = glass.statusWarn
+                        )
+                        Text(
+                            text = activeUsbPartition.ntfsSafetyReport?.bannerMessage
+                                ?: NtfsSafetyReport.DIRTY_BANNER_MESSAGE,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (activeUsbPartition.canUnlockNtfsOverride) {
+                                Button(
+                                    onClick = {
+                                        onUnlockNtfsOverride(
+                                            activeUsbPartition.deviceId,
+                                            activeUsbPartition.partitionIndex
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("mount_ntfs_writable_button")
+                                ) {
+                                    Text("Unlock R/W Override", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onDismissNtfsDirtyBanner(
+                                        activeUsbPartition.deviceId,
+                                        activeUsbPartition.partitionIndex
+                                    )
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("dismiss_ntfs_dirty_banner_button")
+                            ) {
+                                Text("Dismiss", style = TelemetryMonoSmall)
+                            }
+                        }
+                    }
+                }
+            } else if (activeCapabilities?.canWrite == false && !showNtfsDirtyBanner) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = glass.statusWarnBg,
@@ -193,39 +352,12 @@ fun BrowserWorkspaceSection(
                         .fillMaxWidth()
                         .testTag("read_only_volume_banner")
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (activeDirtyNtfsPartition != null) {
-                                "NTFS DRIVE MOUNTED READ-ONLY (Unclean Windows Eject / Dirty Flag) — Browsing & copying out work now. Tap below to clear the dirty flag and enable full NTFS Read/Write."
-                            } else {
-                                "READ-ONLY VOLUME (${activeCapabilities?.providerName ?: "Storage"} • ${activeCapabilities?.filesystemHint ?: "Read-Only"}) — Browsing & copying out allowed; writes disabled."
-                            },
-                            style = TelemetryMonoSmall,
-                            color = glass.statusWarn
-                        )
-                        if (activeDirtyNtfsPartition != null) {
-                            Button(
-                                onClick = {
-                                    onRemountNtfsWritable(
-                                        activeDirtyNtfsPartition.deviceId,
-                                        activeDirtyNtfsPartition.partitionIndex
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("mount_ntfs_writable_button")
-                            ) {
-                                Text(
-                                    text = "Mount NTFS Read-Write",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = "READ-ONLY VOLUME (${activeCapabilities.providerName} • ${activeCapabilities.filesystemHint}) — Browsing & copying out allowed; tap Grant SAF or switch to USB OTG to write.",
+                        style = TelemetryMonoSmall,
+                        color = glass.statusWarn,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             }
 
@@ -334,6 +466,7 @@ fun BrowserWorkspaceSection(
                         onCompressItem = onCompressItem,
                         onExtractZipItem = onExtractZipItem,
                         onSplitOrJoinItem = onSplitOrJoinItem,
+                        onConvertApkXapk = onConvertApkXapkItem,
                         onRenameItem = onRenameItem,
                         onInspectItem = onInspectItem,
                         onDeleteItem = onDeleteItem,

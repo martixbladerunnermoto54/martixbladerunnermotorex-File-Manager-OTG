@@ -327,7 +327,11 @@ class MediaStoreCategoryRepository(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PODCASTS),
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_AUDIOBOOKS),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_AUDIOBOOKS)
+                } else {
+                    Environment.getExternalStorageDirectory()?.let { File(it, "Audiobooks") }
+                },
                 Environment.getExternalStorageDirectory()?.let { File(it, "Recordings") }
             ).distinctBy { it.absolutePath }
 
