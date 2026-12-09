@@ -7,9 +7,9 @@ import com.example.data.FileFormatting
  * Zip-Slip path traversal, symlink escape, and decompression bombs.
  */
 data class ArchiveSecurityPolicy(
-    val maxTotalExtractedBytes: Long = 2L * 1024L * 1024L * 1024L, // 2 GiB
-    val maxEntryCount: Int = 20_000,
-    val maxDirectoryDepth: Int = 32,
+    val maxTotalExtractedBytes: Long = 128L * 1024L * 1024L * 1024L, // 128 GiB for large SSD/OTG backups & games
+    val maxEntryCount: Int = 250_000,
+    val maxDirectoryDepth: Int = 64,
     val maxCompressionRatio: Double = 100.0,
     val ratioCheckThresholdBytes: Long = 1024L * 1024L, // 1 MiB before ratio enforcement
     val rejectSymlinks: Boolean = true

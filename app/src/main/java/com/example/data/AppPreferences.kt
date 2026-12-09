@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -14,7 +15,9 @@ import com.example.data.transfer.ConflictPolicy
 import com.example.data.transfer.InterruptedTransferCheckpoint
 import com.example.data.transfer.TransferHistoryEntry
 import com.example.data.transfer.TransferRecoveryStore
+import com.example.ui.theme.AnimationStyle
 import com.example.ui.theme.AppearanceMode
+import com.example.ui.theme.CornerStyle
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -108,6 +111,11 @@ object StartupPreferencesCodec {
     const val KEY_APP_THEME_MODE = "app_theme_mode"
     const val KEY_THEME_PALETTE = "theme_palette"
     const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
+    const val KEY_CUSTOM_PRIMARY_ARGB = "custom_primary_argb"
+    const val KEY_CUSTOM_SECONDARY_ARGB = "custom_secondary_argb"
+    const val KEY_GLASS_BLUR_INTENSITY = "glass_blur_intensity"
+    const val KEY_CORNER_STYLE = "corner_style"
+    const val KEY_ANIMATION_STYLE = "animation_style"
 
     const val THEME_SYSTEM = "system"
     const val THEME_LIGHT = "light"
@@ -137,6 +145,11 @@ data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.CLEAN_LIGHT,
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val dynamicColorEnabled: Boolean = true,
+    val customPrimaryArgb: Long = 0L,
+    val customSecondaryArgb: Long = 0L,
+    val glassBlurIntensity: Float = 0.72f,
+    val cornerStyle: CornerStyle = CornerStyle.BALANCED,
+    val animationStyle: AnimationStyle = AnimationStyle.SMOOTH,
     val appMode: AppMode = AppMode.SIMPLE,
     val viewMode: ViewMode = ViewMode.LIST,
     val gridColumns: Int = 3,
@@ -181,7 +194,9 @@ data class UserPreferences(
     val vaultPinHash: String = "",
     val vaultPinSalt: String = "",
     val vaultAutoLockSeconds: Int = 60,
-    val vaultBiometricEnabled: Boolean = false
+    val vaultBiometricEnabled: Boolean = false,
+    // Updates & GitHub Repository Hub (100% offline browser launch, zero INTERNET permission)
+    val githubUpdateRepoUrl: String = ""
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -208,10 +223,20 @@ class AppPreferencesRepository(private val context: Context) {
             ThemeMode.CLEAN_LIGHT.storageKey
         )
         val dynamicColor = startupPrefs.getBoolean(StartupPreferencesCodec.KEY_DYNAMIC_COLOR, true)
+        val customPrimary = startupPrefs.getLong(StartupPreferencesCodec.KEY_CUSTOM_PRIMARY_ARGB, 0L)
+        val customSecondary = startupPrefs.getLong(StartupPreferencesCodec.KEY_CUSTOM_SECONDARY_ARGB, 0L)
+        val glassBlur = startupPrefs.getFloat(StartupPreferencesCodec.KEY_GLASS_BLUR_INTENSITY, 0.72f).coerceIn(0f, 1f)
+        val cornerKey = startupPrefs.getString(StartupPreferencesCodec.KEY_CORNER_STYLE, CornerStyle.BALANCED.storageKey)
+        val animKey = startupPrefs.getString(StartupPreferencesCodec.KEY_ANIMATION_STYLE, AnimationStyle.SMOOTH.storageKey)
         return UserPreferences(
             themeMode = ThemeMode.fromKey(paletteKey),
             appearanceMode = StartupPreferencesCodec.appearanceFromKey(rawThemeMode),
             dynamicColorEnabled = dynamicColor,
+            customPrimaryArgb = customPrimary,
+            customSecondaryArgb = customSecondary,
+            glassBlurIntensity = glassBlur,
+            cornerStyle = CornerStyle.fromKey(cornerKey),
+            animationStyle = AnimationStyle.fromKey(animKey),
             appMode = StartupPreferencesCodec.appModeFromFlag(isAdvanced)
         )
     }
@@ -275,6 +300,12 @@ class AppPreferencesRepository(private val context: Context) {
         val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
         val VAULT_AUTO_LOCK_SEC = intPreferencesKey("vault_auto_lock_seconds")
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
+        val CUSTOM_PRIMARY_ARGB = longPreferencesKey("custom_primary_argb")
+        val CUSTOM_SECONDARY_ARGB = longPreferencesKey("custom_secondary_argb")
+        val GLASS_BLUR_INTENSITY = floatPreferencesKey("glass_blur_intensity")
+        val CORNER_STYLE = stringPreferencesKey("corner_style")
+        val ANIMATION_STYLE = stringPreferencesKey("animation_style")
+        val GITHUB_UPDATE_REPO_URL = stringPreferencesKey("github_update_repo_url")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.bladerunnerPrefsDataStore.data.map { prefs ->
@@ -298,6 +329,11 @@ class AppPreferencesRepository(private val context: Context) {
             themeMode = resolvedThemeMode,
             appearanceMode = resolvedAppearance,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: true,
+            customPrimaryArgb = prefs[Keys.CUSTOM_PRIMARY_ARGB] ?: 0L,
+            customSecondaryArgb = prefs[Keys.CUSTOM_SECONDARY_ARGB] ?: 0L,
+            glassBlurIntensity = (prefs[Keys.GLASS_BLUR_INTENSITY] ?: 0.72f).coerceIn(0f, 1f),
+            cornerStyle = CornerStyle.fromKey(prefs[Keys.CORNER_STYLE]),
+            animationStyle = AnimationStyle.fromKey(prefs[Keys.ANIMATION_STYLE]),
             appMode = resolvedAppMode,
             viewMode = prefs[Keys.VIEW_MODE]
                 ?.let { name -> ViewMode.entries.firstOrNull { it.name == name } }
@@ -356,7 +392,8 @@ class AppPreferencesRepository(private val context: Context) {
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH] ?: "",
             vaultPinSalt = prefs[Keys.VAULT_PIN_SALT] ?: "",
             vaultAutoLockSeconds = (prefs[Keys.VAULT_AUTO_LOCK_SEC] ?: 60).coerceIn(0, 600),
-            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false
+            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false,
+            githubUpdateRepoUrl = prefs[Keys.GITHUB_UPDATE_REPO_URL].orEmpty()
         )
     }
 
@@ -377,6 +414,37 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun setDynamicColorEnabled(enabled: Boolean) {
         startupPrefs.edit().putBoolean(StartupPreferencesCodec.KEY_DYNAMIC_COLOR, enabled).apply()
         context.bladerunnerPrefsDataStore.edit { it[Keys.DYNAMIC_COLOR_ENABLED] = enabled }
+    }
+
+    suspend fun setCustomThemeColors(primaryArgb: Long, secondaryArgb: Long) {
+        startupPrefs.edit()
+            .putLong(StartupPreferencesCodec.KEY_CUSTOM_PRIMARY_ARGB, primaryArgb)
+            .putLong(StartupPreferencesCodec.KEY_CUSTOM_SECONDARY_ARGB, secondaryArgb)
+            .apply()
+        context.bladerunnerPrefsDataStore.edit {
+            it[Keys.CUSTOM_PRIMARY_ARGB] = primaryArgb
+            it[Keys.CUSTOM_SECONDARY_ARGB] = secondaryArgb
+        }
+    }
+
+    suspend fun setGlassBlurIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        startupPrefs.edit().putFloat(StartupPreferencesCodec.KEY_GLASS_BLUR_INTENSITY, clamped).apply()
+        context.bladerunnerPrefsDataStore.edit { it[Keys.GLASS_BLUR_INTENSITY] = clamped }
+    }
+
+    suspend fun setCornerStyle(style: CornerStyle) {
+        startupPrefs.edit().putString(StartupPreferencesCodec.KEY_CORNER_STYLE, style.storageKey).apply()
+        context.bladerunnerPrefsDataStore.edit { it[Keys.CORNER_STYLE] = style.storageKey }
+    }
+
+    suspend fun setAnimationStyle(style: AnimationStyle) {
+        startupPrefs.edit().putString(StartupPreferencesCodec.KEY_ANIMATION_STYLE, style.storageKey).apply()
+        context.bladerunnerPrefsDataStore.edit { it[Keys.ANIMATION_STYLE] = style.storageKey }
+    }
+
+    suspend fun setGithubUpdateRepoUrl(url: String) {
+        context.bladerunnerPrefsDataStore.edit { it[Keys.GITHUB_UPDATE_REPO_URL] = url.trim() }
     }
 
     suspend fun setAppMode(mode: AppMode) {

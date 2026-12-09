@@ -37,6 +37,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
+import com.example.BuildConfig
+import com.example.data.analysis.PdfAndApkInspector
 import com.example.data.AppMode
 import com.example.data.CsvDelimiterMode
 import com.example.data.DecoderPreference
@@ -48,17 +60,50 @@ import com.example.data.ViewMode
 import com.example.data.compat.PlatformCompatSnapshot
 import com.example.data.transfer.ConflictPolicy
 import com.example.ui.components.tvFocusOutline
+import com.example.ui.theme.AnimationStyle
 import com.example.ui.theme.AppearanceMode
+import com.example.ui.theme.CornerStyle
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.LocalCyberGlass
 import com.example.ui.theme.TelemetryMonoSmall
 import com.example.ui.theme.ThemeMode
 import java.util.Locale
 
+/**
+ * Pure-Kotlin helper normalizing GitHub repository slugs (`owner/repo`) or URLs into a safe
+ * HTTPS Releases link (100% offline-compliant: launched in user's browser via ACTION_VIEW).
+ */
+object GithubReleaseLinkHelper {
+    const val DEFAULT_RELEASES_HOME = "https://github.com"
+
+    fun normalizeReleasesUrl(rawInput: String): String {
+        val trimmed = rawInput.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return DEFAULT_RELEASES_HOME
+        val withScheme = when {
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.removePrefix("http://").removePrefix("HTTP://")
+            trimmed.startsWith("github.com/", ignoreCase = true) -> "https://$trimmed"
+            trimmed.contains("/") && !trimmed.contains(" ") -> "https://github.com/$trimmed"
+            else -> return DEFAULT_RELEASES_HOME
+        }
+        return if (withScheme.endsWith("/releases", ignoreCase = true) || withScheme.contains("/releases/", ignoreCase = true)) {
+            withScheme
+        } else {
+            "$withScheme/releases"
+        }
+    }
+}
+
 data class SuperSettingsCallbacks(
     val onSelectAppearanceMode: (AppearanceMode) -> Unit,
     val onSelectThemeMode: (ThemeMode) -> Unit,
     val onToggleDynamicColor: (Boolean) -> Unit,
+    val onSelectCustomColors: (Long, Long) -> Unit = { _, _ -> },
+    val onChangeGlassBlurIntensity: (Float) -> Unit = {},
+    val onSelectCornerStyle: (CornerStyle) -> Unit = {},
+    val onSelectAnimationStyle: (AnimationStyle) -> Unit = {},
+    val onResetCustomTheme: () -> Unit = {},
+    val onSaveGithubRepoUrl: (String) -> Unit = {},
     val onSelectAppMode: (AppMode) -> Unit,
     val onSelectViewMode: (ViewMode) -> Unit,
     val onSelectGridColumns: (Int) -> Unit,
@@ -155,9 +200,9 @@ fun SuperSettingsScreen(
         }
 
         // 1. GENERAL & UI
-        if (matches("general", "ui", "theme", "dark", "light", "dynamic", "material", "grid", "list", "density", "hidden", "cache", "mode", "simple", "advanced")) {
+        if (matches("general", "ui", "theme", "custom", "blur", "glass", "animation", "corner", "accent", "color", "dark", "light", "dynamic", "material", "grid", "list", "density", "hidden", "cache", "mode", "simple", "advanced")) {
             item(key = "section_general_ui") {
-                SettingsSectionCard(title = "1. General & UI", subtitle = "Theme, layout density, grid columns & cache") {
+                SettingsSectionCard(title = "1. General & UI • Theme Studio", subtitle = "Custom accents, glass blur, animation speed & density") {
                     Text("APPEARANCE MODE", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AppearanceMode.entries.forEach { mode ->
@@ -194,6 +239,19 @@ fun SuperSettingsScreen(
                         onCheckedChange = callbacks.onToggleDynamicColor,
                         testTag = "hub_dynamic_color_switch"
                     )
+
+                    HorizontalDivider(color = glass.hairlineBorder)
+
+                    CustomThemeStudioSection(
+                        preferences = preferences,
+                        onSelectCustomColors = callbacks.onSelectCustomColors,
+                        onChangeGlassBlurIntensity = callbacks.onChangeGlassBlurIntensity,
+                        onSelectCornerStyle = callbacks.onSelectCornerStyle,
+                        onSelectAnimationStyle = callbacks.onSelectAnimationStyle,
+                        onResetCustomTheme = callbacks.onResetCustomTheme
+                    )
+
+                    HorizontalDivider(color = glass.hairlineBorder)
 
                     Text("WORKSPACE MODE", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -593,6 +651,109 @@ fun SuperSettingsScreen(
             }
         }
 
+        // 6. APP VERSION & DIRECT GITHUB RELEASES UPDATE HUB
+        if (matches("update", "github", "version", "release", "apk", "install", "build", "about", "upgrade", "sha", "signature", "abi")) {
+            item(key = "section_version_github_updates") {
+                val context = LocalContext.current
+                var repoDraft by remember(preferences.githubUpdateRepoUrl) {
+                    mutableStateOf(preferences.githubUpdateRepoUrl)
+                }
+                val primaryAbi = remember { Build.SUPPORTED_ABIS.firstOrNull() ?: "universal" }
+                val signingSha256 = remember(context) { readAppSigningSha256(context) }
+                SettingsSectionCard(
+                    title = "6. Version & GitHub Releases Hub",
+                    subtitle = "App build telemetry, signing key SHA-256 & direct GitHub Releases link"
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "INSTALLED BUILD • v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
+                                style = TelemetryMonoSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Package: ${BuildConfig.APPLICATION_ID} • ABI: $primaryAbi",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                text = "Device: ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+                                style = TelemetryMonoSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (signingSha256 != null) {
+                                Text(
+                                    text = "Signing SHA-256 (tap to copy): ${signingSha256.take(29)}…",
+                                    style = TelemetryMonoSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clickable {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("App Signing SHA-256", signingSha256))
+                                            Toast.makeText(context, "Copied Signing SHA-256", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(top = 2.dp)
+                                        .testTag("settings_copy_signing_sha256")
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = repoDraft,
+                        onValueChange = { repoDraft = it },
+                        label = { Text("GitHub Repository (owner/repo or URL)") },
+                        placeholder = { Text("e.g. your-username/bladerunner-otg") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_github_repo_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { callbacks.onSaveGithubRepoUrl(repoDraft) },
+                            modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("settings_save_github_repo_btn")
+                        ) {
+                            Text("Save Repo")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                val targetUrl = GithubReleaseLinkHelper.normalizeReleasesUrl(repoDraft)
+                                if (repoDraft.isNotBlank() && repoDraft != preferences.githubUpdateRepoUrl) {
+                                    callbacks.onSaveGithubRepoUrl(repoDraft)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, targetUrl.toUri()))
+                                }.onFailure {
+                                    Toast.makeText(context, "No browser found to open $targetUrl", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1.2f).height(48.dp).tvFocusOutline().testTag("settings_open_github_releases_btn")
+                        ) {
+                            Text("Check Releases")
+                        }
+                    }
+
+                    Text(
+                        text = "Tip: App stays 100% offline (zero internet permission) by opening GitHub Releases directly in your browser. If Android Package Installer auto-cancels over an older v0.7.5 build signed with a different keystore, uninstall the old v0.7.5 once and install v${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         item(key = "settings_bottom_spacer") {
             Spacer(Modifier.height(12.dp))
         }
@@ -666,3 +827,18 @@ private fun SettingsToggleRow(
         )
     }
 }
+
+@Suppress("DEPRECATION")
+private fun readAppSigningSha256(context: Context): String? = runCatching {
+    val pm = context.packageManager
+    val pkg = context.packageName
+    val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signers = info.signingInfo?.apkContentsSigners ?: info.signingInfo?.signingCertificateHistory
+        signers?.firstOrNull()?.toByteArray()
+    } else {
+        val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+        info.signatures?.firstOrNull()?.toByteArray()
+    }
+    certBytes?.let { PdfAndApkInspector.formatSha256Fingerprint(it) }
+}.getOrNull()

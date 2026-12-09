@@ -67,6 +67,8 @@ fun CleanAndToolsScreen(
     onPickApksToPackXapk: () -> Unit = {},
     onPickXapkToExtractApks: () -> Unit = {},
     onBrowseApks: () -> Unit = {},
+    onPickFileToVerifyHash: () -> Unit = {},
+    onOpenPermissionsCenter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val trashTotalBytes = trashItems.sumOf { it.sizeBytes }
@@ -322,6 +324,23 @@ fun CleanAndToolsScreen(
                         modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_recursive_search_btn")
                     ) {
                         Text("Deep Search")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onPickFileToVerifyHash,
+                        modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_verify_hash_btn")
+                    ) {
+                        Text("Verify Hash")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenPermissionsCenter,
+                        modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_permissions_btn")
+                    ) {
+                        Text("Permissions")
                     }
                 }
                 OutlinedButton(

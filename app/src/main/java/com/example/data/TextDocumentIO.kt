@@ -54,7 +54,7 @@ class TextDocumentIO(
     suspend fun readText(
         uri: Uri,
         encoding: TextEncoding = TextEncoding.UTF_8,
-        maxBytes: Int = 2 * 1024 * 1024
+        maxBytes: Int = 8 * 1024 * 1024
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val stream = openCustomInputStream?.invoke(uri) ?: if (uri.scheme == "file") {
@@ -66,6 +66,7 @@ class TextDocumentIO(
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             var total = 0
+            var hasMoreBytes = false
             BufferedInputStream(stream, 16 * 1024).use { bis ->
                 while (total < maxBytes) {
                     coroutineContext.ensureActive()
@@ -75,8 +76,17 @@ class TextDocumentIO(
                     out.write(buf, 0, read)
                     total += read
                 }
+                if (total >= maxBytes && bis.read() != -1) {
+                    hasMoreBytes = true
+                }
             }
-            Result.success(String(out.toByteArray(), encoding.charset))
+            val decoded = String(out.toByteArray(), encoding.charset)
+            val resultText = if (hasMoreBytes) {
+                "$decoded\n\n--- [Showing first ${maxBytes / (1024 * 1024)} MB safely to protect phone memory] ---"
+            } else {
+                decoded
+            }
+            Result.success(resultText)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {

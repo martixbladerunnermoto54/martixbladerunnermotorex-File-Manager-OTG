@@ -62,7 +62,7 @@ sealed interface ParsedOfficeDocument {
  */
 object OfficeDocumentParser {
 
-    private const val MAX_ZIP_ENTRY_BYTES = 12 * 1024 * 1024 // 12 MB per XML entry guard
+    private const val MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024 // 64 MB per XML entry guard
 
     fun parseOfficeBytes(fileName: String, bytes: ByteArray): Result<ParsedOfficeDocument> = runCatching {
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)

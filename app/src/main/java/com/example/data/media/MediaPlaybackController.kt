@@ -43,6 +43,9 @@ enum class VideoAspectMode(val label: String) {
     FILL("Crop to Fill"),
     ORIGINAL_100("Original (1:1)"),
     CENTERED("Centered"),
+    RATIO_16_9("16:9"),
+    RATIO_4_3("4:3"),
+    RATIO_21_9("21:9"),
     STRETCH("Stretch")
 }
 
@@ -104,6 +107,78 @@ object VideoViewportMath {
         (positionMs + offsetMs).coerceAtLeast(0L)
 }
 
+/**
+ * Pure-Kotlin A-B Loop state machine & boundary check (100% JVM unit-testable).
+ */
+object AbLoopMath {
+    fun shouldLoopBack(positionMs: Long, loopStartMs: Long?, loopEndMs: Long?): Boolean {
+        if (loopStartMs == null || loopEndMs == null) return false
+        if (loopEndMs <= loopStartMs + 250L) return false
+        return positionMs >= loopEndMs
+    }
+
+    /** Cycles: (null, null) -> (pos, null) -> (A, pos) -> (null, null). */
+    fun nextState(currentPosMs: Long, startMs: Long?, endMs: Long?): Pair<Long?, Long?> = when {
+        startMs == null -> currentPosMs.coerceAtLeast(0L) to null
+        endMs == null -> {
+            if (currentPosMs > startMs + 300L) startMs to currentPosMs
+            else currentPosMs.coerceAtLeast(0L) to null
+        }
+        else -> null to null
+    }
+}
+
+@Immutable
+data class SyncedLyricLine(
+    val timestampMs: Long,
+    val text: String
+)
+
+/**
+ * Pure-Kotlin .LRC synced lyrics parser & active line lookup (100% JVM unit-testable).
+ */
+object LrcLyricsParser {
+    private val TIMESTAMP_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+
+    fun parse(raw: String): List<SyncedLyricLine> {
+        if (raw.isBlank()) return emptyList()
+        val parsed = mutableListOf<SyncedLyricLine>()
+        raw.lineSequence().forEach { line ->
+            val matches = TIMESTAMP_REGEX.findAll(line).toList()
+            if (matches.isEmpty()) return@forEach
+            val text = line.replace(TIMESTAMP_REGEX, "").trim()
+            if (text.isEmpty()) return@forEach
+            matches.forEach { m ->
+                val mins = m.groupValues[1].toLongOrNull() ?: return@forEach
+                val secs = m.groupValues[2].toLongOrNull() ?: return@forEach
+                val fracRaw = m.groupValues[3]
+                val millis = when (fracRaw.length) {
+                    0 -> 0L
+                    1 -> (fracRaw.toLongOrNull() ?: 0L) * 100L
+                    2 -> (fracRaw.toLongOrNull() ?: 0L) * 10L
+                    else -> fracRaw.take(3).toLongOrNull() ?: 0L
+                }
+                val tsMs = (mins * 60_000L) + (secs * 1000L) + millis
+                parsed.add(SyncedLyricLine(timestampMs = tsMs, text = text))
+            }
+        }
+        return parsed.sortedBy { it.timestampMs }
+    }
+
+    fun activeLineIndex(lines: List<SyncedLyricLine>, positionMs: Long): Int {
+        if (lines.isEmpty()) return -1
+        var active = -1
+        for (i in lines.indices) {
+            if (lines[i].timestampMs <= positionMs) {
+                active = i
+            } else {
+                break
+            }
+        }
+        return active
+    }
+}
+
 @Immutable
 data class MediaPlaybackUiState(
     // Active Video Session (Media3 ExoPlayer)
@@ -136,22 +211,34 @@ data class MediaPlaybackUiState(
     val subtitleLabel: String? = null,
     val subtitleSyncOffsetMs: Long = 0L,
     val subtitleSizeMultiplier: Float = 1.0f,
+    val videoLoopStartMs: Long? = null,
+    val videoLoopEndMs: Long? = null,
+    val videoMirrored: Boolean = false,
+    val videoNightFilter: Boolean = false,
+    val videoVolumeBoostPercent: Int = 100,
     val videoErrorMessage: String? = null,
 
-    // Active Audio Session + Persistent Mini-Player + Media3 MediaSession
+    // Active Audio Session + Persistent Mini-Player + Media3 MediaSession + 3 Multi-Queue Slots
     val isFullAudioPlayerOpen: Boolean = false,
     val isEqualizerSheetOpen: Boolean = false,
+    val activeAudioQueueSlot: Int = 0,
+    val audioQueueSlotCounts: List<Int> = listOf(0, 0, 0),
     val audioQueue: List<UnifiedNode> = emptyList(),
     val audioQueueIndex: Int = -1,
     val activeAudioTitle: String = "",
     val activeAudioArtist: String = "",
     val activeAudioAlbum: String = "",
+    val activeAudioBitrateKbps: Int? = null,
+    val activeAudioLyrics: String = "",
+    val syncedLyrics: List<SyncedLyricLine> = emptyList(),
     val activeAudioArt: Bitmap? = null,
     val isAudioPlaying: Boolean = false,
     val audioPositionMs: Long = 0L,
     val audioDurationMs: Long = 0L,
     val audioSpeed: Float = 1.0f,
     val audioPitch: Float = 1.0f,
+    val audioLoopStartMs: Long? = null,
+    val audioLoopEndMs: Long? = null,
     val shuffleEnabled: Boolean = false,
     val repeatMode: AudioRepeatMode = AudioRepeatMode.OFF,
     val sleepTimerRemainingSec: Int = 0,
@@ -195,8 +282,17 @@ class MediaPlaybackController(
     private var videoTextureView: TextureView? = null
     private var videoProgressJob: Job? = null
     private var videoSleepTimerJob: Job? = null
+    private var videoLoudnessEnhancer: LoudnessEnhancer? = null
     private var currentVideoTracks: Tracks = Tracks.EMPTY
     private var lastEmbeddedCueText: String = ""
+
+    private data class SavedAudioQueueSlot(
+        val queue: List<UnifiedNode> = emptyList(),
+        val index: Int = -1,
+        val positionMs: Long = 0L
+    )
+
+    private val audioQueueSlots = Array(3) { SavedAudioQueueSlot() }
 
     private var audioPlayer: ExoPlayer? = null
     private var audioProgressJob: Job? = null
@@ -225,8 +321,19 @@ class MediaPlaybackController(
                     videoDurationMs = dur
                 )
             }
-            if (playbackState == Player.STATE_ENDED) {
+            if (playbackState == Player.STATE_READY) {
+                val sid = player?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0 && _state.value.videoVolumeBoostPercent > 100) {
+                    applyVideoLoudnessGain(sid, _state.value.videoVolumeBoostPercent)
+                }
+            } else if (playbackState == Player.STATE_ENDED) {
                 handleVideoEnded()
+            }
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0 && _state.value.videoVolumeBoostPercent > 100) {
+                applyVideoLoudnessGain(audioSessionId, _state.value.videoVolumeBoostPercent)
             }
         }
 
@@ -420,6 +527,8 @@ class MediaPlaybackController(
                 selectedVideoAudioTrackIndex = -1,
                 embeddedSubtitleTracks = emptyList(),
                 selectedEmbeddedSubtitleGroup = -1,
+                videoLoopStartMs = null,
+                videoLoopEndMs = null,
                 videoErrorMessage = null
             )
         }
@@ -620,6 +729,59 @@ class MediaPlaybackController(
             VideoRepeatMode.REPEAT_ONE -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
+    }
+
+    fun toggleVideoAbLoop() {
+        val cur = _state.value
+        val (nextA, nextB) = AbLoopMath.nextState(cur.videoPositionMs, cur.videoLoopStartMs, cur.videoLoopEndMs)
+        _state.update { it.copy(videoLoopStartMs = nextA, videoLoopEndMs = nextB) }
+    }
+
+    fun clearVideoAbLoop() {
+        _state.update { it.copy(videoLoopStartMs = null, videoLoopEndMs = null) }
+    }
+
+    fun toggleVideoMirror() {
+        _state.update { it.copy(videoMirrored = !it.videoMirrored) }
+    }
+
+    fun toggleVideoNightFilter() {
+        _state.update { it.copy(videoNightFilter = !it.videoNightFilter) }
+    }
+
+    fun setVideoVolumeBoostPercent(percent: Int) {
+        val clamped = percent.coerceIn(100, 200)
+        _state.update { it.copy(videoVolumeBoostPercent = clamped) }
+        val sid = runCatching { videoPlayer?.audioSessionId }.getOrNull() ?: C.AUDIO_SESSION_ID_UNSET
+        if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
+            applyVideoLoudnessGain(sid, clamped)
+        } else if (clamped <= 100) {
+            releaseVideoLoudnessEnhancer()
+        }
+    }
+
+    private fun applyVideoLoudnessGain(audioSessionId: Int, boostPercent: Int) {
+        val gainMb = ((boostPercent - 100) * 15).coerceIn(0, 1500)
+        if (gainMb <= 0) {
+            releaseVideoLoudnessEnhancer()
+            return
+        }
+        runCatching {
+            val enhancer = videoLoudnessEnhancer ?: LoudnessEnhancer(audioSessionId).also {
+                videoLoudnessEnhancer = it
+            }
+            enhancer.setTargetGain(gainMb)
+            enhancer.enabled = true
+        }
+    }
+
+    private fun releaseVideoLoudnessEnhancer() {
+        runCatching { videoLoudnessEnhancer?.release() }
+        videoLoudnessEnhancer = null
+    }
+
+    fun captureCurrentVideoFrame(): Bitmap? {
+        return runCatching { videoTextureView?.bitmap }.getOrNull()
     }
 
     fun setVideoSleepTimerMinutes(minutes: Int) {
@@ -838,7 +1000,14 @@ class MediaPlaybackController(
                         _state.update { it.copy(videoDurationMs = dur) }
                     }
                     if (player.isPlaying) {
-                        updateVideoPositionAndSubtitles(pos)
+                        val curState = _state.value
+                        if (AbLoopMath.shouldLoopBack(pos, curState.videoLoopStartMs, curState.videoLoopEndMs)) {
+                            val startTarget = curState.videoLoopStartMs ?: 0L
+                            runCatching { player.seekTo(startTarget) }
+                            updateVideoPositionAndSubtitles(startTarget)
+                        } else {
+                            updateVideoPositionAndSubtitles(pos)
+                        }
                     }
                 }
                 delay(200L)
@@ -849,6 +1018,7 @@ class MediaPlaybackController(
     private fun releaseVideoPlayerOnly() {
         videoProgressJob?.cancel()
         videoProgressJob = null
+        releaseVideoLoudnessEnhancer()
         videoPlayer?.let { p ->
             runCatching {
                 p.removeListener(videoPlayerListener)
@@ -863,6 +1033,63 @@ class MediaPlaybackController(
     // =========================================================================
     // AUDIO / MUSIC PLAYER ENGINE (MEDIA3 EXOPLAYER + MEDIASESSION SERVICE)
     // =========================================================================
+
+    private fun syncActiveSlotSnapshot(queue: List<UnifiedNode>, index: Int, positionMs: Long = _state.value.audioPositionMs) {
+        val slot = _state.value.activeAudioQueueSlot.coerceIn(0, audioQueueSlots.lastIndex)
+        audioQueueSlots[slot] = SavedAudioQueueSlot(queue = queue, index = index, positionMs = positionMs)
+        _state.update { it.copy(audioQueueSlotCounts = audioQueueSlots.map { s -> s.queue.size }) }
+    }
+
+    fun switchAudioQueueSlot(slotIndex: Int) {
+        val targetSlot = slotIndex.coerceIn(0, audioQueueSlots.lastIndex)
+        val cur = _state.value
+        val curSlot = cur.activeAudioQueueSlot.coerceIn(0, audioQueueSlots.lastIndex)
+        if (targetSlot == curSlot) return
+
+        // Persist active slot state before switching
+        audioQueueSlots[curSlot] = SavedAudioQueueSlot(
+            queue = cur.audioQueue,
+            index = cur.audioQueueIndex,
+            positionMs = cur.audioPositionMs
+        )
+
+        val target = audioQueueSlots[targetSlot]
+        val counts = audioQueueSlots.map { it.queue.size }
+        if (target.queue.isEmpty()) {
+            runCatching { audioPlayer?.pause() }
+            _state.update {
+                it.copy(
+                    activeAudioQueueSlot = targetSlot,
+                    audioQueueSlotCounts = counts,
+                    audioQueue = emptyList(),
+                    audioQueueIndex = -1,
+                    isAudioPlaying = false,
+                    audioPositionMs = 0L,
+                    audioDurationMs = 0L,
+                    activeAudioTitle = "",
+                    activeAudioArtist = "",
+                    activeAudioAlbum = "",
+                    activeAudioBitrateKbps = null,
+                    activeAudioLyrics = "",
+                    syncedLyrics = emptyList(),
+                    activeAudioArt = null,
+                    audioErrorMessage = null
+                )
+            }
+        } else {
+            val safeIndex = target.index.coerceIn(0, target.queue.lastIndex)
+            _state.update {
+                it.copy(
+                    activeAudioQueueSlot = targetSlot,
+                    audioQueueSlotCounts = counts,
+                    audioQueue = target.queue,
+                    audioQueueIndex = safeIndex,
+                    audioErrorMessage = null
+                )
+            }
+            playQueueTrackAt(safeIndex, initialSeekMs = target.positionMs)
+        }
+    }
 
     fun openAudioQueue(
         tracks: List<UnifiedNode>,
@@ -884,6 +1111,7 @@ class MediaPlaybackController(
                 audioErrorMessage = null
             )
         }
+        syncActiveSlotSnapshot(tracks, safeIndex, initialSeekMs)
         playQueueTrackAt(safeIndex, initialSeekMs = initialSeekMs)
     }
 
@@ -897,6 +1125,7 @@ class MediaPlaybackController(
         val insertIndex = (current.audioQueueIndex + 1).coerceIn(0, mutable.size)
         mutable.add(insertIndex, track)
         _state.update { it.copy(audioQueue = mutable) }
+        syncActiveSlotSnapshot(mutable, current.audioQueueIndex)
     }
 
     fun enqueueAppend(tracks: List<UnifiedNode>) {
@@ -906,7 +1135,9 @@ class MediaPlaybackController(
             openAudioQueue(tracks, startIndex = 0, openFullPlayer = false)
             return
         }
-        _state.update { it.copy(audioQueue = it.audioQueue + tracks) }
+        val merged = current.audioQueue + tracks
+        _state.update { it.copy(audioQueue = merged) }
+        syncActiveSlotSnapshot(merged, current.audioQueueIndex)
     }
 
     fun playQueueTrackAt(index: Int, initialSeekMs: Long = 0L) {
@@ -931,7 +1162,12 @@ class MediaPlaybackController(
                 activeAudioTitle = fallbackTitle,
                 activeAudioArtist = node.nodeSource.label,
                 activeAudioAlbum = "",
+                activeAudioBitrateKbps = null,
+                activeAudioLyrics = "",
+                syncedLyrics = emptyList(),
                 activeAudioArt = null,
+                audioLoopStartMs = null,
+                audioLoopEndMs = null,
                 audioPositionMs = initialSeekMs.coerceAtLeast(0L),
                 audioDurationMs = 0L,
                 audioErrorMessage = null
@@ -1000,11 +1236,17 @@ class MediaPlaybackController(
                 val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                     ?.takeIf { it.isNotBlank() }
                     .orEmpty()
+                val bitrateKbps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                    ?.toIntOrNull()
+                    ?.takeIf { it > 0 }
+                    ?.div(1000)
                 val artBytes = retriever.embeddedPicture
                 val bitmap = artBytes?.let { bytes ->
                     val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 }
+                val lyrics = discoverSiblingLyricsText(node)
+                val parsedSyncedLyrics = LrcLyricsParser.parse(lyrics)
                 withContext(Dispatchers.Main) {
                     if (_state.value.activeAudioNode?.uriString == node.uriString) {
                         _state.update {
@@ -1012,6 +1254,9 @@ class MediaPlaybackController(
                                 activeAudioTitle = title,
                                 activeAudioArtist = artist,
                                 activeAudioAlbum = album,
+                                activeAudioBitrateKbps = bitrateKbps,
+                                activeAudioLyrics = lyrics,
+                                syncedLyrics = parsedSyncedLyrics,
                                 activeAudioArt = bitmap
                             )
                         }
@@ -1104,6 +1349,27 @@ class MediaPlaybackController(
         _state.update { it.copy(repeatMode = next) }
     }
 
+    fun toggleAudioAbLoop() {
+        val cur = _state.value
+        val (nextA, nextB) = AbLoopMath.nextState(cur.audioPositionMs, cur.audioLoopStartMs, cur.audioLoopEndMs)
+        _state.update { it.copy(audioLoopStartMs = nextA, audioLoopEndMs = nextB) }
+    }
+
+    private fun discoverSiblingLyricsText(node: UnifiedNode): String {
+        val rawPath = runCatching { android.net.Uri.Builder() }.let {
+            if (node.uriString.startsWith("file://")) node.uriString.removePrefix("file://") else null
+        } ?: return ""
+        val audioFile = java.io.File(rawPath)
+        val parent = audioFile.parentFile ?: return ""
+        val baseName = audioFile.nameWithoutExtension
+        val candidates = listOf(
+            java.io.File(parent, "$baseName.lrc"),
+            java.io.File(parent, "$baseName.txt")
+        )
+        val found = candidates.firstOrNull { it.exists() && it.isFile && it.length() in 1L..512_000L } ?: return ""
+        return runCatching { found.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+    }
+
     fun setAudioSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 4.0f)
         _state.update { it.copy(audioSpeed = clamped) }
@@ -1156,6 +1422,7 @@ class MediaPlaybackController(
             else -> current.audioQueueIndex
         }
         _state.update { it.copy(audioQueue = mutable, audioQueueIndex = newActiveIdx) }
+        syncActiveSlotSnapshot(mutable, newActiveIdx)
         if (index == current.audioQueueIndex) {
             playQueueTrackAt(newActiveIdx)
         }
@@ -1229,15 +1496,20 @@ class MediaPlaybackController(
             }
         }
         Media3SessionHost.stopServiceIfRunning(context)
+        val activeSlot = _state.value.activeAudioQueueSlot.coerceIn(0, audioQueueSlots.lastIndex)
+        audioQueueSlots[activeSlot] = SavedAudioQueueSlot()
+        val updatedCounts = audioQueueSlots.map { it.queue.size }
         _state.update {
             it.copy(
                 isFullAudioPlayerOpen = false,
                 isEqualizerSheetOpen = false,
                 audioQueue = emptyList(),
                 audioQueueIndex = -1,
+                audioQueueSlotCounts = updatedCounts,
                 isAudioPlaying = false,
                 audioPositionMs = 0L,
                 audioDurationMs = 0L,
+                syncedLyrics = emptyList(),
                 sleepTimerRemainingSec = 0,
                 audioErrorMessage = null
             )
@@ -1309,15 +1581,22 @@ class MediaPlaybackController(
                     if (playing) {
                         val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
                         val dur = runCatching { player.duration.takeIf { it != C.TIME_UNSET && it > 0L } }.getOrNull()
-                        _state.update {
-                            it.copy(
-                                audioPositionMs = pos,
-                                audioDurationMs = dur ?: it.audioDurationMs
-                            )
+                        val curState = _state.value
+                        if (AbLoopMath.shouldLoopBack(pos, curState.audioLoopStartMs, curState.audioLoopEndMs)) {
+                            val targetA = curState.audioLoopStartMs ?: 0L
+                            runCatching { player.seekTo(targetA) }
+                            _state.update { it.copy(audioPositionMs = targetA, audioDurationMs = dur ?: it.audioDurationMs) }
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    audioPositionMs = pos,
+                                    audioDurationMs = dur ?: it.audioDurationMs
+                                )
+                            }
                         }
                     }
                 }
-                delay(350L)
+                delay(250L)
             }
         }
     }

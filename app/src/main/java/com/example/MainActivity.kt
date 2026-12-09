@@ -142,7 +142,12 @@ class MainActivity : ComponentActivity() {
             BladeRunnerOtgTheme(
                 themeMode = prefs.themeMode,
                 appearanceMode = prefs.appearanceMode,
-                dynamicColorEnabled = prefs.dynamicColorEnabled
+                dynamicColorEnabled = prefs.dynamicColorEnabled,
+                customPrimaryArgb = prefs.customPrimaryArgb,
+                customSecondaryArgb = prefs.customSecondaryArgb,
+                glassBlurIntensity = prefs.glassBlurIntensity,
+                cornerStyle = prefs.cornerStyle,
+                animationStyle = prefs.animationStyle
             ) {
                 BladeRunnerOtgApp(
                     viewModel = fileManagerViewModel,
@@ -443,6 +448,16 @@ private fun BladeRunnerOtgApp(
     ) { uri ->
         if (uri != null) {
             viewModel.convertPickedXapkUriToApks(uri)
+        }
+    }
+
+    val pickHashVerifyFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val item = viewModel.resolveFileItemFromContentUri(uri)
+            viewModel.openInspector(item)
+            viewModel.computeInspectorHashes()
         }
     }
 
@@ -1092,6 +1107,8 @@ private fun BladeRunnerOtgApp(
                             onPickApksToPackXapk = { pickApksToXapkLauncher.launch(arrayOf("*/*")) },
                             onPickXapkToExtractApks = { pickXapkToApkLauncher.launch(arrayOf("*/*")) },
                             onBrowseApks = { viewModel.openBrowseCategory(BrowseCategoryKind.APKS) },
+                            onPickFileToVerifyHash = { pickHashVerifyFileLauncher.launch(arrayOf("*/*")) },
+                            onOpenPermissionsCenter = { showStorageAccessDialog = true },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
@@ -1156,6 +1173,12 @@ private fun BladeRunnerOtgApp(
                                     onSelectAppearanceMode = viewModel::setAppearanceMode,
                                     onSelectThemeMode = viewModel::setThemeMode,
                                     onToggleDynamicColor = superSuiteViewModel::setDynamicColorEnabled,
+                                    onSelectCustomColors = superSuiteViewModel::setCustomThemeColors,
+                                    onChangeGlassBlurIntensity = superSuiteViewModel::setGlassBlurIntensity,
+                                    onSelectCornerStyle = superSuiteViewModel::setCornerStyle,
+                                    onSelectAnimationStyle = superSuiteViewModel::setAnimationStyle,
+                                    onResetCustomTheme = superSuiteViewModel::resetCustomTheme,
+                                    onSaveGithubRepoUrl = superSuiteViewModel::setGithubUpdateRepoUrl,
                                     onSelectAppMode = viewModel::setAppMode,
                                     onSelectViewMode = superSuiteViewModel::setViewMode,
                                     onSelectGridColumns = superSuiteViewModel::setGridColumns,
@@ -1214,6 +1237,11 @@ private fun BladeRunnerOtgApp(
             onSelectAppMode = viewModel::setAppMode,
             onToggleShowHidden = viewModel::toggleShowHiddenFiles,
             onToggleVerifySha256 = viewModel::setVerifyTransfersSha256,
+            onSelectCustomColors = superSuiteViewModel::setCustomThemeColors,
+            onChangeGlassBlurIntensity = superSuiteViewModel::setGlassBlurIntensity,
+            onSelectCornerStyle = superSuiteViewModel::setCornerStyle,
+            onSelectAnimationStyle = superSuiteViewModel::setAnimationStyle,
+            onResetCustomTheme = superSuiteViewModel::resetCustomTheme,
             onOpenOtgHealthCheck = viewModel::openOtgHealthCheck,
             onExportDiagnosticReport = viewModel::exportDeviceDiagnosticReport,
             onDismiss = { showAppearanceSettingsSheet = false }
@@ -1453,7 +1481,7 @@ private fun BladeRunnerOtgApp(
         )
     }
 
-    if (mediaState.isFullAudioPlayerOpen && mediaState.hasActiveAudioSession) {
+    if (mediaState.isFullAudioPlayerOpen && (mediaState.hasActiveAudioSession || mediaState.audioQueueSlotCounts.any { it > 0 })) {
         UniversalAudioPlayerSheet(
             state = mediaState,
             onTogglePlayPause = superSuiteViewModel.mediaController::toggleAudioPlayPause,
@@ -1469,6 +1497,8 @@ private fun BladeRunnerOtgApp(
             onPlayQueueIndex = superSuiteViewModel.mediaController::playQueueTrackAt,
             onRemoveQueueIndex = superSuiteViewModel.mediaController::removeFromAudioQueue,
             onMoveQueueItem = superSuiteViewModel.mediaController::moveQueueItem,
+            onSwitchQueueSlot = superSuiteViewModel.mediaController::switchAudioQueueSlot,
+            onToggleAbLoop = superSuiteViewModel.mediaController::toggleAudioAbLoop,
             onStopAndClear = superSuiteViewModel.mediaController::stopAndClearAudio,
             onDismiss = { superSuiteViewModel.mediaController.setFullAudioPlayerOpen(false) }
         )
@@ -1527,6 +1557,11 @@ private fun BladeRunnerOtgApp(
             onResetSubtitleSync = superSuiteViewModel.mediaController::resetSubtitleSyncOffset,
             onChangeSubtitleSize = superSuiteViewModel.mediaController::setSubtitleSizeMultiplier,
             onClearSubtitles = superSuiteViewModel.mediaController::clearSubtitles,
+            onToggleAbLoop = superSuiteViewModel.mediaController::toggleVideoAbLoop,
+            onToggleMirror = superSuiteViewModel.mediaController::toggleVideoMirror,
+            onToggleNightFilter = superSuiteViewModel.mediaController::toggleVideoNightFilter,
+            onSelectVolumeBoostPercent = superSuiteViewModel.mediaController::setVideoVolumeBoostPercent,
+            onCaptureSnapshot = superSuiteViewModel::captureAndSaveVideoSnapshot,
             onOpenExternalFallback = { mediaState.activeVideoNode?.let(::openNodeExternally) },
             onClose = superSuiteViewModel.mediaController::closeVideoPlayer
         )

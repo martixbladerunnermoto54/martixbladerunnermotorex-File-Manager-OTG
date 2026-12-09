@@ -55,11 +55,60 @@ import com.example.data.TextEncoding
 import com.example.data.office.OfficeDocumentParser
 import com.example.ui.TextViewerState
 import com.example.ui.components.tvFocusOutline
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.ui.theme.TelemetryMonoSmall
+import java.nio.charset.Charset
 
 /**
- * Upgraded Pro Text, Code & CSV Viewer/Editor:
- * - Raw Text <-> Structured CSV Table View toggle
+ * Pure-Kotlin classic Hex + ASCII dump formatter (100% JVM unit-testable).
+ */
+object HexDumpFormatter {
+    fun format(
+        bytes: ByteArray,
+        maxBytes: Int = 64 * 1024,
+        bytesPerRow: Int = 16
+    ): List<String> {
+        if (bytes.isEmpty()) return listOf("00000000: (empty)")
+        val rowLen = bytesPerRow.coerceIn(8, 32)
+        val limit = bytes.size.coerceAtMost(maxBytes.coerceAtLeast(rowLen))
+        val rows = ArrayList<String>((limit / rowLen) + 2)
+        val hexPart = StringBuilder(rowLen * 3)
+        val asciiPart = StringBuilder(rowLen)
+        var offset = 0
+        while (offset < limit) {
+            hexPart.setLength(0)
+            asciiPart.setLength(0)
+            val end = (offset + rowLen).coerceAtMost(limit)
+            for (i in offset until offset + rowLen) {
+                if (i < end) {
+                    val b = bytes[i].toInt() and 0xFF
+                    hexPart.append("%02X ".format(b))
+                    asciiPart.append(if (b in 32..126) b.toChar() else '.')
+                } else {
+                    hexPart.append("   ")
+                    asciiPart.append(' ')
+                }
+            }
+            rows.add("%08X: %s| %s".format(offset, hexPart.toString(), asciiPart.toString()))
+            offset += rowLen
+        }
+        if (bytes.size > limit) {
+            rows.add("... truncated (showing $limit of ${bytes.size} bytes)")
+        }
+        return rows
+    }
+}
+
+private enum class TextEditorViewMode {
+    RAW,
+    CSV_TABLE,
+    MARKDOWN_PREVIEW,
+    HEX_DUMP
+}
+
+/**
+ * Upgraded Pro Text, Code, Markdown, Hex & CSV Viewer/Editor:
+ * - Raw Text <-> Structured CSV Table <-> Markdown Preview <-> Hex Dump Inspector
  * - Undo / Redo history stack
  * - Line count, word wrap toggle, encoding selector (UTF-8 / ISO-8859-1 / UTF-16)
  * - In-file search with match count
@@ -80,9 +129,17 @@ fun ProTextAndCsvEditorOverlay(
 
     val ext = state.item.extension.lowercase()
     val isCsvLike = ext == "csv" || ext == "tsv"
+    val isMarkdownLike = ext == "md" || ext == "markdown"
 
     var editedText by remember(state.item.uriString, state.content) { mutableStateOf(state.content) }
-    var isCsvTableMode by remember(state.item.uriString) { mutableStateOf(isCsvLike) }
+    var viewMode by remember(state.item.uriString) {
+        mutableStateOf(
+            when {
+                isCsvLike -> TextEditorViewMode.CSV_TABLE
+                else -> TextEditorViewMode.RAW
+            }
+        )
+    }
     var wordWrap by remember(defaultWordWrap) { mutableStateOf(defaultWordWrap) }
     var fontSizeSp by remember(defaultFontSizeSp) { mutableIntStateOf(defaultFontSizeSp.coerceIn(11, 22)) }
     var showSearch by remember { mutableStateOf(false) }
@@ -98,8 +155,20 @@ fun ProTextAndCsvEditorOverlay(
         val q = searchQuery.trim()
         if (q.isEmpty()) 0 else Regex.escape(q).toRegex(RegexOption.IGNORE_CASE).findAll(editedText).count()
     }
-    val csvRows = remember(editedText, isCsvTableMode, csvDelimiterMode) {
-        if (isCsvTableMode) OfficeDocumentParser.parseCsv(editedText, csvDelimiterMode) else emptyList()
+    val csvRows = remember(editedText, viewMode, csvDelimiterMode) {
+        if (viewMode == TextEditorViewMode.CSV_TABLE) OfficeDocumentParser.parseCsv(editedText, csvDelimiterMode) else emptyList()
+    }
+    val hexRows = remember(editedText, viewMode, state.encoding) {
+        if (viewMode == TextEditorViewMode.HEX_DUMP) {
+            val charset = when (state.encoding) {
+                TextEncoding.UTF_8 -> Charsets.UTF_8
+                TextEncoding.ISO_8859_1 -> Charsets.ISO_8859_1
+                TextEncoding.UTF_16 -> Charset.forName("UTF-16")
+            }
+            HexDumpFormatter.format(editedText.toByteArray(charset))
+        } else {
+            emptyList()
+        }
     }
 
     fun applyTextEdit(newText: String) {
@@ -172,12 +241,32 @@ fun ProTextAndCsvEditorOverlay(
             ) {
                 if (isCsvLike || editedText.contains(',')) {
                     FilterChip(
-                        selected = isCsvTableMode,
-                        onClick = { isCsvTableMode = !isCsvTableMode },
-                        label = { Text(if (isCsvTableMode) "CSV Table" else "Raw Text") },
+                        selected = viewMode == TextEditorViewMode.CSV_TABLE,
+                        onClick = {
+                            viewMode = if (viewMode == TextEditorViewMode.CSV_TABLE) TextEditorViewMode.RAW else TextEditorViewMode.CSV_TABLE
+                        },
+                        label = { Text("CSV Table") },
                         modifier = Modifier.tvFocusOutline().testTag("editor_csv_toggle_chip")
                     )
                 }
+                if (isMarkdownLike) {
+                    FilterChip(
+                        selected = viewMode == TextEditorViewMode.MARKDOWN_PREVIEW,
+                        onClick = {
+                            viewMode = if (viewMode == TextEditorViewMode.MARKDOWN_PREVIEW) TextEditorViewMode.RAW else TextEditorViewMode.MARKDOWN_PREVIEW
+                        },
+                        label = { Text("Markdown") },
+                        modifier = Modifier.tvFocusOutline().testTag("editor_markdown_toggle_chip")
+                    )
+                }
+                FilterChip(
+                    selected = viewMode == TextEditorViewMode.HEX_DUMP,
+                    onClick = {
+                        viewMode = if (viewMode == TextEditorViewMode.HEX_DUMP) TextEditorViewMode.RAW else TextEditorViewMode.HEX_DUMP
+                    },
+                    label = { Text("Hex View") },
+                    modifier = Modifier.tvFocusOutline().testTag("editor_hex_toggle_chip")
+                )
                 OutlinedButton(
                     onClick = {
                         if (undoStack.isNotEmpty()) {
@@ -258,7 +347,7 @@ fun ProTextAndCsvEditorOverlay(
                     }
                 }
 
-                isCsvTableMode -> {
+                viewMode == TextEditorViewMode.CSV_TABLE -> {
                     val q = searchQuery.trim()
                     val filteredRows = remember(csvRows, q) {
                         if (q.isEmpty()) csvRows
@@ -296,6 +385,132 @@ fun ProTextAndCsvEditorOverlay(
                                             .width(136.dp)
                                             .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
                                             .padding(8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                viewMode == TextEditorViewMode.HEX_DUMP -> {
+                    val q = searchQuery.trim()
+                    val visibleHex = remember(hexRows, q) {
+                        if (q.isEmpty()) hexRows else hexRows.filter { it.contains(q, ignoreCase = true) }
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("pro_editor_hex_list"),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        itemsIndexed(visibleHex, key = { idx, _ -> "hex_$idx" }) { _, row ->
+                            Text(
+                                text = row,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = (fontSizeSp - 2).coerceAtLeast(10).sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                viewMode == TextEditorViewMode.MARKDOWN_PREVIEW -> {
+                    val lines = remember(editedText) { editedText.lines() }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("pro_editor_markdown_list"),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        var inCodeBlock = false
+                        val blocks = mutableListOf<Pair<String, String>>()
+                        val codeAcc = StringBuilder()
+                        lines.forEach { line ->
+                            val trimmed = line.trim()
+                            if (trimmed.startsWith("```")) {
+                                if (inCodeBlock) {
+                                    blocks.add("code" to codeAcc.toString().trimEnd())
+                                    codeAcc.setLength(0)
+                                    inCodeBlock = false
+                                } else {
+                                    inCodeBlock = true
+                                }
+                            } else if (inCodeBlock) {
+                                codeAcc.appendLine(line)
+                            } else if (trimmed.isNotEmpty()) {
+                                blocks.add("line" to line)
+                            }
+                        }
+                        if (codeAcc.isNotEmpty()) {
+                            blocks.add("code" to codeAcc.toString().trimEnd())
+                        }
+                        itemsIndexed(blocks, key = { idx, _ -> "md_$idx" }) { _, (kind, content) ->
+                            if (kind == "code") {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = content,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = (fontSizeSp - 1).coerceAtLeast(11).sp,
+                                        modifier = Modifier
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(12.dp)
+                                    )
+                                }
+                            } else {
+                                val trimmed = content.trimStart()
+                                when {
+                                    trimmed.startsWith("### ") -> Text(
+                                        text = trimmed.removePrefix("### "),
+                                        fontSize = (fontSizeSp + 3).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    trimmed.startsWith("## ") -> Text(
+                                        text = trimmed.removePrefix("## "),
+                                        fontSize = (fontSizeSp + 5).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    trimmed.startsWith("# ") -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = trimmed.removePrefix("# "),
+                                                fontSize = (fontSizeSp + 8).sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            HorizontalDivider()
+                                        }
+                                    }
+                                    trimmed.startsWith("- ") || trimmed.startsWith("* ") -> Text(
+                                        text = "• ${trimmed.drop(2)}",
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp + 6).sp,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                    trimmed.startsWith("> ") -> Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = trimmed.removePrefix("> "),
+                                            fontSize = fontSizeSp.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                    else -> Text(
+                                        text = content,
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp + 6).sp
                                     )
                                 }
                             }

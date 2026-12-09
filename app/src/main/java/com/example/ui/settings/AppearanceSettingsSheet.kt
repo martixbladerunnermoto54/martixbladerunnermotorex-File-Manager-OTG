@@ -58,6 +58,11 @@ fun AppearanceSettingsSheet(
     onSelectAppMode: (AppMode) -> Unit,
     onToggleShowHidden: () -> Unit,
     onToggleVerifySha256: (Boolean) -> Unit,
+    onSelectCustomColors: (Long, Long) -> Unit = { _, _ -> },
+    onChangeGlassBlurIntensity: (Float) -> Unit = {},
+    onSelectCornerStyle: (com.example.ui.theme.CornerStyle) -> Unit = {},
+    onSelectAnimationStyle: (com.example.ui.theme.AnimationStyle) -> Unit = {},
+    onResetCustomTheme: () -> Unit = {},
     onOpenOtgHealthCheck: () -> Unit = {},
     onExportDiagnosticReport: () -> Unit = {},
     onDismiss: () -> Unit
@@ -84,9 +89,9 @@ fun AppearanceSettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Appearance & Workspace", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Appearance & Theme Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Theme, Light/Dark mode & power-user density",
+                        text = "Custom accents, glass blur, animation speed & mode",
                         style = TelemetryMonoSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -127,6 +132,18 @@ fun AppearanceSettingsSheet(
                     )
                 }
             }
+
+            HorizontalDivider(color = glass.hairlineBorder)
+
+            // 2B. Custom Theme Creator, Blur & Animation Effect Controller
+            CustomThemeStudioSection(
+                preferences = preferences,
+                onSelectCustomColors = onSelectCustomColors,
+                onChangeGlassBlurIntensity = onChangeGlassBlurIntensity,
+                onSelectCornerStyle = onSelectCornerStyle,
+                onSelectAnimationStyle = onSelectAnimationStyle,
+                onResetCustomTheme = onResetCustomTheme
+            )
 
             HorizontalDivider(color = glass.hairlineBorder)
 

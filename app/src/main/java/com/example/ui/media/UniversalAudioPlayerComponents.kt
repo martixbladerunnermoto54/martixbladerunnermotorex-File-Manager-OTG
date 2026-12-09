@@ -35,6 +35,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.EqualizerPreset
+import com.example.data.media.LrcLyricsParser
 import com.example.data.media.MediaPlaybackUiState
 import com.example.data.media.formatMediaDuration
 import com.example.ui.components.tvFocusOutline
@@ -176,10 +181,13 @@ fun UniversalAudioPlayerSheet(
     onPlayQueueIndex: (Int) -> Unit,
     onRemoveQueueIndex: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
+    onSwitchQueueSlot: (Int) -> Unit = {},
+    onToggleAbLoop: () -> Unit = {},
     onStopAndClear: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showLyrics by remember(state.activeAudioNode?.uriString) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -261,6 +269,19 @@ fun UniversalAudioPlayerSheet(
                                 maxLines = 1
                             )
                         }
+                        val codecBadge = listOfNotNull(
+                            state.activeAudioNode?.extension?.uppercase()?.takeIf { it.isNotBlank() },
+                            state.activeAudioBitrateKbps?.let { "$it kbps" },
+                            state.activeAudioNode?.sizeBytes?.takeIf { it > 0L }?.let { com.example.data.FileFormatting.formatFileSize(it) }
+                        ).joinToString(" • ")
+                        if (codecBadge.isNotBlank()) {
+                            Text(
+                                text = codecBadge,
+                                style = TelemetryMonoSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -320,11 +341,74 @@ fun UniversalAudioPlayerSheet(
                     label = { Text(state.repeatMode.label) },
                     modifier = Modifier.tvFocusOutline()
                 )
+                val abLabel = when {
+                    state.audioLoopStartMs == null -> "A-B Loop"
+                    state.audioLoopEndMs == null -> "Set B (${formatMediaDuration(state.audioLoopStartMs)})"
+                    else -> "A–B ${formatMediaDuration(state.audioLoopStartMs)}–${formatMediaDuration(state.audioLoopEndMs)}"
+                }
+                FilterChip(
+                    selected = state.audioLoopStartMs != null,
+                    onClick = onToggleAbLoop,
+                    label = { Text(abLabel) },
+                    modifier = Modifier.tvFocusOutline().testTag("full_audio_ab_loop_btn")
+                )
+                if (state.activeAudioLyrics.isNotBlank()) {
+                    FilterChip(
+                        selected = showLyrics,
+                        onClick = { showLyrics = !showLyrics },
+                        label = { Text("Lyrics") },
+                        modifier = Modifier.tvFocusOutline().testTag("full_audio_lyrics_btn")
+                    )
+                }
                 FilledTonalButton(
                     onClick = onOpenEqualizer,
                     modifier = Modifier.tvFocusOutline().testTag("full_audio_open_eq_btn")
                 ) {
                     Text("EQ & Bass (${state.equalizerPreset.label})")
+                }
+            }
+
+            if (showLyrics && state.activeAudioLyrics.isNotBlank()) {
+                val syncedLines = state.syncedLyrics
+                val activeLyricIdx = remember(syncedLines, state.audioPositionMs) {
+                    LrcLyricsParser.activeLineIndex(syncedLines, state.audioPositionMs)
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (syncedLines.isNotEmpty()) "SYNCED LYRICS (.LRC — TAP LINE TO SEEK)" else "OFFLINE LYRICS (.TXT)",
+                            style = TelemetryMonoSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (syncedLines.isNotEmpty()) {
+                            syncedLines.forEachIndexed { idx, lyric ->
+                                val isCurrent = idx == activeLyricIdx
+                                Text(
+                                    text = lyric.text,
+                                    style = if (isCurrent) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSeekTo(lyric.timestampMs) }
+                                        .padding(vertical = 2.dp)
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = state.activeAudioLyrics,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 }
             }
 
@@ -373,16 +457,38 @@ fun UniversalAudioPlayerSheet(
 
             HorizontalDivider()
 
-            // Active Queue
+            // Musicolet-style 3 Independent Queues
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("PLAYBACK QUEUE (${state.audioQueue.size})", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "MULTI-QUEUE • SLOT ${state.activeAudioQueueSlot + 1} (${state.audioQueue.size})",
+                    style = TelemetryMonoSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
                 OutlinedButton(onClick = onStopAndClear, modifier = Modifier.tvFocusOutline()) {
                     Text("Clear Queue")
                 }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (0..2).forEach { slot ->
+                    val slotCount = state.audioQueueSlotCounts.getOrElse(slot) { 0 }
+                    FilterChip(
+                        selected = state.activeAudioQueueSlot == slot,
+                        onClick = { onSwitchQueueSlot(slot) },
+                        label = { Text("Queue ${slot + 1} ($slotCount)") },
+                        modifier = Modifier.tvFocusOutline().testTag("audio_queue_slot_$slot")
+                    )
+                }
+            }
+            if (state.audioQueue.isEmpty()) {
+                Text(
+                    text = "Queue ${state.activeAudioQueueSlot + 1} is empty. Open any audio folder or track while this slot is active to load a separate playlist.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             state.audioQueue.forEachIndexed { idx, track ->

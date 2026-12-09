@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,6 +149,11 @@ fun UniversalVideoPlayerOverlay(
     onResetSubtitleSync: () -> Unit,
     onChangeSubtitleSize: (Float) -> Unit,
     onClearSubtitles: () -> Unit,
+    onToggleAbLoop: () -> Unit = {},
+    onToggleMirror: () -> Unit = {},
+    onToggleNightFilter: () -> Unit = {},
+    onSelectVolumeBoostPercent: (Int) -> Unit = {},
+    onCaptureSnapshot: () -> Unit = {},
     onOpenExternalFallback: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -163,6 +169,14 @@ fun UniversalVideoPlayerOverlay(
     var gestureHudText by remember { mutableStateOf<String?>(null) }
     var isLandscapeForced by remember { mutableStateOf(false) }
     var showRemainingTime by remember { mutableStateOf(true) }
+    var isHoldSpeedActive by remember { mutableStateOf(false) }
+    var speedBeforeHold by remember { mutableFloatStateOf(1.0f) }
+    val latestIsLocked by rememberUpdatedState(state.isVideoControlsLocked)
+    val latestIsPlaying by rememberUpdatedState(state.isVideoPlaying)
+    val latestVideoSpeed by rememberUpdatedState(state.videoSpeed)
+    val latestVideoPositionMs by rememberUpdatedState(state.videoPositionMs)
+    val latestVideoZoomScale by rememberUpdatedState(state.videoZoomScale)
+    val latestDoubleTapSeekSec by rememberUpdatedState(doubleTapSeekSeconds)
     var brightnessLevel by remember {
         mutableFloatStateOf(
             activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f } ?: 0.65f
@@ -302,9 +316,27 @@ fun UniversalVideoPlayerOverlay(
                     }
                 }
             }
-            // Tap & Double-Tap Seek
-            .pointerInput(state.isVideoControlsLocked, doubleTapSeekSeconds) {
+            // Tap, Double-Tap Seek, & Long-Press Hold for Instant 2.0x Fast-Forward
+            // Keyed on Unit + rememberUpdatedState so boosting speed to 2.0x never restarts & cancels the hold!
+            .pointerInput(Unit) {
                 detectTapGestures(
+                    onPress = {
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            if (isHoldSpeedActive) {
+                                isHoldSpeedActive = false
+                                onSelectSpeed(speedBeforeHold)
+                            }
+                        }
+                    },
+                    onLongPress = {
+                        if (!latestIsLocked && latestIsPlaying) {
+                            speedBeforeHold = latestVideoSpeed
+                            isHoldSpeedActive = true
+                            onSelectSpeed(2.0f)
+                        }
+                    },
                     onTap = {
                         if (activePanel != VideoToolPanel.NONE) {
                             activePanel = VideoToolPanel.NONE
@@ -313,30 +345,31 @@ fun UniversalVideoPlayerOverlay(
                         }
                     },
                     onDoubleTap = { offset ->
-                        if (!state.isVideoControlsLocked) {
-                            val deltaMs = doubleTapSeekSeconds * 1000L
+                        if (!latestIsLocked) {
+                            val sec = latestDoubleTapSeekSec
+                            val deltaMs = sec * 1000L
                             if (offset.x < size.width / 2f) {
                                 onSeekBy(-deltaMs)
-                                gestureHudText = "-${doubleTapSeekSeconds}s"
+                                gestureHudText = "-${sec}s"
                             } else {
                                 onSeekBy(deltaMs)
-                                gestureHudText = "+${doubleTapSeekSeconds}s"
+                                gestureHudText = "+${sec}s"
                             }
                         }
                     }
                 )
             }
             // Single-finger Brightness / Volume / Horizontal Seek (when not zoomed)
-            .pointerInput(state.isVideoControlsLocked, state.videoZoomScale) {
+            .pointerInput(Unit) {
                 detectDragGestures(
                     onDrag = { change, dragAmount ->
-                        if (state.isVideoControlsLocked || state.videoZoomScale > 1.05f) return@detectDragGestures
+                        if (latestIsLocked || latestVideoZoomScale > 1.05f || isHoldSpeedActive) return@detectDragGestures
                         val dx = dragAmount.x
                         val dy = dragAmount.y
                         if (abs(dx) > abs(dy) * 1.35f) {
                             val seekDelta = (dx * 110f).toLong()
                             onSeekBy(seekDelta)
-                            gestureHudText = formatMediaDuration((state.videoPositionMs + seekDelta).coerceAtLeast(0L))
+                            gestureHudText = formatMediaDuration((latestVideoPositionMs + seekDelta).coerceAtLeast(0L))
                         } else if (abs(dy) > 2.5f) {
                             val isLeftHalf = change.position.x < size.width / 2f
                             if (isLeftHalf) {
@@ -403,6 +436,21 @@ fun UniversalVideoPlayerOverlay(
                     val fitH = if (videoRatio > containerRatio) containerW / videoRatio else containerH
                     (fitW * 0.85f) to (fitH * 0.85f)
                 }
+                VideoAspectMode.RATIO_16_9 -> {
+                    val targetRatio = 16f / 9f
+                    if (targetRatio > containerRatio) containerW to (containerW / targetRatio)
+                    else (containerH * targetRatio) to containerH
+                }
+                VideoAspectMode.RATIO_4_3 -> {
+                    val targetRatio = 4f / 3f
+                    if (targetRatio > containerRatio) containerW to (containerW / targetRatio)
+                    else (containerH * targetRatio) to containerH
+                }
+                VideoAspectMode.RATIO_21_9 -> {
+                    val targetRatio = 21f / 9f
+                    if (targetRatio > containerRatio) containerW to (containerW / targetRatio)
+                    else (containerH * targetRatio) to containerH
+                }
                 VideoAspectMode.STRETCH -> {
                     containerW to containerH
                 }
@@ -427,13 +475,21 @@ fun UniversalVideoPlayerOverlay(
                 .align(Alignment.Center)
                 .size(width = surfaceWdp, height = surfaceHdp)
                 .graphicsLayer {
-                    scaleX = state.videoZoomScale
+                    scaleX = if (state.videoMirrored) -state.videoZoomScale else state.videoZoomScale
                     scaleY = state.videoZoomScale
                     translationX = state.videoPanX
                     translationY = state.videoPanY
                 }
                 .testTag("video_texture_surface")
         )
+
+        if (state.videoNightFilter) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x36FF8C00))
+            )
+        }
 
         // Buffering Indicator
         if (state.isVideoBuffering && state.videoErrorMessage == null) {
@@ -458,6 +514,27 @@ fun UniversalVideoPlayerOverlay(
                     fontSize = (16f * state.subtitleSizeMultiplier.coerceIn(0.7f, 2.0f)).sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        // Hold-to-2x Fast Forward Pill
+        if (isHoldSpeedActive) {
+            Surface(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 64.dp)
+                    .testTag("video_hold_2x_pill")
+            ) {
+                Text(
+                    text = "2.0x Fast Forward ▶▶",
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
         }
@@ -734,6 +811,46 @@ fun UniversalVideoPlayerOverlay(
                                                         modifier = Modifier.tvFocusOutline().testTag("video_mode_${mode.name.lowercase()}")
                                                     )
                                                 }
+                                                FilterChip(
+                                                    selected = state.videoMirrored,
+                                                    onClick = {
+                                                        onToggleMirror()
+                                                        gestureHudText = if (!state.videoMirrored) "Mirror On" else "Mirror Off"
+                                                    },
+                                                    label = { Text("Mirror") },
+                                                    colors = videoOverlayChipColors,
+                                                    border = FilterChipDefaults.filterChipBorder(
+                                                        enabled = true,
+                                                        selected = state.videoMirrored,
+                                                        borderColor = Color.White.copy(alpha = 0.35f)
+                                                    ),
+                                                    modifier = Modifier.tvFocusOutline().testTag("video_mirror_btn")
+                                                )
+                                                FilterChip(
+                                                    selected = state.videoNightFilter,
+                                                    onClick = {
+                                                        onToggleNightFilter()
+                                                        gestureHudText = if (!state.videoNightFilter) "Night Comfort On" else "Night Comfort Off"
+                                                    },
+                                                    label = { Text("Night Filter") },
+                                                    colors = videoOverlayChipColors,
+                                                    border = FilterChipDefaults.filterChipBorder(
+                                                        enabled = true,
+                                                        selected = state.videoNightFilter,
+                                                        borderColor = Color.White.copy(alpha = 0.35f)
+                                                    ),
+                                                    modifier = Modifier.tvFocusOutline().testTag("video_night_filter_btn")
+                                                )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        onCaptureSnapshot()
+                                                        gestureHudText = "Captured Frame Snapshot"
+                                                    },
+                                                    border = videoOutlinedBorder,
+                                                    modifier = Modifier.tvFocusOutline().testTag("video_snapshot_btn")
+                                                ) {
+                                                    Text("Snapshot", color = Color.White)
+                                                }
                                                 if (activity != null) {
                                                     OutlinedButton(
                                                         onClick = {
@@ -897,7 +1014,7 @@ fun UniversalVideoPlayerOverlay(
 
                                         VideoToolPanel.PLAYBACK_TIMER -> {
                                             Text(
-                                                "PLAYBACK SPEED",
+                                                "PLAYBACK SPEED (HOLD VIDEO FOR 2.0x)",
                                                 color = Color.White.copy(alpha = 0.90f),
                                                 style = TelemetryMonoSmall,
                                                 fontWeight = FontWeight.Bold
@@ -916,6 +1033,32 @@ fun UniversalVideoPlayerOverlay(
                                                             borderColor = Color.White.copy(alpha = 0.35f)
                                                         ),
                                                         modifier = Modifier.tvFocusOutline()
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                "SOFTWARE VOLUME BOOST (${state.videoVolumeBoostPercent}%)",
+                                                color = Color.White.copy(alpha = 0.90f),
+                                                style = TelemetryMonoSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                listOf(100, 125, 150, 200).forEach { pct ->
+                                                    val boostSelected = state.videoVolumeBoostPercent == pct
+                                                    FilterChip(
+                                                        selected = boostSelected,
+                                                        onClick = {
+                                                            onSelectVolumeBoostPercent(pct)
+                                                            gestureHudText = "Volume Boost $pct%"
+                                                        },
+                                                        label = { Text("$pct%") },
+                                                        colors = videoOverlayChipColors,
+                                                        border = FilterChipDefaults.filterChipBorder(
+                                                            enabled = true,
+                                                            selected = boostSelected,
+                                                            borderColor = Color.White.copy(alpha = 0.35f)
+                                                        ),
+                                                        modifier = Modifier.tvFocusOutline().testTag("video_volume_boost_$pct")
                                                     )
                                                 }
                                             }
@@ -945,6 +1088,31 @@ fun UniversalVideoPlayerOverlay(
                                                         borderColor = Color.White.copy(alpha = 0.35f)
                                                     ),
                                                     modifier = Modifier.tvFocusOutline().testTag("video_loop_btn")
+                                                )
+                                                val abActive = state.videoLoopStartMs != null
+                                                val abLabel = when {
+                                                    state.videoLoopStartMs == null -> "A-B Loop"
+                                                    state.videoLoopEndMs == null -> "Set B (A=${formatMediaDuration(state.videoLoopStartMs)})"
+                                                    else -> "A-B ${formatMediaDuration(state.videoLoopStartMs)}–${formatMediaDuration(state.videoLoopEndMs)}"
+                                                }
+                                                FilterChip(
+                                                    selected = abActive,
+                                                    onClick = {
+                                                        onToggleAbLoop()
+                                                        gestureHudText = when {
+                                                            state.videoLoopStartMs == null -> "Loop A set"
+                                                            state.videoLoopEndMs == null -> "Loop A-B Active"
+                                                            else -> "Loop A-B Cleared"
+                                                        }
+                                                    },
+                                                    label = { Text(abLabel) },
+                                                    colors = videoOverlayChipColors,
+                                                    border = FilterChipDefaults.filterChipBorder(
+                                                        enabled = true,
+                                                        selected = abActive,
+                                                        borderColor = Color.White.copy(alpha = 0.35f)
+                                                    ),
+                                                    modifier = Modifier.tvFocusOutline().testTag("video_ab_loop_btn")
                                                 )
                                                 FilterChip(
                                                     selected = state.videoBackgroundPlayEnabled,

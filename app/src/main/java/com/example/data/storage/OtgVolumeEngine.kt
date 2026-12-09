@@ -76,7 +76,7 @@ interface OtgVolumeEngine {
     suspend fun computeChecksums(fileUri: Uri): Result<FileHashes>
 
     suspend fun loadDownsampledBitmap(uri: Uri, targetPx: Int = 160, useCache: Boolean = true): Bitmap?
-    suspend fun readTextPreview(uri: Uri, maxBytes: Int = 2 * 1024 * 1024): Result<String>
+    suspend fun readTextPreview(uri: Uri, maxBytes: Int = 8 * 1024 * 1024): Result<String>
     fun buildOpenFileIntent(item: FileItem): Intent
     fun buildShareFileIntent(item: FileItem): Intent
 }

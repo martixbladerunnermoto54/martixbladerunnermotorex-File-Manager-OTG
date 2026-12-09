@@ -1,13 +1,16 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -305,16 +308,55 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
             runCatching {
                 val uri = node.uriString.toUri()
                 if (node.isPdfDocument) {
-                    val temp = File(appContext.cacheDir, "pdf_view_${System.currentTimeMillis()}.pdf")
-                    val stream = openStream(uri)
-                        ?: appContext.contentResolver.openInputStream(uri)
-                        ?: throw IllegalStateException("Unable to read PDF stream.")
-                    stream.use { input ->
-                        FileOutputStream(temp).use { out -> input.copyTo(out, 64 * 1024) }
+                    suspend fun openPdfFromTempStream(): Pair<ParcelFileDescriptor, PdfRenderer> {
+                        val temp = File(appContext.cacheDir, "pdf_view_${System.currentTimeMillis()}.pdf")
+                        val stream = openStream(uri)
+                            ?: appContext.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("Unable to read PDF stream.")
+                        stream.use { input ->
+                            FileOutputStream(temp).use { out -> input.copyTo(out, 128 * 1024) }
+                        }
+                        pdfTempFile = temp
+                        val tempPfd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+                        return try {
+                            tempPfd to PdfRenderer(tempPfd)
+                        } catch (e: Exception) {
+                            runCatching { tempPfd.close() }
+                            throw e
+                        }
                     }
-                    val pfd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
-                    val renderer = PdfRenderer(pfd)
-                    pdfTempFile = temp
+
+                    val directFile = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                        File(uri.path.orEmpty()).takeIf { it.exists() && it.canRead() }
+                    } else null
+
+                    val (pfd, renderer) = if (directFile != null) {
+                        val directPfd = ParcelFileDescriptor.open(directFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                        try {
+                            directPfd to PdfRenderer(directPfd)
+                        } catch (e: Exception) {
+                            runCatching { directPfd.close() }
+                            throw e
+                        }
+                    } else if (uri.scheme == "content") {
+                        val contentPfd = runCatching {
+                            appContext.contentResolver.openFileDescriptor(uri, "r")
+                        }.getOrNull()
+                        if (contentPfd != null) {
+                            val directAttempt = runCatching { contentPfd to PdfRenderer(contentPfd) }
+                            if (directAttempt.isSuccess) {
+                                directAttempt.getOrThrow()
+                            } else {
+                                // Non-seekable pipe provider (e.g. OTG stream or cloud SAF): cleanly stream to seekable cache file
+                                runCatching { contentPfd.close() }
+                                openPdfFromTempStream()
+                            }
+                        } else {
+                            openPdfFromTempStream()
+                        }
+                    } else {
+                        openPdfFromTempStream()
+                    }
                     pdfPfd = pfd
                     pdfRenderer = renderer
                     val count = renderer.pageCount
@@ -678,6 +720,93 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
     fun setOfficeNightInvert(enabled: Boolean) { viewModelScope.launch { prefsRepo.setOfficeNightInvert(enabled) } }
     fun setVaultAutoLockSeconds(sec: Int) { viewModelScope.launch { prefsRepo.setVaultAutoLockSeconds(sec) } }
     fun setVaultBiometricEnabled(enabled: Boolean) { viewModelScope.launch { prefsRepo.setVaultBiometricEnabled(enabled) } }
+
+    fun setCustomThemeColors(primaryArgb: Long, secondaryArgb: Long) {
+        viewModelScope.launch { prefsRepo.setCustomThemeColors(primaryArgb, secondaryArgb) }
+    }
+
+    fun setGlassBlurIntensity(intensity: Float) {
+        viewModelScope.launch { prefsRepo.setGlassBlurIntensity(intensity) }
+    }
+
+    fun setCornerStyle(style: com.example.ui.theme.CornerStyle) {
+        viewModelScope.launch { prefsRepo.setCornerStyle(style) }
+    }
+
+    fun setAnimationStyle(style: com.example.ui.theme.AnimationStyle) {
+        viewModelScope.launch { prefsRepo.setAnimationStyle(style) }
+    }
+
+    fun resetCustomTheme() {
+        viewModelScope.launch {
+            prefsRepo.setCustomThemeColors(0L, 0L)
+            prefsRepo.setGlassBlurIntensity(0.72f)
+            prefsRepo.setCornerStyle(com.example.ui.theme.CornerStyle.BALANCED)
+            prefsRepo.setAnimationStyle(com.example.ui.theme.AnimationStyle.SMOOTH)
+            emitNotice("Custom theme, blur & animation restored to default")
+        }
+    }
+
+    fun setGithubUpdateRepoUrl(url: String) {
+        viewModelScope.launch {
+            prefsRepo.setGithubUpdateRepoUrl(url)
+            emitNotice("Saved GitHub Releases repository link")
+        }
+    }
+
+    fun captureAndSaveVideoSnapshot() {
+        val bmp = mediaController.captureCurrentVideoFrame()
+        if (bmp == null) {
+            emitNotice("Play a video frame first to capture a snapshot")
+            return
+        }
+        val baseTitle = mediaState.value.activeVideoNode?.name?.substringBeforeLast('.')
+            ?.replace(Regex("""[^A-Za-z0-9._-]"""), "_")?.take(32) ?: "video"
+        val fileName = "${baseTitle}_${System.currentTimeMillis()}.png"
+        viewModelScope.launch(Dispatchers.IO) {
+            val savedLabel = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(
+                            MediaStore.Images.Media.RELATIVE_PATH,
+                            "${Environment.DIRECTORY_PICTURES}/BladeRunner_Snapshots"
+                        )
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val resolver = appContext.contentResolver
+                    val inserted = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    if (inserted != null) {
+                        val written = runCatching {
+                            resolver.openOutputStream(inserted)?.use { out ->
+                                bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+                            } ?: false
+                        }.getOrDefault(false)
+                        if (written) {
+                            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                            runCatching { resolver.update(inserted, done, null, null) }
+                            return@runCatching "Pictures/BladeRunner_Snapshots/$fileName"
+                        } else {
+                            runCatching { resolver.delete(inserted, null, null) }
+                        }
+                    }
+                }
+                val fallbackDir = File(appContext.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "Snapshots")
+                    .apply { mkdirs() }
+                val file = File(fallbackDir, fileName)
+                FileOutputStream(file).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 96, fos)
+                }
+                "${fallbackDir.name}/$fileName"
+            }
+            savedLabel.onSuccess { label ->
+                emitNotice("Saved frame snapshot -> $label")
+            }.onFailure { err ->
+                emitNotice("Snapshot failed: ${err.message}")
+            }
+        }
+    }
 
     private fun queryDisplayName(uri: Uri): String? {
         return runCatching {

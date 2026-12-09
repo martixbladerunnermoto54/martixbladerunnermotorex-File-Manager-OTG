@@ -42,6 +42,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,10 +52,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
+import java.util.Locale
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,10 +113,69 @@ fun OfflineOfficeReaderOverlay(
     if (!state.isOpen) return
     BackHandler(onBack = onClose)
 
+    val context = LocalContext.current
     var searchQuery by remember(state.node?.uriString) { mutableStateOf("") }
     var showSearchBar by remember(state.node?.uriString) { mutableStateOf(false) }
     var fontSizeSp by remember(defaultFontSizeSp) { mutableIntStateOf(defaultFontSizeSp.coerceIn(12, 22)) }
     var pdfZoom by remember(state.node?.uriString) { mutableFloatStateOf(1.0f) }
+    var isReadingAloud by remember(state.node?.uriString) { mutableStateOf(false) }
+    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+
+    LaunchedEffect(state.node?.uriString) {
+        runCatching { ttsEngine?.stop() }
+        isReadingAloud = false
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                ttsEngine?.stop()
+                ttsEngine?.shutdown()
+            }
+            ttsEngine = null
+        }
+    }
+
+    fun speakTextOffline(rawText: String) {
+        val cleaned = rawText.trim()
+        if (cleaned.isEmpty()) {
+            Toast.makeText(context, "No readable text found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val chunks = cleaned.chunked(3200).take(12)
+        val existing = ttsEngine
+        if (existing != null) {
+            runCatching {
+                existing.stop()
+                chunks.forEachIndexed { idx, part ->
+                    val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    existing.speak(part, mode, null, "office_tts_$idx")
+                }
+                isReadingAloud = true
+            }
+            return
+        }
+        val mainHandler = Handler(Looper.getMainLooper())
+        var created: TextToSpeech? = null
+        created = TextToSpeech(context.applicationContext) { status ->
+            mainHandler.post {
+                if (status == TextToSpeech.SUCCESS) {
+                    runCatching {
+                        created?.language = Locale.getDefault()
+                        chunks.forEachIndexed { idx, part ->
+                            val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                            created?.speak(part, mode, null, "office_tts_$idx")
+                        }
+                        isReadingAloud = true
+                    }
+                } else {
+                    isReadingAloud = false
+                    Toast.makeText(context, "Offline speech engine unavailable on this device", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        ttsEngine = created
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -149,6 +223,32 @@ fun OfflineOfficeReaderOverlay(
                             if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = "Search inside document"
                         )
+                    }
+                    if (state.parsedDocument != null) {
+                        FilterChip(
+                            selected = isReadingAloud,
+                            onClick = {
+                                if (isReadingAloud) {
+                                    runCatching { ttsEngine?.stop() }
+                                    isReadingAloud = false
+                                } else {
+                                    speakTextOffline(extractPlainTextFromOfficeDoc(state.parsedDocument))
+                                }
+                            },
+                            label = { Text(if (isReadingAloud) "Stop" else "Read") },
+                            modifier = Modifier.tvFocusOutline().testTag("office_read_aloud_btn")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val text = extractPlainTextFromOfficeDoc(state.parsedDocument)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText(state.node?.name ?: "Document", text))
+                                Toast.makeText(context, "Copied document text", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.testTag("office_copy_text_btn")
+                        ) {
+                            Text("Copy")
+                        }
                     }
                     OutlinedButton(onClick = { fontSizeSp = if (fontSizeSp >= 20) 13 else fontSizeSp + 2 }) {
                         Text("${fontSizeSp}sp")
@@ -427,6 +527,8 @@ private fun PresentationViewerContent(
     }
     var slideIndex by remember(doc.fileName) { mutableIntStateOf(0) }
     var showNotes by remember(doc.fileName) { mutableStateOf(true) }
+    var isPresenterMode by remember(doc.fileName) { mutableStateOf(false) }
+    var showSlideGrid by remember(doc.fileName) { mutableStateOf(false) }
     val q = searchQuery.trim()
     val filteredSlides = remember(doc, q) {
         if (q.isEmpty()) doc.slides
@@ -445,9 +547,101 @@ private fun PresentationViewerContent(
     val safeIdx = slideIndex.coerceIn(0, filteredSlides.lastIndex)
     val slide = filteredSlides[safeIdx]
 
+    if (isPresenterMode) {
+        BackHandler { isPresenterMode = false }
+        var dragAccum by remember(safeIdx) { mutableFloatStateOf(0f) }
+        Surface(
+            color = Color(0xFF0A0D12),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(safeIdx, filteredSlides.size) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            if (dragAccum < -70f && safeIdx < filteredSlides.lastIndex) {
+                                slideIndex = safeIdx + 1
+                            } else if (dragAccum > 70f && safeIdx > 0) {
+                                slideIndex = safeIdx - 1
+                            }
+                            dragAccum = 0f
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            dragAccum += dragAmount
+                        }
+                    )
+                }
+                .testTag("ppt_presenter_mode_stage")
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(20.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "PRESENTER • SLIDE ${slide.slideNumber} / ${doc.slides.size}",
+                        style = TelemetryMonoSmall,
+                        color = Color(0xFF80DEEA),
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedButton(onClick = { isPresenterMode = false }) {
+                        Text("Exit Present", color = Color.White)
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "present_title") {
+                        Text(
+                            text = slide.title,
+                            fontSize = (fontSizeSp + 10).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.2f), modifier = Modifier.padding(top = 10.dp))
+                    }
+                    items(slide.bodyLines) { line ->
+                        Text(
+                            text = "• $line",
+                            fontSize = (fontSizeSp + 3).sp,
+                            lineHeight = (fontSizeSp + 11).sp,
+                            color = Color(0xFFE6EDF3)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { if (safeIdx > 0) slideIndex = safeIdx - 1 },
+                        enabled = safeIdx > 0,
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Text("← Prev", color = Color.White)
+                    }
+                    FilledTonalButton(
+                        onClick = { if (safeIdx < filteredSlides.lastIndex) slideIndex = safeIdx + 1 },
+                        enabled = safeIdx < filteredSlides.lastIndex,
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Text("Next →")
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -460,12 +654,44 @@ private fun PresentationViewerContent(
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold
             )
-            if (slide.speakerNotes.isNotBlank()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(
-                    selected = showNotes,
-                    onClick = { showNotes = !showNotes },
-                    label = { Text("Speaker Notes") }
+                    selected = showSlideGrid,
+                    onClick = { showSlideGrid = !showSlideGrid },
+                    label = { Text("Slides") }
                 )
+                FilledTonalButton(
+                    onClick = { isPresenterMode = true },
+                    modifier = Modifier.testTag("ppt_start_presenter_btn")
+                ) {
+                    Text("Present")
+                }
+            }
+        }
+
+        if (showSlideGrid) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                itemsIndexed(filteredSlides) { idx, item ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (idx == safeIdx) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .width(132.dp)
+                            .clickable {
+                                slideIndex = idx
+                                showSlideGrid = false
+                            }
+                            .padding(2.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Slide ${item.slideNumber}", style = TelemetryMonoSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(item.title, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
             }
         }
 
@@ -480,12 +706,26 @@ private fun PresentationViewerContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item(key = "slide_title") {
-                    Text(
-                        text = slide.title,
-                        fontSize = (fontSizeSp + 6).sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = slide.title,
+                            fontSize = (fontSizeSp + 6).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (slide.speakerNotes.isNotBlank()) {
+                            FilterChip(
+                                selected = showNotes,
+                                onClick = { showNotes = !showNotes },
+                                label = { Text("Notes") }
+                            )
+                        }
+                    }
                     HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
                 }
                 items(slide.bodyLines) { line ->
@@ -532,6 +772,28 @@ private fun PresentationViewerContent(
                 Text("Next Slide")
             }
         }
+    }
+}
+
+private fun extractPlainTextFromOfficeDoc(doc: ParsedOfficeDocument): String = when (doc) {
+    is ParsedOfficeDocument.WordDoc -> doc.blocks.joinToString("\n\n") { block ->
+        when (block) {
+            is OfficeBlock.Heading -> block.text
+            is OfficeBlock.Paragraph -> if (block.isBullet) "• ${block.text}" else block.text
+            is OfficeBlock.Table -> block.rows.joinToString("\n") { it.joinToString(" | ") }
+        }
+    }
+    is ParsedOfficeDocument.SpreadsheetDoc -> doc.sheets.joinToString("\n\n") { sheet ->
+        "[${sheet.name}]\n" + sheet.rows.joinToString("\n") { it.joinToString("\t") }
+    }
+    is ParsedOfficeDocument.PresentationDoc -> doc.slides.joinToString("\n\n") { slide ->
+        buildString {
+            appendLine("Slide ${slide.slideNumber}: ${slide.title}")
+            slide.bodyLines.forEach { appendLine("• $it") }
+            if (slide.speakerNotes.isNotBlank()) {
+                appendLine("Notes: ${slide.speakerNotes}")
+            }
+        }.trim()
     }
 }
 

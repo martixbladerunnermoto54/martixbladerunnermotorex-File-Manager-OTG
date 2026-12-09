@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.otgmaster.vqxkzn"
     minSdk = 24
     targetSdk = 36
-    versionCode = 5
-    versionName = "3.0.0"
+    versionCode = 1000
+    versionName = "3.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

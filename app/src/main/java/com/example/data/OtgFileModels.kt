@@ -56,7 +56,7 @@ data class FileItem(
         get() = !isDirectory && category == FileCategory.IMAGES
 
     val isTextPreviewable: Boolean
-        get() = !isDirectory && sizeBytes <= MAX_TEXT_PREVIEW_BYTES && (
+        get() = !isDirectory && (
             mimeType.startsWith("text/", ignoreCase = true) ||
                 mimeType.contains("json", ignoreCase = true) ||
                 mimeType.contains("xml", ignoreCase = true) ||
@@ -65,10 +65,10 @@ data class FileItem(
 
     companion object {
         const val LARGE_FILE_THRESHOLD_BYTES = 50L * 1024L * 1024L
-        const val MAX_TEXT_PREVIEW_BYTES = 2L * 1024L * 1024L
+        const val MAX_TEXT_PREVIEW_BYTES = 8L * 1024L * 1024L
         private val textPreviewExts = setOf(
-            "txt", "log", "md", "json", "xml", "csv", "yaml", "yml", "ini", "cfg", "conf",
-            "kt", "java", "py", "js", "ts", "html", "css", "sh", "c", "cpp", "h", "gradle", "properties"
+            "txt", "log", "md", "json", "xml", "csv", "tsv", "yaml", "yml", "ini", "cfg", "conf",
+            "kt", "java", "py", "js", "ts", "html", "css", "sh", "c", "cpp", "h", "gradle", "properties", "sql", "lrc"
         )
     }
 }

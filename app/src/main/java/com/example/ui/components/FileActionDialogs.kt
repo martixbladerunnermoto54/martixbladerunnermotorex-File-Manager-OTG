@@ -46,9 +46,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.example.data.FileFormatting
 import com.example.data.FileItem
 import com.example.data.SavedFolderRoot
@@ -997,33 +1008,147 @@ fun StorageAccessExplanationDialog(
     onOpenSettingsOrRequest: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val glass = LocalCyberGlass.current
+
+    var notifGranted by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifGranted = granted
+    }
+    val hasUsbHost = remember(context) {
+        runCatching { context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST) }.getOrDefault(false)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = if (snapshot.isAllFilesAccessSupported) {
-                    "All Files Access (Android 11+)"
-                } else {
-                    "Storage Permissions (Android 8–10)"
-                },
-                style = MaterialTheme.typography.titleLarge
+                text = "Permissions & System Access",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = snapshot.osRestrictionAdvisory,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Text(
-                    text = if (snapshot.isAllFilesAccessSupported) {
-                        "USB OTG drives and user-selected folders already work via Android's zero-permission Storage Access Framework (SAF). Enabling optional All Files Access in System Settings is only needed if you want broader local storage visibility. Protected /Android/data and /Android/obb folders remain restricted by Android 13+."
-                    } else {
-                        "Granting Read & Write Storage permissions lets BLADERUNNER // OTG browse local internal storage on Android 8–10 alongside USB OTG SAF mounts."
-                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                // 1. Storage / All Files Access
+                PermissionStatusRow(
+                    title = if (snapshot.isAllFilesAccessSupported) "All Files Access (Android 11+)" else "Storage Access (Android 7–10)",
+                    subtitle = if (snapshot.isEnhancedStorageGranted) {
+                        "Granted — full direct internal browsing + fast copy/paste active."
+                    } else {
+                        "SAF works zero-permission; grant All Files Access for full internal browsing."
+                    },
+                    isGranted = snapshot.isEnhancedStorageGranted,
+                    actionLabel = if (snapshot.isEnhancedStorageGranted) "Manage" else "Grant",
+                    onAction = {
+                        onDismiss()
+                        onOpenSettingsOrRequest()
+                    }
+                )
+
+                // 2. Notifications (Foreground Transfers & Media Controls)
+                PermissionStatusRow(
+                    title = "Transfer & Media Notifications",
+                    subtitle = if (notifGranted) {
+                        "Enabled — shows background copy progress & lock-screen audio controls."
+                    } else {
+                        "Needed on Android 13+ for copy/extract progress & music controls."
+                    },
+                    isGranted = notifGranted,
+                    actionLabel = if (notifGranted) "Active" else "Allow",
+                    onAction = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifGranted) {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            runCatching {
+                                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                } else {
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        "package:${context.packageName}".toUri()
+                                    )
+                                }
+                                context.startActivity(intent)
+                            }
+                        }
+                    }
+                )
+
+                // 3. Hardware & Offline Super-App Capabilities
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "BUILT-IN HARDWARE CAPABILITIES",
+                            style = TelemetryMonoSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "• USB OTG Host: ${if (hasUsbHost) "Supported" else "SAF Drive Picker Ready"}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "• WakeLock & Foreground DataSync: Active (prevents sleep during large copies)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "• Audio FX, Haptic Feedback & Biometric Vault: Declared & Ready",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "• Network / Internet Permission: Intentionally ZERO (100% Offline)",
+                            style = TelemetryMonoSmall,
+                            color = glass.statusOnline
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                "package:${context.packageName}".toUri()
+                            )
+                            context.startActivity(intent)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("open_app_system_settings_btn")
+                ) {
+                    Text("Open Android App Info & Permissions")
+                }
             }
         },
         confirmButton = {
@@ -1034,13 +1159,57 @@ fun StorageAccessExplanationDialog(
                 },
                 modifier = Modifier.testTag("confirm_storage_access_action_button")
             ) {
-                Text(if (snapshot.isAllFilesAccessSupported) "Open Settings" else "Grant Permission")
+                Text(if (snapshot.isAllFilesAccessSupported) "Grant Storage" else "Grant Permission")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Keep SAF Only") }
+            TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+}
+
+@Composable
+private fun PermissionStatusRow(
+    title: String,
+    subtitle: String,
+    isGranted: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    val glass = LocalCyberGlass.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            if (isGranted) glass.statusOnline.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            OutlinedButton(onClick = onAction) {
+                Text(actionLabel)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

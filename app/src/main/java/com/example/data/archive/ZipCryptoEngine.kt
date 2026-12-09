@@ -145,8 +145,8 @@ object ZipCryptoEngine {
     ): ZipEncryptionSummary {
         val rawBytes = openStream().use { input ->
             // Read bounded central directory via streaming to locate EOCD safely.
-            // For very large ZIPs (> 32 MiB), fall back to ZipInputStream inspection if unencrypted.
-            readBoundedOrNull(input, maxBytes = 32 * 1024 * 1024)
+            // For very large ZIPs (> 128 MiB), fall back to ZipInputStream inspection if unencrypted.
+            readBoundedOrNull(input, maxBytes = 128 * 1024 * 1024)
         }
         if (rawBytes == null) {
             // Very large ZIP (> 32 MiB): inspect via standard streaming ZipArchiveEngine
@@ -205,9 +205,9 @@ object ZipCryptoEngine {
         writeFileEntry: suspend (List<String>, suspend (OutputStream) -> Unit) -> Unit,
         onProgress: (currentName: String, completedFiles: Int, extractedBytes: Long) -> Unit = { _, _, _ -> }
     ): ArchiveExtractionResult {
-        val zipBytes = openStream().use { readBoundedOrNull(it, maxBytes = 64 * 1024 * 1024) }
+        val zipBytes = openStream().use { readBoundedOrNull(it, maxBytes = 256 * 1024 * 1024) }
             ?: throw ZipPasswordException(
-                "Password-protected ZIP exceeds the 64 MB in-memory decryption safety cap."
+                "Password-protected ZIP exceeds the 256 MB in-memory decryption safety cap."
             )
 
         val records = parseCentralDirectory(zipBytes, policy)

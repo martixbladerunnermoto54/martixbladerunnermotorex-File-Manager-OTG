@@ -51,8 +51,8 @@ class PdfAndApkInspector(
 ) {
     companion object {
         private const val BUFFER_BYTES = 64 * 1024
-        private const val MAX_APK_CACHE_BYTES = 256L * 1024L * 1024L
-        private const val MAX_PDF_CACHE_BYTES = 64L * 1024L * 1024L
+        private const val MAX_APK_CACHE_BYTES = 4L * 1024L * 1024L * 1024L // 4 GiB for large game APKs/bundles
+        private const val MAX_PDF_CACHE_BYTES = 2L * 1024L * 1024L * 1024L // 2 GiB for large technical PDFs
         private const val MAX_PREVIEW_WIDTH_PX = 720
 
         fun formatSha256Fingerprint(certBytes: ByteArray): String {
