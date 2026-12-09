@@ -125,6 +125,7 @@ fun HomeDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val glass = LocalCyberGlass.current
+    val isAdvancedMode = appMode == AppMode.ADVANCED
 
     LazyColumn(
         modifier = modifier
@@ -170,44 +171,46 @@ fun HomeDashboardScreen(
             }
         }
 
-        // 2. Quick Suite Shortcuts (Music & Video Hub, Clean & Tools, Dual-Pane, Settings)
-        item(key = "quick_suite_strip") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item(key = "chip_music") {
-                    QuickActionPill(
-                        label = "Music & Video",
-                        icon = CyberIcons.AudioFile,
-                        tint = CategoryAudioTint,
-                        testTag = "home_quick_music_hub",
-                        onClick = onOpenMusicHub
-                    )
-                }
-                item(key = "chip_clean") {
-                    QuickActionPill(
-                        label = "Clean & Tools",
-                        icon = CyberIcons.SplitPane,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        testTag = "home_quick_clean_tools",
-                        onClick = onOpenCleanTools
-                    )
-                }
-                item(key = "chip_dual_pane") {
-                    QuickActionPill(
-                        label = "Dual-Pane",
-                        icon = CyberIcons.GridView,
-                        tint = MaterialTheme.colorScheme.primary,
-                        testTag = "home_quick_dual_pane",
-                        onClick = onOpenDualPane
-                    )
-                }
-                item(key = "chip_settings") {
-                    QuickActionPill(
-                        label = "Settings",
-                        icon = CyberIcons.Palette,
-                        tint = CategoryDocumentTint,
-                        testTag = "home_quick_settings",
-                        onClick = onOpenSettings
-                    )
+        // 2. Quick Suite Shortcuts (Advanced Mode only; tucked under More Tools in Simple Mode)
+        if (isAdvancedMode) {
+            item(key = "quick_suite_strip") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item(key = "chip_music") {
+                        QuickActionPill(
+                            label = "Music & Video",
+                            icon = CyberIcons.AudioFile,
+                            tint = CategoryAudioTint,
+                            testTag = "home_quick_music_hub",
+                            onClick = onOpenMusicHub
+                        )
+                    }
+                    item(key = "chip_clean") {
+                        QuickActionPill(
+                            label = "Clean & Tools",
+                            icon = CyberIcons.SplitPane,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            testTag = "home_quick_clean_tools",
+                            onClick = onOpenCleanTools
+                        )
+                    }
+                    item(key = "chip_dual_pane") {
+                        QuickActionPill(
+                            label = "Dual-Pane",
+                            icon = CyberIcons.GridView,
+                            tint = MaterialTheme.colorScheme.primary,
+                            testTag = "home_quick_dual_pane",
+                            onClick = onOpenDualPane
+                        )
+                    }
+                    item(key = "chip_settings") {
+                        QuickActionPill(
+                            label = "Settings",
+                            icon = CyberIcons.Palette,
+                            tint = CategoryDocumentTint,
+                            testTag = "home_quick_settings",
+                            onClick = onOpenSettings
+                        )
+                    }
                 }
             }
         }
@@ -399,95 +402,97 @@ fun HomeDashboardScreen(
             )
         }
 
-        // 8. Other & Cloud Storage Card (Google Drive / OneDrive / Dropbox via Android Document Providers)
-        item(key = "cloud_storage_card") {
-            GlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .tvFocusOutline(MaterialTheme.shapes.large)
-                    .clip(MaterialTheme.shapes.large)
-                    .clickable(onClick = onOpenCloudTab)
-                    .testTag("home_cloud_storage_card"),
-                shape = MaterialTheme.shapes.large
-            ) {
-                Row(
+        // 8. Other & Cloud Storage Card (Advanced Mode only)
+        if (isAdvancedMode) {
+            item(key = "cloud_storage_card") {
+                GlassCard(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .tvFocusOutline(MaterialTheme.shapes.large)
+                        .clip(MaterialTheme.shapes.large)
+                        .clickable(onClick = onOpenCloudTab)
+                        .testTag("home_cloud_storage_card"),
+                    shape = MaterialTheme.shapes.large
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.secondaryContainer),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = CyberIcons.CloudDrive,
+                                contentDescription = "Other and cloud storage",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Other & Cloud Storage",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (savedCloudRootsCount > 0) {
+                                    "$savedCloudRootsCount cloud folder(s) pinned • Google Drive, OneDrive, SMB"
+                                } else {
+                                    "Connect Google Drive, OneDrive, Dropbox via Android Storage Providers"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Icon(
-                            imageVector = CyberIcons.CloudDrive,
-                            contentDescription = "Other and cloud storage",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(24.dp)
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Open cloud storage",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Other & Cloud Storage",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (savedCloudRootsCount > 0) {
-                                "$savedCloudRootsCount cloud folder(s) pinned • Google Drive, OneDrive, SMB"
-                            } else {
-                                "Connect Google Drive, OneDrive, Dropbox via Android Storage Providers"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "Open cloud storage",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
-        }
 
-        // 9. Smart Cleanup & Analysis Row
-        item(key = "cleanup_analysis_row") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                HomeCategoryTile(
-                    spec = HomeTileSpec(
-                        title = "Storage Analysis",
-                        subtitle = "Breakdown & cleanup",
-                        icon = CyberIcons.StorageChart,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        testTag = "home_tile_analysis",
-                        onClick = onOpenStorageAnalysis
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                HomeCategoryTile(
-                    spec = HomeTileSpec(
-                        title = "Duplicates",
-                        subtitle = "SHA-256 exact match",
-                        icon = CyberIcons.HashShield,
-                        tint = CategoryArchiveTint,
-                        testTag = "home_tile_duplicates",
-                        onClick = onOpenDuplicateFinder
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
+            // 9. Smart Cleanup & Analysis Row (Advanced Mode only)
+            item(key = "cleanup_analysis_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HomeCategoryTile(
+                        spec = HomeTileSpec(
+                            title = "Storage Analysis",
+                            subtitle = "Breakdown & cleanup",
+                            icon = CyberIcons.StorageChart,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            testTag = "home_tile_analysis",
+                            onClick = onOpenStorageAnalysis
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    HomeCategoryTile(
+                        spec = HomeTileSpec(
+                            title = "Duplicates",
+                            subtitle = "SHA-256 exact match",
+                            icon = CyberIcons.HashShield,
+                            tint = CategoryArchiveTint,
+                            testTag = "home_tile_duplicates",
+                            onClick = onOpenDuplicateFinder
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
@@ -945,10 +950,11 @@ private fun ExternalStorageSectionCard(
                     }
                     Text(
                         text = when {
-                            mountedUsbPartitions.isNotEmpty() -> "${mountedUsbPartitions.size} Direct USB / Sandbox volume(s) ready"
-                            externalVolumes.isNotEmpty() -> "${externalVolumes.size} OS removable volume(s) detected"
-                            usbDevices.isNotEmpty() -> "${usbDevices.size} USB OTG device(s) on bus"
-                            else -> "Connect a USB OTG drive, SD card, or toggle Virtual Sandbox below"
+                            mountedUsbPartitions.isNotEmpty() -> "${mountedUsbPartitions.size} USB OTG volume(s) ready"
+                            externalVolumes.isNotEmpty() -> "${externalVolumes.size} removable volume(s) detected"
+                            usbDevices.isNotEmpty() -> "${usbDevices.size} USB OTG device(s) connected"
+                            showUsbBusDiagnostics -> "Connect a USB OTG drive, SD card, or toggle Virtual Sandbox below"
+                            else -> "Plug in a USB OTG pen drive, SSD, or SD card to browse & transfer"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1031,8 +1037,10 @@ private fun ExternalStorageSectionCard(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        HorizontalDivider(color = glass.hairlineBorder)
-                        CompatibilityMatrixBlock(report = compat)
+                        if (showUsbBusDiagnostics) {
+                            HorizontalDivider(color = glass.hairlineBorder)
+                            CompatibilityMatrixBlock(report = compat)
+                        }
                     }
                 }
             }
@@ -1131,29 +1139,33 @@ private fun ExternalStorageSectionCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                OutlinedButton(
-                    onClick = onOpenOtgHealthCheck,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .tvFocusOutline(RoundedCornerShape(24.dp))
-                        .testTag("home_otg_health_check_button")
-                ) {
-                    Icon(CyberIcons.HashShield, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "OTG Diagnostics",
-                        style = TelemetryMonoSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (showUsbBusDiagnostics) {
+                    OutlinedButton(
+                        onClick = onOpenOtgHealthCheck,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .tvFocusOutline(RoundedCornerShape(24.dp))
+                            .testTag("home_otg_health_check_button")
+                    ) {
+                        Icon(CyberIcons.HashShield, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "OTG Diagnostics",
+                            style = TelemetryMonoSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
-            VirtualOtgSandboxToggleRow(
-                enabled = isVirtualSandboxEnabled,
-                onToggle = onToggleVirtualSandbox
-            )
+            if (showUsbBusDiagnostics) {
+                VirtualOtgSandboxToggleRow(
+                    enabled = isVirtualSandboxEnabled,
+                    onToggle = onToggleVirtualSandbox
+                )
+            }
         }
     }
 }

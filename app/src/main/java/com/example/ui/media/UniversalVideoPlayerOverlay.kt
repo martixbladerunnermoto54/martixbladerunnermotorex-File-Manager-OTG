@@ -14,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -45,12 +46,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -521,13 +525,42 @@ fun UniversalVideoPlayerOverlay(
                 .safeDrawingPadding()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Top Bar
+                val videoOverlayChipColors = FilterChipDefaults.filterChipColors(
+                    containerColor = Color.White.copy(alpha = 0.14f),
+                    labelColor = Color.White,
+                    iconColor = Color.White,
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                )
+                val videoOutlinedBorder = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f))
+                val videoSliderColors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.34f)
+                )
+                val topScrimBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = 0.88f),
+                        Color.Black.copy(alpha = 0.62f),
+                        Color.Transparent
+                    )
+                )
+                val bottomScrimBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.78f),
+                        Color.Black.copy(alpha = 0.94f)
+                    )
+                )
+
+                // Top Bar with high-contrast dark gradient scrim
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.68f))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .background(topScrimBrush)
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -554,7 +587,7 @@ fun UniversalVideoPlayerOverlay(
                         val zoomPct = (state.videoZoomScale * 100f).roundToInt()
                         Text(
                             text = "$resLabel • ${state.videoAspectMode.label} • $zoomPct% • ${state.videoSpeed}x",
-                            color = Color.White.copy(alpha = 0.80f),
+                            color = Color.White.copy(alpha = 0.86f),
                             style = TelemetryMonoSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -564,6 +597,7 @@ fun UniversalVideoPlayerOverlay(
                         // Background Audio Play Shortcut
                         OutlinedButton(
                             onClick = onSwitchToBackgroundAudio,
+                            border = videoOutlinedBorder,
                             modifier = Modifier.tvFocusOutline().testTag("video_bg_play_button")
                         ) {
                             Text("Bg Play", color = Color.White, style = TelemetryMonoSmall)
@@ -602,21 +636,22 @@ fun UniversalVideoPlayerOverlay(
                     }
                 }
 
-                // Bottom Controls (hidden when locked)
+                // Bottom Controls (hidden when locked) with high-contrast dark gradient scrim
                 if (!state.isVideoControlsLocked) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .background(bottomScrimBrush)
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         // Expandable Tool Panels (Zoom & Display | Tracks & Subtitles | Speed, Loop & Timer)
                         if (activePanel != VideoToolPanel.NONE) {
                             Surface(
-                                color = Color(0xFF141820).copy(alpha = 0.95f),
+                                color = Color(0xFF141820).copy(alpha = 0.96f),
                                 shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 260.dp)
@@ -632,7 +667,7 @@ fun UniversalVideoPlayerOverlay(
                                         VideoToolPanel.ZOOM_DISPLAY -> {
                                             Text(
                                                 "ZOOM & RESOLUTION (${(state.videoZoomScale * 100f).roundToInt()}%)",
-                                                color = Color.White.copy(alpha = 0.85f),
+                                                color = Color.White.copy(alpha = 0.90f),
                                                 style = TelemetryMonoSmall,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -654,6 +689,7 @@ fun UniversalVideoPlayerOverlay(
                                                         onResetZoom()
                                                         gestureHudText = "Zoom 100%"
                                                     },
+                                                    border = videoOutlinedBorder,
                                                     modifier = Modifier.weight(1f).tvFocusOutline().testTag("video_zoom_reset_btn")
                                                 ) {
                                                     Text("100%", color = Color.White)
@@ -670,7 +706,7 @@ fun UniversalVideoPlayerOverlay(
                                             }
                                             Text(
                                                 "DISPLAY MODE",
-                                                color = Color.White.copy(alpha = 0.85f),
+                                                color = Color.White.copy(alpha = 0.90f),
                                                 style = TelemetryMonoSmall,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -679,13 +715,20 @@ fun UniversalVideoPlayerOverlay(
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 VideoAspectMode.entries.forEach { mode ->
+                                                    val isModeSelected = state.videoAspectMode == mode
                                                     FilterChip(
-                                                        selected = state.videoAspectMode == mode,
+                                                        selected = isModeSelected,
                                                         onClick = {
                                                             onSelectAspectMode(mode)
                                                             gestureHudText = mode.label
                                                         },
                                                         label = { Text(mode.label) },
+                                                        colors = videoOverlayChipColors,
+                                                        border = FilterChipDefaults.filterChipBorder(
+                                                            enabled = true,
+                                                            selected = isModeSelected,
+                                                            borderColor = Color.White.copy(alpha = 0.35f)
+                                                        ),
                                                         modifier = Modifier.tvFocusOutline().testTag("video_mode_${mode.name.lowercase()}")
                                                     )
                                                 }
@@ -699,6 +742,7 @@ fun UniversalVideoPlayerOverlay(
                                                                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                                                             }
                                                         },
+                                                        border = videoOutlinedBorder,
                                                         modifier = Modifier.tvFocusOutline()
                                                     ) {
                                                         Text(if (isLandscapeForced) "Auto Rotate" else "Landscape", color = Color.White)
@@ -710,48 +754,69 @@ fun UniversalVideoPlayerOverlay(
                                         VideoToolPanel.TRACKS_SUBTITLES -> {
                                             Text(
                                                 "AUDIO TRACKS (${state.videoAudioTracks.size})",
-                                                color = Color.White.copy(alpha = 0.85f),
+                                                color = Color.White.copy(alpha = 0.90f),
                                                 style = TelemetryMonoSmall,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             if (state.videoAudioTracks.isEmpty()) {
                                                 Text(
                                                     "Default audio stream active",
-                                                    color = Color.White.copy(alpha = 0.65f),
+                                                    color = Color.White.copy(alpha = 0.72f),
                                                     style = MaterialTheme.typography.bodySmall
                                                 )
                                             } else {
                                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     state.videoAudioTracks.forEachIndexed { idx, track ->
+                                                        val isSelected = state.selectedVideoAudioTrackIndex == idx
                                                         FilterChip(
-                                                            selected = state.selectedVideoAudioTrackIndex == idx,
+                                                            selected = isSelected,
                                                             onClick = { onSelectAudioTrack(idx) },
                                                             label = { Text(track.label) },
+                                                            colors = videoOverlayChipColors,
+                                                            border = FilterChipDefaults.filterChipBorder(
+                                                                enabled = true,
+                                                                selected = isSelected,
+                                                                borderColor = Color.White.copy(alpha = 0.35f)
+                                                            ),
                                                             modifier = Modifier.tvFocusOutline()
                                                         )
                                                     }
                                                 }
                                             }
-                                            HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+                                            HorizontalDivider(color = Color.White.copy(alpha = 0.18f))
                                             Text(
                                                 "SUBTITLES (${state.subtitleLabel ?: "Off"})",
-                                                color = Color.White.copy(alpha = 0.85f),
+                                                color = Color.White.copy(alpha = 0.90f),
                                                 style = TelemetryMonoSmall,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             if (state.embeddedSubtitleTracks.isNotEmpty()) {
                                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    val offSelected = state.selectedEmbeddedSubtitleGroup == -1 && state.subtitleCues.isEmpty()
                                                     FilterChip(
-                                                        selected = state.selectedEmbeddedSubtitleGroup == -1 && state.subtitleCues.isEmpty(),
+                                                        selected = offSelected,
                                                         onClick = { onSelectEmbeddedSubtitle(null) },
                                                         label = { Text("Off") },
+                                                        colors = videoOverlayChipColors,
+                                                        border = FilterChipDefaults.filterChipBorder(
+                                                            enabled = true,
+                                                            selected = offSelected,
+                                                            borderColor = Color.White.copy(alpha = 0.35f)
+                                                        ),
                                                         modifier = Modifier.tvFocusOutline()
                                                     )
                                                     state.embeddedSubtitleTracks.forEach { sub ->
+                                                        val subSelected = state.selectedEmbeddedSubtitleGroup == sub.groupIndex
                                                         FilterChip(
-                                                            selected = state.selectedEmbeddedSubtitleGroup == sub.groupIndex,
+                                                            selected = subSelected,
                                                             onClick = { onSelectEmbeddedSubtitle(sub) },
                                                             label = { Text(sub.label) },
+                                                            colors = videoOverlayChipColors,
+                                                            border = FilterChipDefaults.filterChipBorder(
+                                                                enabled = true,
+                                                                selected = subSelected,
+                                                                borderColor = Color.White.copy(alpha = 0.35f)
+                                                            ),
                                                             modifier = Modifier.tvFocusOutline()
                                                         )
                                                     }
@@ -765,7 +830,10 @@ fun UniversalVideoPlayerOverlay(
                                                     Text("Load .SRT/.VTT/.ASS")
                                                 }
                                                 if (state.subtitleCues.isNotEmpty() || state.selectedEmbeddedSubtitleGroup >= 0) {
-                                                    OutlinedButton(onClick = onClearSubtitles) {
+                                                    OutlinedButton(
+                                                        onClick = onClearSubtitles,
+                                                        border = videoOutlinedBorder
+                                                    ) {
                                                         Text("Off", color = Color.White)
                                                     }
                                                 }
@@ -785,6 +853,7 @@ fun UniversalVideoPlayerOverlay(
                                                     value = state.subtitleSizeMultiplier,
                                                     onValueChange = onChangeSubtitleSize,
                                                     valueRange = 0.7f..2.0f,
+                                                    colors = videoSliderColors,
                                                     modifier = Modifier.weight(1f)
                                                 )
                                             }
@@ -802,18 +871,21 @@ fun UniversalVideoPlayerOverlay(
                                                 )
                                                 OutlinedButton(
                                                     onClick = { onAdjustSubtitleSync(-100L) },
+                                                    border = videoOutlinedBorder,
                                                     modifier = Modifier.tvFocusOutline().testTag("video_sub_sync_minus_btn")
                                                 ) {
                                                     Text("-0.1s", color = Color.White)
                                                 }
                                                 OutlinedButton(
                                                     onClick = onResetSubtitleSync,
+                                                    border = videoOutlinedBorder,
                                                     modifier = Modifier.tvFocusOutline()
                                                 ) {
                                                     Text("0", color = Color.White)
                                                 }
                                                 OutlinedButton(
                                                     onClick = { onAdjustSubtitleSync(100L) },
+                                                    border = videoOutlinedBorder,
                                                     modifier = Modifier.tvFocusOutline().testTag("video_sub_sync_plus_btn")
                                                 ) {
                                                     Text("+0.1s", color = Color.White)
@@ -824,16 +896,23 @@ fun UniversalVideoPlayerOverlay(
                                         VideoToolPanel.PLAYBACK_TIMER -> {
                                             Text(
                                                 "PLAYBACK SPEED",
-                                                color = Color.White.copy(alpha = 0.85f),
+                                                color = Color.White.copy(alpha = 0.90f),
                                                 style = TelemetryMonoSmall,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 4.0f).forEach { spd ->
+                                                    val spdSelected = abs(state.videoSpeed - spd) < 0.01f
                                                     FilterChip(
-                                                        selected = abs(state.videoSpeed - spd) < 0.01f,
+                                                        selected = spdSelected,
                                                         onClick = { onSelectSpeed(spd) },
                                                         label = { Text("${spd}x") },
+                                                        colors = videoOverlayChipColors,
+                                                        border = FilterChipDefaults.filterChipBorder(
+                                                            enabled = true,
+                                                            selected = spdSelected,
+                                                            borderColor = Color.White.copy(alpha = 0.35f)
+                                                        ),
                                                         modifier = Modifier.tvFocusOutline()
                                                     )
                                                 }
@@ -844,7 +923,7 @@ fun UniversalVideoPlayerOverlay(
                                                 } else {
                                                     "LOOP, SLEEP TIMER & BACKGROUND"
                                                 },
-                                                color = Color.White.copy(alpha = 0.85f),
+                                                color = Color.White.copy(alpha = 0.90f),
                                                 style = TelemetryMonoSmall,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -852,29 +931,50 @@ fun UniversalVideoPlayerOverlay(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
+                                                val loopSelected = state.videoRepeatMode.ordinal > 0
                                                 FilterChip(
-                                                    selected = state.videoRepeatMode.ordinal > 0,
+                                                    selected = loopSelected,
                                                     onClick = onCycleRepeatMode,
                                                     label = { Text(state.videoRepeatMode.label) },
+                                                    colors = videoOverlayChipColors,
+                                                    border = FilterChipDefaults.filterChipBorder(
+                                                        enabled = true,
+                                                        selected = loopSelected,
+                                                        borderColor = Color.White.copy(alpha = 0.35f)
+                                                    ),
                                                     modifier = Modifier.tvFocusOutline().testTag("video_loop_btn")
                                                 )
                                                 FilterChip(
                                                     selected = state.videoBackgroundPlayEnabled,
                                                     onClick = onToggleBackgroundPlay,
                                                     label = { Text("Keep Audio on Minimize") },
+                                                    colors = videoOverlayChipColors,
+                                                    border = FilterChipDefaults.filterChipBorder(
+                                                        enabled = true,
+                                                        selected = state.videoBackgroundPlayEnabled,
+                                                        borderColor = Color.White.copy(alpha = 0.35f)
+                                                    ),
                                                     modifier = Modifier.tvFocusOutline()
                                                 )
                                                 listOf(0 to "Timer Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (mins, label) ->
+                                                    val timerSelected = (mins == 0 && state.videoSleepTimerRemainingSec == 0) ||
+                                                        (mins > 0 && state.videoSleepTimerRemainingSec in ((mins - 1) * 60 + 1)..(mins * 60))
                                                     FilterChip(
-                                                        selected = (mins == 0 && state.videoSleepTimerRemainingSec == 0) ||
-                                                            (mins > 0 && state.videoSleepTimerRemainingSec in ((mins - 1) * 60 + 1)..(mins * 60)),
+                                                        selected = timerSelected,
                                                         onClick = { onSelectSleepTimerMinutes(mins) },
                                                         label = { Text(label) },
+                                                        colors = videoOverlayChipColors,
+                                                        border = FilterChipDefaults.filterChipBorder(
+                                                            enabled = true,
+                                                            selected = timerSelected,
+                                                            borderColor = Color.White.copy(alpha = 0.35f)
+                                                        ),
                                                         modifier = Modifier.tvFocusOutline()
                                                     )
                                                 }
                                                 OutlinedButton(
                                                     onClick = onOpenExternalFallback,
+                                                    border = videoOutlinedBorder,
                                                     modifier = Modifier.tvFocusOutline()
                                                 ) {
                                                     Text("External App", color = Color.White)
@@ -908,6 +1008,7 @@ fun UniversalVideoPlayerOverlay(
                                 onValueChange = { fraction ->
                                     onSeekTo((fraction * state.videoDurationMs).toLong())
                                 },
+                                colors = videoSliderColors,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
@@ -930,6 +1031,7 @@ fun UniversalVideoPlayerOverlay(
                                 if (state.videoQueue.size > 1) {
                                     OutlinedButton(
                                         onClick = onPreviousVideo,
+                                        border = videoOutlinedBorder,
                                         modifier = Modifier.tvFocusOutline()
                                     ) {
                                         Text("Prev", color = Color.White)
@@ -958,6 +1060,7 @@ fun UniversalVideoPlayerOverlay(
                                 if (state.videoQueue.size > 1) {
                                     OutlinedButton(
                                         onClick = onNextVideo,
+                                        border = videoOutlinedBorder,
                                         modifier = Modifier.tvFocusOutline()
                                     ) {
                                         Text("Next", color = Color.White)
@@ -972,16 +1075,23 @@ fun UniversalVideoPlayerOverlay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            val zoomPanelOpen = activePanel == VideoToolPanel.ZOOM_DISPLAY
                             FilterChip(
-                                selected = activePanel == VideoToolPanel.ZOOM_DISPLAY,
+                                selected = zoomPanelOpen,
                                 onClick = {
-                                    activePanel = if (activePanel == VideoToolPanel.ZOOM_DISPLAY) {
+                                    activePanel = if (zoomPanelOpen) {
                                         VideoToolPanel.NONE
                                     } else {
                                         VideoToolPanel.ZOOM_DISPLAY
                                     }
                                 },
                                 label = { Text("Zoom / View (${(state.videoZoomScale * 100f).roundToInt()}%)") },
+                                colors = videoOverlayChipColors,
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = zoomPanelOpen,
+                                    borderColor = Color.White.copy(alpha = 0.35f)
+                                ),
                                 modifier = Modifier.tvFocusOutline().testTag("video_zoom_panel_btn")
                             )
                             OutlinedButton(
@@ -989,32 +1099,47 @@ fun UniversalVideoPlayerOverlay(
                                     onCycleAspectMode()
                                     gestureHudText = VideoAspectMode.entries[(state.videoAspectMode.ordinal + 1) % VideoAspectMode.entries.size].label
                                 },
+                                border = videoOutlinedBorder,
                                 modifier = Modifier.tvFocusOutline().testTag("video_aspect_cycle_btn")
                             ) {
                                 Text(state.videoAspectMode.label, color = Color.White)
                             }
+                            val tracksPanelOpen = activePanel == VideoToolPanel.TRACKS_SUBTITLES
                             FilterChip(
-                                selected = activePanel == VideoToolPanel.TRACKS_SUBTITLES,
+                                selected = tracksPanelOpen,
                                 onClick = {
-                                    activePanel = if (activePanel == VideoToolPanel.TRACKS_SUBTITLES) {
+                                    activePanel = if (tracksPanelOpen) {
                                         VideoToolPanel.NONE
                                     } else {
                                         VideoToolPanel.TRACKS_SUBTITLES
                                     }
                                 },
                                 label = { Text("Audio & Subs") },
+                                colors = videoOverlayChipColors,
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = tracksPanelOpen,
+                                    borderColor = Color.White.copy(alpha = 0.35f)
+                                ),
                                 modifier = Modifier.tvFocusOutline().testTag("video_tracks_panel_btn")
                             )
+                            val timerPanelOpen = activePanel == VideoToolPanel.PLAYBACK_TIMER
                             FilterChip(
-                                selected = activePanel == VideoToolPanel.PLAYBACK_TIMER,
+                                selected = timerPanelOpen,
                                 onClick = {
-                                    activePanel = if (activePanel == VideoToolPanel.PLAYBACK_TIMER) {
+                                    activePanel = if (timerPanelOpen) {
                                         VideoToolPanel.NONE
                                     } else {
                                         VideoToolPanel.PLAYBACK_TIMER
                                     }
                                 },
                                 label = { Text("Speed / Loop / Timer") },
+                                colors = videoOverlayChipColors,
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = timerPanelOpen,
+                                    borderColor = Color.White.copy(alpha = 0.35f)
+                                ),
                                 modifier = Modifier.tvFocusOutline().testTag("video_more_controls_btn")
                             )
                         }

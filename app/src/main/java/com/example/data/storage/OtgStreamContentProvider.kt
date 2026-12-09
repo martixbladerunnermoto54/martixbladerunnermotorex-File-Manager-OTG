@@ -116,7 +116,7 @@ class OtgStreamContentProvider : ContentProvider() {
     }
 
     companion object {
-        private const val STREAM_BUFFER_BYTES = 65_536
+        private const val STREAM_BUFFER_BYTES = 262_144
         private const val MAX_ACTIVE_TOKENS = 64
         private val workerCounter = AtomicInteger(1)
 

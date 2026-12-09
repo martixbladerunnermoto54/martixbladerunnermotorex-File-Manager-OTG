@@ -67,7 +67,7 @@ class Phase8DesignAndModeTest {
         for (theme in ThemeMode.entries) {
             assertEquals(theme, ThemeMode.fromKey(theme.storageKey))
         }
-        assertEquals(ThemeMode.MATRIX_DARK, ThemeMode.fromKey("invalid"))
+        assertEquals(ThemeMode.CLEAN_LIGHT, ThemeMode.fromKey("invalid"))
         assertEquals(ThemeMode.BLADERUNNER_DARK, ThemeMode.MATRIX_DARK.next())
         assertEquals(ThemeMode.CLEAN_LIGHT, ThemeMode.BLADERUNNER_DARK.next())
         assertEquals(ThemeMode.MATRIX_DARK, ThemeMode.CLEAN_LIGHT.next())

@@ -1039,10 +1039,11 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
             type = resolvedMime
             putExtra(Intent.EXTRA_STREAM, item.uri)
             putExtra(Intent.EXTRA_TITLE, item.name)
+            clipData = android.content.ClipData.newRawUri(item.name, item.uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return Intent.createChooser(shareIntent, "Share ${item.name}").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
@@ -1090,7 +1091,7 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
     private fun guessMimeType(fileName: String): String = StorageSafetyHelpers.guessMimeType(fileName)
 
     companion object {
-        private const val BUFFER_SIZE_BYTES = 65536 // 64 KB streaming buffer
+        private const val BUFFER_SIZE_BYTES = 262_144 // 256 KB high-speed streaming buffer
         private const val MAX_THUMBNAIL_CACHE_KB = 16 * 1024 // 16 MB bounded LRU cache
 
         private val CHILD_LIST_PROJECTION = arrayOf(

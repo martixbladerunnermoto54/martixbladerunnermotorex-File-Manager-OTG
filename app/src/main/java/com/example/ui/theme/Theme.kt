@@ -44,7 +44,7 @@ enum class ThemeMode(val storageKey: String, val label: String) {
 
     companion object {
         fun fromKey(key: String?): ThemeMode =
-            entries.firstOrNull { it.storageKey == key } ?: MATRIX_DARK
+            entries.firstOrNull { it.storageKey == key } ?: CLEAN_LIGHT
     }
 }
 

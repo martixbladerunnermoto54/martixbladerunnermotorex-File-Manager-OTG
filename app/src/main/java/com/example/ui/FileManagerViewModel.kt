@@ -361,7 +361,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val preferences: StateFlow<UserPreferences> = prefsRepo.preferencesFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = UserPreferences()
+        initialValue = prefsRepo.readInitialStartupPreferences()
     )
 
     val favorites: StateFlow<List<FavoriteFolder>> = preferences
@@ -1167,11 +1167,33 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun closeStorageAnalysis() = storageDiscoveryController.closeStorageAnalysis()
 
     fun setAppMode(mode: AppMode) {
+        prefsRepo.persistAppModeSync(mode)
         viewModelScope.launch { prefsRepo.setAppMode(mode) }
-        if (mode == AppMode.SIMPLE && _activeDestination.value == AppDestination.DUAL_PANE) {
-            _activeDestination.value = AppDestination.HOME
+        if (mode == AppMode.SIMPLE) {
+            when (_activeDestination.value) {
+                AppDestination.DUAL_PANE -> {
+                    _activeDestination.value = if (currentTabState().activeRoot != null) {
+                        AppDestination.BROWSER
+                    } else {
+                        AppDestination.HOME
+                    }
+                }
+                AppDestination.CLOUD_OTHER -> {
+                    _activeDestination.value = AppDestination.HOME
+                }
+                else -> Unit
+            }
         }
         emitMessage("Switched to ${mode.label}")
+    }
+
+    fun toggleAppMode() {
+        val next = if (preferences.value.appMode == AppMode.SIMPLE) {
+            AppMode.ADVANCED
+        } else {
+            AppMode.SIMPLE
+        }
+        setAppMode(next)
     }
 
     private fun ensureAnyRootActiveForBrowse(): Boolean {
@@ -1478,13 +1500,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         capabilitiesJob = viewModelScope.launch {
             val caps = runCatching { volumeEngine.detectCapabilities(dirUri) }.getOrNull()
             val allRoots = _savedOtgRoots.value + _savedLocalRoots.value
-            val route = runCatching {
-                writeRouteResolver.describeRouteBadge(
-                    currentUri = dirUri,
-                    savedRoots = allRoots,
-                    hasPhysicalUsbAttached = usbDevices.value.isNotEmpty()
-                )
-            }.getOrDefault(WriteRouteKind.DIRECT_FILE_PATH)
+            val hasPhysicalUsb = usbDevices.value.isNotEmpty()
+            val route = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    writeRouteResolver.describeRouteBadge(
+                        currentUri = dirUri,
+                        savedRoots = allRoots,
+                        hasPhysicalUsbAttached = hasPhysicalUsb
+                    )
+                }.getOrDefault(WriteRouteKind.DIRECT_FILE_PATH)
+            }
             if (currentTabState().breadcrumbs.lastOrNull()?.uri == dirUri) {
                 _activeCapabilities.value = caps
                 _activeWriteRouteKind.value = route
@@ -2149,8 +2174,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setAppearanceMode(mode: AppearanceMode) {
+        prefsRepo.persistAppearanceModeSync(mode)
         viewModelScope.launch { prefsRepo.setAppearanceMode(mode) }
-        emitMessage("Appearance: ${mode.label}")
+        emitMessage("Theme: ${mode.label}")
     }
 
     fun cycleThemeMode() {

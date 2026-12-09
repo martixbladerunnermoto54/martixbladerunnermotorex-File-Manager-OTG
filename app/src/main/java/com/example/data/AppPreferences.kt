@@ -98,12 +98,46 @@ data class AppModeCapabilities(
     }
 }
 
+/**
+ * Synchronous startup preference keys & pure-Kotlin codecs so frame 0 renders the persisted
+ * Simple/Advanced mode and System/Light/Dark theme with zero launch flash.
+ */
+object StartupPreferencesCodec {
+    const val PREFS_FILE_NAME = "bladerunner_startup_prefs"
+    const val KEY_IS_ADVANCED_MODE = "is_advanced_mode"
+    const val KEY_APP_THEME_MODE = "app_theme_mode"
+    const val KEY_THEME_PALETTE = "theme_palette"
+    const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
+
+    const val THEME_SYSTEM = "system"
+    const val THEME_LIGHT = "light"
+    const val THEME_DARK = "dark"
+
+    fun appModeFromFlag(isAdvanced: Boolean): AppMode =
+        if (isAdvanced) AppMode.ADVANCED else AppMode.SIMPLE
+
+    fun isAdvancedFlag(mode: AppMode): Boolean =
+        mode == AppMode.ADVANCED
+
+    fun appearanceFromKey(raw: String?): AppearanceMode = when (raw?.trim()?.lowercase()) {
+        THEME_LIGHT -> AppearanceMode.LIGHT
+        THEME_DARK -> AppearanceMode.DARK
+        else -> AppearanceMode.SYSTEM
+    }
+
+    fun themeKeyFromAppearance(mode: AppearanceMode): String = when (mode) {
+        AppearanceMode.LIGHT -> THEME_LIGHT
+        AppearanceMode.DARK -> THEME_DARK
+        AppearanceMode.SYSTEM -> THEME_SYSTEM
+    }
+}
+
 data class UserPreferences(
     // General & UI
     val themeMode: ThemeMode = ThemeMode.CLEAN_LIGHT,
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val dynamicColorEnabled: Boolean = true,
-    val appMode: AppMode = AppMode.ADVANCED,
+    val appMode: AppMode = AppMode.SIMPLE,
     val viewMode: ViewMode = ViewMode.LIST,
     val gridColumns: Int = 3,
     val listDensity: ListDensity = ListDensity.COMFORTABLE,
@@ -152,10 +186,54 @@ data class UserPreferences(
 
 class AppPreferencesRepository(private val context: Context) {
 
+    private val startupPrefs by lazy {
+        context.applicationContext.getSharedPreferences(
+            StartupPreferencesCodec.PREFS_FILE_NAME,
+            Context.MODE_PRIVATE
+        )
+    }
+
+    /**
+     * Reads `is_advanced_mode` (default `false` -> Simple Mode) and `app_theme_mode` (default `"system"`)
+     * synchronously before the first Compose frame so launch never flashes Advanced Mode or wrong theme.
+     */
+    fun readInitialStartupPreferences(): UserPreferences {
+        val isAdvanced = startupPrefs.getBoolean(StartupPreferencesCodec.KEY_IS_ADVANCED_MODE, false)
+        val rawThemeMode = startupPrefs.getString(
+            StartupPreferencesCodec.KEY_APP_THEME_MODE,
+            StartupPreferencesCodec.THEME_SYSTEM
+        )
+        val paletteKey = startupPrefs.getString(
+            StartupPreferencesCodec.KEY_THEME_PALETTE,
+            ThemeMode.CLEAN_LIGHT.storageKey
+        )
+        val dynamicColor = startupPrefs.getBoolean(StartupPreferencesCodec.KEY_DYNAMIC_COLOR, true)
+        return UserPreferences(
+            themeMode = ThemeMode.fromKey(paletteKey),
+            appearanceMode = StartupPreferencesCodec.appearanceFromKey(rawThemeMode),
+            dynamicColorEnabled = dynamicColor,
+            appMode = StartupPreferencesCodec.appModeFromFlag(isAdvanced)
+        )
+    }
+
+    fun persistAppModeSync(mode: AppMode) {
+        startupPrefs.edit()
+            .putBoolean(StartupPreferencesCodec.KEY_IS_ADVANCED_MODE, StartupPreferencesCodec.isAdvancedFlag(mode))
+            .apply()
+    }
+
+    fun persistAppearanceModeSync(mode: AppearanceMode) {
+        startupPrefs.edit()
+            .putString(StartupPreferencesCodec.KEY_APP_THEME_MODE, StartupPreferencesCodec.themeKeyFromAppearance(mode))
+            .apply()
+    }
+
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
-        val APPEARANCE_MODE = stringPreferencesKey("appearance_mode")
+        val APPEARANCE_MODE = stringPreferencesKey("app_theme_mode")
+        val LEGACY_APPEARANCE_MODE = stringPreferencesKey("appearance_mode")
         val DYNAMIC_COLOR_ENABLED = booleanPreferencesKey("dynamic_color_enabled")
+        val IS_ADVANCED_MODE = booleanPreferencesKey("is_advanced_mode")
         val APP_MODE = stringPreferencesKey("app_mode")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val GRID_COLUMNS = intPreferencesKey("grid_columns")
@@ -200,13 +278,27 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.bladerunnerPrefsDataStore.data.map { prefs ->
+        val resolvedThemeMode = prefs[Keys.THEME_MODE]?.let { ThemeMode.fromKey(it) } ?: ThemeMode.CLEAN_LIGHT
+        val resolvedAppearance = (prefs[Keys.APPEARANCE_MODE] ?: prefs[Keys.LEGACY_APPEARANCE_MODE])
+            ?.let { StartupPreferencesCodec.appearanceFromKey(it) }
+            ?: StartupPreferencesCodec.appearanceFromKey(
+                startupPrefs.getString(StartupPreferencesCodec.KEY_APP_THEME_MODE, StartupPreferencesCodec.THEME_SYSTEM)
+            )
+        val resolvedAppMode = when {
+            prefs.contains(Keys.IS_ADVANCED_MODE) ->
+                StartupPreferencesCodec.appModeFromFlag(prefs[Keys.IS_ADVANCED_MODE] == true)
+            prefs[Keys.APP_MODE] != null ->
+                AppMode.entries.firstOrNull { it.name == prefs[Keys.APP_MODE] } ?: AppMode.SIMPLE
+            else ->
+                StartupPreferencesCodec.appModeFromFlag(
+                    startupPrefs.getBoolean(StartupPreferencesCodec.KEY_IS_ADVANCED_MODE, false)
+                )
+        }
         UserPreferences(
-            themeMode = prefs[Keys.THEME_MODE]?.let { ThemeMode.fromKey(it) } ?: ThemeMode.CLEAN_LIGHT,
-            appearanceMode = prefs[Keys.APPEARANCE_MODE]?.let { AppearanceMode.fromKey(it) } ?: AppearanceMode.SYSTEM,
+            themeMode = resolvedThemeMode,
+            appearanceMode = resolvedAppearance,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: true,
-            appMode = prefs[Keys.APP_MODE]
-                ?.let { name -> AppMode.entries.firstOrNull { it.name == name } }
-                ?: AppMode.ADVANCED,
+            appMode = resolvedAppMode,
             viewMode = prefs[Keys.VIEW_MODE]
                 ?.let { name -> ViewMode.entries.firstOrNull { it.name == name } }
                 ?: ViewMode.LIST,
@@ -269,19 +361,31 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
+        startupPrefs.edit().putString(StartupPreferencesCodec.KEY_THEME_PALETTE, mode.storageKey).apply()
         context.bladerunnerPrefsDataStore.edit { it[Keys.THEME_MODE] = mode.storageKey }
     }
 
     suspend fun setAppearanceMode(mode: AppearanceMode) {
-        context.bladerunnerPrefsDataStore.edit { it[Keys.APPEARANCE_MODE] = mode.storageKey }
+        val key = StartupPreferencesCodec.themeKeyFromAppearance(mode)
+        persistAppearanceModeSync(mode)
+        context.bladerunnerPrefsDataStore.edit {
+            it[Keys.APPEARANCE_MODE] = key
+            it[Keys.LEGACY_APPEARANCE_MODE] = key
+        }
     }
 
     suspend fun setDynamicColorEnabled(enabled: Boolean) {
+        startupPrefs.edit().putBoolean(StartupPreferencesCodec.KEY_DYNAMIC_COLOR, enabled).apply()
         context.bladerunnerPrefsDataStore.edit { it[Keys.DYNAMIC_COLOR_ENABLED] = enabled }
     }
 
     suspend fun setAppMode(mode: AppMode) {
-        context.bladerunnerPrefsDataStore.edit { it[Keys.APP_MODE] = mode.name }
+        val isAdv = StartupPreferencesCodec.isAdvancedFlag(mode)
+        persistAppModeSync(mode)
+        context.bladerunnerPrefsDataStore.edit {
+            it[Keys.IS_ADVANCED_MODE] = isAdv
+            it[Keys.APP_MODE] = mode.name
+        }
     }
 
     suspend fun setViewMode(mode: ViewMode) {

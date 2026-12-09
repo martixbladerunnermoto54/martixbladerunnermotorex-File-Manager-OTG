@@ -306,6 +306,13 @@ class TransferEngine(
                     _queueJobs.value.firstOrNull { it.id == nextId }
                 }
                 _activeProgress.value = TransferProgressState(isActive = false)
+                TransferServiceCoordinator.publishTerminalResult(
+                    context = appContext,
+                    mode = request.mode,
+                    status = TransferTerminalStatus.COMPLETED,
+                    completedFiles = outcome.completedFiles,
+                    skippedFiles = outcome.skippedFiles
+                )
                 if (finalSnap != null) {
                     val verb = if (request.mode == TransferMode.MOVE) "Moved" else "Copied"
                     val verifiedSuffix = if (request.verifySha256 && outcome.verifiedFiles > 0) {
@@ -326,6 +333,13 @@ class TransferEngine(
                 _activeProgress.value = TransferProgressState(isActive = false)
                 _pendingConflict.value = null
                 conflictDeferred = null
+                TransferServiceCoordinator.publishTerminalResult(
+                    context = appContext,
+                    mode = request.mode,
+                    status = TransferTerminalStatus.CANCELLED,
+                    completedFiles = finalSnap?.completedFiles ?: 0,
+                    skippedFiles = finalSnap?.skippedFiles ?: 0
+                )
                 onNotice("Transfer cancelled — partial files removed safely")
                 if (finalSnap != null) {
                     onJobTerminal(finalSnap, TransferRecoveryStore.fromJobSnapshot(finalSnap))
@@ -339,6 +353,14 @@ class TransferEngine(
                 _activeProgress.value = TransferProgressState(isActive = false)
                 _pendingConflict.value = null
                 conflictDeferred = null
+                TransferServiceCoordinator.publishTerminalResult(
+                    context = appContext,
+                    mode = request.mode,
+                    status = TransferTerminalStatus.FAILED,
+                    completedFiles = finalSnap?.completedFiles ?: 0,
+                    skippedFiles = finalSnap?.skippedFiles ?: 0,
+                    errorMessage = explained
+                )
                 onNotice("Transfer failed: $explained")
                 if (finalSnap != null) {
                     onJobTerminal(finalSnap, TransferRecoveryStore.fromJobSnapshot(finalSnap))
@@ -400,7 +422,8 @@ class TransferEngine(
                 val check = TransferPreflightValidator.validate(
                     files = individualFilesForPreflight,
                     destinationCapabilities = destCaps,
-                    destinationAvailableBytes = destAvail
+                    destinationAvailableBytes = destAvail,
+                    safetyMarginBytes = TransferPreflightValidator.FREE_SPACE_SAFETY_MARGIN_BYTES
                 )
             ) {
                 is PreflightCheckResult.Failed -> throw IOException("${check.title}: ${check.message}")
@@ -411,6 +434,7 @@ class TransferEngine(
         val totalFiles = totalFilesCount.coerceAtLeast(1)
         val totalBytes = totalBytesCount
         val conflictSession = ConflictSession(request.conflictPolicy)
+        val safChildrenCache = HashMap<String, MutableMap<String, DocumentFile>>()
         val startMs = SystemClock.elapsedRealtime()
 
         var completedFiles = 0
@@ -530,7 +554,7 @@ class TransferEngine(
             }
 
             if (item.isDirectory) {
-                val childDestUri = ensureChildDirectory(targetDirUri, safeName)
+                val childDestUri = ensureChildDirectory(targetDirUri, safeName, safChildrenCache)
                 val children = volumeEngine.listFiles(item.uri).getOrThrow()
                 var allChildrenTransferred = true
                 for (child in children) {
@@ -615,6 +639,7 @@ class TransferEngine(
                     targetDirUri = targetDirUri,
                     request = request,
                     conflictSession = conflictSession,
+                    safChildrenCache = safChildrenCache,
                     askConflict = ::askConflict,
                     awaitIfPaused = ::awaitIfPaused,
                     onBytesRead = { delta ->
@@ -813,6 +838,7 @@ class TransferEngine(
         targetDirUri: Uri,
         request: TransferRequest,
         conflictSession: ConflictSession,
+        safChildrenCache: MutableMap<String, MutableMap<String, DocumentFile>>,
         askConflict: suspend (ConflictPrompt) -> ConflictResolution,
         awaitIfPaused: suspend () -> Unit,
         onBytesRead: (Int) -> Unit,
@@ -827,7 +853,19 @@ class TransferEngine(
             throw IOException("SAF destination folder is read-only or unavailable.")
         }
 
-        val existingDoc = parentDoc.findFile(safeName)
+        val dirKey = targetDirUri.toString()
+        val cachedChildren = safChildrenCache.getOrPut(dirKey) {
+            val map = HashMap<String, DocumentFile>()
+            parentDoc.listFiles().forEach { child ->
+                val childName = child.name
+                if (!childName.isNullOrBlank()) {
+                    map[childName] = child
+                }
+            }
+            map
+        }
+
+        val existingDoc = cachedChildren[safeName]
         var targetName = safeName
         var replaceExistingDoc: DocumentFile? = null
 
@@ -862,7 +900,7 @@ class TransferEngine(
                     throw CancellationException("Cancelled at conflict prompt")
                 }
                 ConflictAction.KEEP_BOTH -> {
-                    val existingNames = parentDoc.listFiles().mapNotNull { it.name }.toSet()
+                    val existingNames = cachedChildren.keys
                     targetName = ConflictNameGenerator.generateUniqueName(safeName, existingNames)
                 }
                 ConflictAction.REPLACE -> {
@@ -887,6 +925,7 @@ class TransferEngine(
 
         val writtenDoc = parentDoc.createFile(mime, stagedName)
             ?: throw IOException("Unable to create \"$targetName\" on SAF volume.")
+        cachedChildren[targetName] = writtenDoc
 
         val sourceDigest = if (request.verifySha256) TransferVerifier.newSha256Digest() else null
         val buffer = ByteArray(TransferVerifier.STREAM_BUFFER_BYTES)
@@ -1357,7 +1396,11 @@ class TransferEngine(
         }
     }
 
-    private suspend fun ensureChildDirectory(parentUri: Uri, folderName: String): Uri {
+    private suspend fun ensureChildDirectory(
+        parentUri: Uri,
+        folderName: String,
+        safChildrenCache: MutableMap<String, MutableMap<String, DocumentFile>>
+    ): Uri {
         return when (parentUri.scheme) {
             "file" -> {
                 val parent = uriToFile(parentUri) ?: throw IOException("Local destination folder unavailable.")
@@ -1375,8 +1418,21 @@ class TransferEngine(
             else -> {
                 val parentDoc = StorageSafetyHelpers.resolveSafDocument(appContext, parentUri)
                     ?: throw IOException("SAF destination folder unavailable.")
-                val childDoc = parentDoc.findFile(folderName)?.takeIf { it.isDirectory }
-                    ?: parentDoc.createDirectory(folderName)
+                val dirKey = parentUri.toString()
+                val cachedChildren = safChildrenCache.getOrPut(dirKey) {
+                    val map = HashMap<String, DocumentFile>()
+                    parentDoc.listFiles().forEach { child ->
+                        val childName = child.name
+                        if (!childName.isNullOrBlank()) {
+                            map[childName] = child
+                        }
+                    }
+                    map
+                }
+                val childDoc = cachedChildren[folderName]?.takeIf { it.isDirectory }
+                    ?: parentDoc.createDirectory(folderName)?.also { created ->
+                        cachedChildren[folderName] = created
+                    }
                     ?: throw IOException("Unable to create subfolder \"$folderName\" on SAF volume.")
                 childDoc.uri
             }

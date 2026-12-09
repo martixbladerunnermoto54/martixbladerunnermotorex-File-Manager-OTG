@@ -69,6 +69,7 @@ fun BrowserWorkspaceSection(
     dismissedNtfsBannerKeys: Set<String> = emptySet(),
     canWriteCurrentDir: Boolean,
     showPowerFileTools: Boolean,
+    isAdvancedMode: Boolean = false,
     loadThumbnail: suspend (Uri, Int) -> Bitmap?,
     onSelectTab: (WorkspaceTab) -> Unit,
     onMountFolder: () -> Unit,
@@ -113,28 +114,30 @@ fun BrowserWorkspaceSection(
     ) {
         Spacer(Modifier.height(2.dp))
 
-        DualWorkspaceTabBar(
-            activeTab = browserState.activeTab,
-            isUsbConnected = usbDevices.isNotEmpty(),
-            onSelectTab = onSelectTab
-        )
+        if (isAdvancedMode || browserState.activeRoot == null) {
+            DualWorkspaceTabBar(
+                activeTab = browserState.activeTab,
+                isUsbConnected = usbDevices.isNotEmpty(),
+                onSelectTab = onSelectTab
+            )
 
-        StorageDashboardHeader(
-            activeTab = browserState.activeTab,
-            usbDevices = usbDevices,
-            mountedUsbPartitions = mountedUsbPartitions,
-            storageAccess = storageAccess,
-            savedRoots = activeTabSavedRoots,
-            activeRoot = browserState.activeRoot,
-            storageUsage = browserState.storageUsage,
-            onMountFolder = onMountFolder,
-            onMountDirectUsb = onMountDirectUsb,
-            onSafelyEjectUsb = onSafelyEjectUsb,
-            onRequestUsbPermission = onRequestUsbPermission,
-            onOpenStorageAccessHelper = onOpenStorageAccessHelper,
-            onSelectSavedRoot = onSelectSavedRoot,
-            onRemoveSavedRoot = onRemoveSavedRoot
-        )
+            StorageDashboardHeader(
+                activeTab = browserState.activeTab,
+                usbDevices = usbDevices,
+                mountedUsbPartitions = mountedUsbPartitions,
+                storageAccess = storageAccess,
+                savedRoots = activeTabSavedRoots,
+                activeRoot = browserState.activeRoot,
+                storageUsage = browserState.storageUsage,
+                onMountFolder = onMountFolder,
+                onMountDirectUsb = onMountDirectUsb,
+                onSafelyEjectUsb = onSafelyEjectUsb,
+                onRequestUsbPermission = onRequestUsbPermission,
+                onOpenStorageAccessHelper = onOpenStorageAccessHelper,
+                onSelectSavedRoot = onSelectSavedRoot,
+                onRemoveSavedRoot = onRemoveSavedRoot
+            )
+        }
 
         storageRecoveryBanner?.let { banner ->
             Surface(
@@ -196,85 +199,106 @@ fun BrowserWorkspaceSection(
                     }
                 }
 
-            // Compact Drive Mode & Active Write Route Status Strip
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("drive_write_route_strip"),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                // Active Write Route Badge
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (activeWriteRouteKind == WriteRouteKind.READ_ONLY) {
-                        glass.statusWarnBg
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    },
-                    modifier = Modifier.testTag("active_write_route_chip")
+            if (isAdvancedMode) {
+                // Compact Drive Mode & Active Write Route Status Strip (Advanced Mode)
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("drive_write_route_strip"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = "Write Route: ${activeWriteRouteKind.badgeLabel}",
-                        style = TelemetryMonoSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (activeWriteRouteKind == WriteRouteKind.READ_ONLY) {
-                            glass.statusWarn
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-
-                // USB Filesystem & NTFS Mode Chip (e.g. "NTFS • R/W", "NTFS • Read-Only", "exFAT • R/W")
-                if (activeUsbPartition != null) {
-                    val fsChipText = activeUsbPartition.ntfsMountMode?.chipLabel
-                        ?: "${activeUsbPartition.fsType.label} • ${if (activeUsbPartition.isReadOnly) "Read-Only" else "R/W"}"
+                    // Active Write Route Badge
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (activeUsbPartition.isReadOnly) glass.statusWarnBg else glass.statusOnlineBg,
-                        modifier = Modifier.testTag("usb_fs_mode_chip")
+                        color = if (activeWriteRouteKind == WriteRouteKind.READ_ONLY) {
+                            glass.statusWarnBg
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        modifier = Modifier.testTag("active_write_route_chip")
                     ) {
                         Text(
-                            text = fsChipText,
+                            text = "Write Route: ${activeWriteRouteKind.badgeLabel}",
                             style = TelemetryMonoSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (activeUsbPartition.isReadOnly) glass.statusWarn else glass.statusOnline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (activeWriteRouteKind == WriteRouteKind.READ_ONLY) {
+                                glass.statusWarn
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
 
-                    // Per-session "Force Read-Only" toggle for clean NTFS drives
-                    if (activeUsbPartition.canToggleUserReadOnly) {
-                        val isLocked = activeUsbPartition.ntfsMountMode == NtfsMountMode.READ_ONLY_USER_LOCKED
-                        FilterChip(
-                            selected = isLocked,
-                            onClick = {
-                                onToggleNtfsForceReadOnly(
-                                    activeUsbPartition.deviceId,
-                                    activeUsbPartition.partitionIndex,
-                                    !isLocked
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = if (isLocked) "Force Read-Only: ON" else "Force Read-Only",
-                                    style = TelemetryMonoSmall
-                                )
-                            },
-                            modifier = Modifier.testTag("ntfs_force_readonly_toggle")
-                        )
-                    }
+                    // USB Filesystem & NTFS Mode Chip (e.g. "NTFS • R/W", "NTFS • Read-Only", "exFAT • R/W")
+                    if (activeUsbPartition != null) {
+                        val fsChipText = activeUsbPartition.ntfsMountMode?.chipLabel
+                            ?: "${activeUsbPartition.fsType.label} • ${if (activeUsbPartition.isReadOnly) "Read-Only" else "R/W"}"
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (activeUsbPartition.isReadOnly) glass.statusWarnBg else glass.statusOnlineBg,
+                            modifier = Modifier.testTag("usb_fs_mode_chip")
+                        ) {
+                            Text(
+                                text = fsChipText,
+                                style = TelemetryMonoSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (activeUsbPartition.isReadOnly) glass.statusWarn else glass.statusOnline,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
 
-                    // Prominent Safe Eject chip
-                    if (!activeUsbPartition.isVirtualSandbox) {
-                        AssistChip(
-                            onClick = { onSafelyEjectUsb(activeUsbPartition.deviceId) },
-                            label = { Text("Safe Eject", style = TelemetryMonoSmall) },
-                            modifier = Modifier.testTag("browser_safe_eject_chip")
-                        )
+                        // Per-session "Force Read-Only" toggle for clean NTFS drives
+                        if (activeUsbPartition.canToggleUserReadOnly) {
+                            val isLocked = activeUsbPartition.ntfsMountMode == NtfsMountMode.READ_ONLY_USER_LOCKED
+                            FilterChip(
+                                selected = isLocked,
+                                onClick = {
+                                    onToggleNtfsForceReadOnly(
+                                        activeUsbPartition.deviceId,
+                                        activeUsbPartition.partitionIndex,
+                                        !isLocked
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (isLocked) "Force Read-Only: ON" else "Force Read-Only",
+                                        style = TelemetryMonoSmall
+                                    )
+                                },
+                                modifier = Modifier.testTag("ntfs_force_readonly_toggle")
+                            )
+                        }
+
+                        // Prominent Safe Eject chip
+                        if (!activeUsbPartition.isVirtualSandbox) {
+                            AssistChip(
+                                onClick = { onSafelyEjectUsb(activeUsbPartition.deviceId) },
+                                label = { Text("Safe Eject", style = TelemetryMonoSmall) },
+                                modifier = Modifier.testTag("browser_safe_eject_chip")
+                            )
+                        }
                     }
+                }
+            } else if (activeUsbPartition != null && !activeUsbPartition.isVirtualSandbox) {
+                // Simple Mode: ultra-compact single-row Safe Eject bar only when browsing physical USB OTG
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${activeUsbPartition.displayName} • ${activeUsbPartition.fsType.label}",
+                        style = TelemetryMonoSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    AssistChip(
+                        onClick = { onSafelyEjectUsb(activeUsbPartition.deviceId) },
+                        label = { Text("Safe Eject", style = TelemetryMonoSmall) },
+                        modifier = Modifier.testTag("browser_safe_eject_chip")
+                    )
                 }
             }
 

@@ -55,7 +55,10 @@ object Media3SessionHost {
         val appContext = context.applicationContext
         val intent = Intent(appContext, PlaybackMediaService::class.java)
         val started = runCatching { appContext.startService(intent) }.isSuccess
-        if (!started && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        if (!started &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            sharedAudioPlayer?.playWhenReady == true
+        ) {
             runCatching { androidx.core.content.ContextCompat.startForegroundService(appContext, intent) }
         }
     }

@@ -496,10 +496,10 @@ class UsbBulkBlockSession private constructor(
 
     companion object {
         fun findBotInterface(device: UsbDevice): Triple<UsbInterface, UsbEndpoint, UsbEndpoint>? {
+            var fallbackCandidate: Triple<UsbInterface, UsbEndpoint, UsbEndpoint>? = null
             for (i in 0 until device.interfaceCount) {
                 val iface = device.getInterface(i)
                 if (iface.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE &&
-                    iface.interfaceSubclass == UsbScsiBotProtocol.USB_SUBCLASS_SCSI_TRANSPARENT &&
                     iface.interfaceProtocol == UsbScsiBotProtocol.USB_PROTOCOL_BULK_ONLY
                 ) {
                     var epIn: UsbEndpoint? = null
@@ -512,11 +512,18 @@ class UsbBulkBlockSession private constructor(
                         }
                     }
                     if (epIn != null && epOut != null) {
-                        return Triple(iface, epIn, epOut)
+                        if (iface.interfaceSubclass == UsbScsiBotProtocol.USB_SUBCLASS_SCSI_TRANSPARENT) {
+                            return Triple(iface, epIn, epOut)
+                        }
+                        if (fallbackCandidate == null &&
+                            (iface.interfaceSubclass == 0x05 || iface.interfaceSubclass == 0x01)
+                        ) {
+                            fallbackCandidate = Triple(iface, epIn, epOut)
+                        }
                     }
                 }
             }
-            return null
+            return fallbackCandidate
         }
 
         fun open(device: UsbDevice, connection: UsbDeviceConnection): Result<UsbBulkBlockSession> {
@@ -532,6 +539,9 @@ class UsbBulkBlockSession private constructor(
                     IOException("Unable to claim USB Mass Storage interface (may be busy with Android OS mount).")
                 )
             }
+            // Dual UAS/BOT USB-C SSDs (Samsung T5/T7, SanDisk Extreme, NVMe enclosures) on Stock Android
+            // may stay on the UAS alternate setting until setInterface explicitly activates BOT.
+            runCatching { connection.setInterface(iface) }
 
             return runCatching {
                 var tag = 1
@@ -555,10 +565,10 @@ class UsbBulkBlockSession private constructor(
                     UsbScsiBotProtocol.ScsiInquiryInfo(0, true, "", device.productName ?: "USB Storage", "")
                 }
 
-                // Wait for TEST UNIT READY (drives often return UNIT ATTENTION on first command)
+                // Wait for TEST UNIT READY (USB SSDs & card readers often return UNIT ATTENTION / spin-up)
                 var ready = false
                 var writeProtected = false
-                for (attempt in 0 until 4) {
+                for (attempt in 0 until 8) {
                     val turResult = runCatching {
                         executeScsi(
                             connection = connection,
@@ -598,7 +608,7 @@ class UsbBulkBlockSession private constructor(
                     if (sense?.senseKey == 0x07) {
                         writeProtected = true
                     }
-                    Thread.sleep(100L)
+                    Thread.sleep(125L)
                 }
                 if (!ready) {
                     performBotResetRecovery(connection, iface.id, epIn, epOut)

@@ -18,14 +18,14 @@ data class VerificationResult(
 )
 
 /**
- * Streaming, bounded-memory (64 KB buffer) SHA-256 transfer integrity verifier.
+ * Streaming, bounded-memory (256 KB buffer) SHA-256 transfer integrity verifier.
  *
  * Designed for large files (4 GB+) on USB OTG drives and local storage without loading
  * entire payloads into heap memory.
  */
 object TransferVerifier {
 
-    const val STREAM_BUFFER_BYTES = 65_536
+    const val STREAM_BUFFER_BYTES = 262_144
 
     fun newSha256Digest(): MessageDigest = MessageDigest.getInstance("SHA-256")
 

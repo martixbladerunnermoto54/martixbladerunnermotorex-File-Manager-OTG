@@ -36,17 +36,25 @@ data class DetectedFilesystemInfo(
 object TransferPreflightValidator {
 
     /**
+     * Safety headroom reserved on destination volumes (FAT32/exFAT/NTFS metadata & OS journaling).
+     */
+    const val FREE_SPACE_SAFETY_MARGIN_BYTES: Long = 16L * 1024L * 1024L
+
+    /**
      * Validates a transfer batch before any destination file is created.
      *
      * @param files list of (fileName, fileSizeBytes) for individual non-directory files to write
      * @param destinationCapabilities dynamically detected capabilities of the target folder
      * @param destinationAvailableBytes free space on destination volume, or null if provider hides it
+     * @param additionalDirectoryBytes optional extra bytes from nested entries
+     * @param safetyMarginBytes optional headroom reserved beyond exact payload bytes
      */
     fun validate(
         files: List<Pair<String, Long>>,
         destinationCapabilities: StorageCapabilities?,
         destinationAvailableBytes: Long?,
-        additionalDirectoryBytes: Long = 0L
+        additionalDirectoryBytes: Long = 0L,
+        safetyMarginBytes: Long = 0L
     ): PreflightCheckResult {
         if (files.isEmpty() && additionalDirectoryBytes <= 0L) {
             return PreflightCheckResult.Failed(
@@ -81,11 +89,18 @@ object TransferPreflightValidator {
         for ((_, size) in files) {
             totalRequiredBytes = saturatedAdd(totalRequiredBytes, size.coerceAtLeast(0L))
         }
-        if (destinationAvailableBytes != null && totalRequiredBytes > destinationAvailableBytes) {
+        val safeMargin = safetyMarginBytes.coerceAtLeast(0L)
+        val requiredWithMargin = saturatedAdd(totalRequiredBytes, safeMargin)
+        if (destinationAvailableBytes != null && requiredWithMargin > destinationAvailableBytes) {
+            val marginSuffix = if (safeMargin > 0L) {
+                " (+ ${FileFormatting.formatFileSize(safeMargin)} safety margin)"
+            } else {
+                ""
+            }
             return PreflightCheckResult.Failed(
                 code = PreflightErrorCode.INSUFFICIENT_FREE_SPACE,
                 title = "Not Enough Free Space",
-                message = "Transfer requires ${FileFormatting.formatFileSize(totalRequiredBytes)}, but destination only has ${FileFormatting.formatFileSize(destinationAvailableBytes)} available."
+                message = "Transfer requires ${FileFormatting.formatFileSize(totalRequiredBytes)}$marginSuffix, but destination only has ${FileFormatting.formatFileSize(destinationAvailableBytes)} available."
             )
         }
 

@@ -4,6 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,8 +19,9 @@ import kotlinx.coroutines.launch
  * Real-time monitor for internal device storage and OS-mounted removable volumes
  * (SD cards, USB OTG drives, USB card readers).
  *
- * Listens for Android `ACTION_MEDIA_MOUNTED`, `ACTION_MEDIA_UNMOUNTED`, `ACTION_MEDIA_EJECT`,
- * and `ACTION_MEDIA_REMOVED` broadcasts and refreshes [DeviceStorageDiscovery] strictly on `Dispatchers.IO`.
+ * Uses both `StorageManager.StorageVolumeCallback` (Android 11–16+, ideal for Stock Android
+ * instant USB OTG mount/unmount notifications) and `ACTION_MEDIA_*` broadcasts (Android 7–16+),
+ * refreshing [DeviceStorageDiscovery] strictly on `Dispatchers.IO`.
  */
 class StorageVolumeMonitor(
     private val context: Context,
@@ -31,6 +35,7 @@ class StorageVolumeMonitor(
     val externalVolumes: StateFlow<List<DiscoveredExternalVolume>> = _externalVolumes.asStateFlow()
 
     private var registered = false
+    private var volumeCallback: StorageManager.StorageVolumeCallback? = null
 
     private val mediaReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -48,12 +53,28 @@ class StorageVolumeMonitor(
             addAction(Intent.ACTION_MEDIA_REMOVED)
             addDataScheme("file")
         }
-        ContextCompat.registerReceiver(
-            context,
-            mediaReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                mediaReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                if (storageManager != null) {
+                    val cb = object : StorageManager.StorageVolumeCallback() {
+                        override fun onStateChanged(volume: StorageVolume) {
+                            refreshNow()
+                        }
+                    }
+                    storageManager.registerStorageVolumeCallback(ContextCompat.getMainExecutor(context), cb)
+                    volumeCallback = cb
+                }
+            }
+        }
         registered = true
     }
 
@@ -63,6 +84,16 @@ class StorageVolumeMonitor(
             context.unregisterReceiver(mediaReceiver)
         } catch (_: IllegalArgumentException) {
             // Already unregistered
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val cb = volumeCallback
+            volumeCallback = null
+            if (cb != null) {
+                runCatching {
+                    val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                    storageManager?.unregisterStorageVolumeCallback(cb)
+                }
+            }
         }
         registered = false
     }

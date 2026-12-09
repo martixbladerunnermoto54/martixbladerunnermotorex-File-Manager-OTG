@@ -99,9 +99,10 @@ class RawUsbHardwareInspector(
     val connectedDevices: StateFlow<List<UsbHardwareTelemetry>> = _connectedDevices.asStateFlow()
 
     private val usbPermissionAction: String = "${appContext.packageName}.USB_PERMISSION"
-    private val isRegistered = AtomicBoolean(false)
+    private val isSystemReceiverRegistered = AtomicBoolean(false)
+    private val isPermissionReceiverRegistered = AtomicBoolean(false)
 
-    private val usbReceiver = object : BroadcastReceiver() {
+    private val usbSystemReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             when (intent?.action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
@@ -118,46 +119,76 @@ class RawUsbHardwareInspector(
                     refreshDevices()
                     onUsbDetached(device?.deviceId, label)
                 }
-
-                usbPermissionAction -> {
-                    val device = extractUsbDevice(intent)
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    refreshDevices()
-                    val label = runCatching { device?.productName?.takeIf { it.isNotBlank() } }.getOrNull()
-                        ?: device?.deviceName
-                        ?: "USB Device"
-                    onUsbPermissionResult(device?.deviceId, label, granted)
-                }
             }
+        }
+    }
+
+    /**
+     * Separate receiver registered with [ContextCompat.RECEIVER_EXPORTED] so Stock Android 13–16+
+     * `com.android.systemui` can deliver the custom `PendingIntent` USB permission callback across UIDs.
+     * Always cross-checks [UsbManager.hasPermission] to prevent spoofed broadcasts.
+     */
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != usbPermissionAction) return
+            val device = extractUsbDevice(intent)
+            val extraGranted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            val verifiedGranted = extraGranted && (device == null || usbManager?.hasPermission(device) == true)
+            refreshDevices()
+            val label = runCatching { device?.productName?.takeIf { it.isNotBlank() } }.getOrNull()
+                ?: device?.deviceName
+                ?: "USB Device"
+            onUsbPermissionResult(device?.deviceId, label, verifiedGranted)
         }
     }
 
     fun startMonitoring() {
         refreshDevices()
-        if (!isRegistered.compareAndSet(false, true)) return
-        val filter = IntentFilter().apply {
-            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-            addAction(usbPermissionAction)
+        if (isSystemReceiverRegistered.compareAndSet(false, true)) {
+            val systemFilter = IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            try {
+                ContextCompat.registerReceiver(
+                    appContext,
+                    usbSystemReceiver,
+                    systemFilter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+            } catch (_: Exception) {
+                isSystemReceiverRegistered.set(false)
+            }
         }
-        try {
-            ContextCompat.registerReceiver(
-                appContext,
-                usbReceiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
-        } catch (_: Exception) {
-            isRegistered.set(false)
+        if (isPermissionReceiverRegistered.compareAndSet(false, true)) {
+            val permFilter = IntentFilter(usbPermissionAction)
+            try {
+                ContextCompat.registerReceiver(
+                    appContext,
+                    usbPermissionReceiver,
+                    permFilter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+            } catch (_: Exception) {
+                isPermissionReceiverRegistered.set(false)
+            }
         }
     }
 
     fun stopMonitoring() {
-        if (!isRegistered.compareAndSet(true, false)) return
-        try {
-            appContext.unregisterReceiver(usbReceiver)
-        } catch (_: IllegalArgumentException) {
-            // Already unregistered
+        if (isSystemReceiverRegistered.compareAndSet(true, false)) {
+            try {
+                appContext.unregisterReceiver(usbSystemReceiver)
+            } catch (_: IllegalArgumentException) {
+                // Already unregistered
+            }
+        }
+        if (isPermissionReceiverRegistered.compareAndSet(true, false)) {
+            try {
+                appContext.unregisterReceiver(usbPermissionReceiver)
+            } catch (_: IllegalArgumentException) {
+                // Already unregistered
+            }
         }
     }
 

@@ -8,8 +8,14 @@
     <root-path
         name="mounted_storage"
         path="storage/" />
-    <!-- App cache for safe temporary viewer/export handoffs -->
+    <!-- App cache and internal/external private files for safe temporary viewer/export handoffs -->
     <cache-path
         name="app_cache"
+        path="." />
+    <files-path
+        name="app_files"
+        path="." />
+    <external-cache-path
+        name="external_cache"
         path="." />
 </paths>

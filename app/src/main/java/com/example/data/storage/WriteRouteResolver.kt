@@ -3,12 +3,14 @@ package com.example.data.storage
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.SavedFolderRoot
 import com.example.data.usb.NtfsMountMode
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Snapshot of a persisted SAF tree grant used for pure-Kotlin route matching & unit tests.
@@ -17,7 +19,8 @@ data class PersistedSafGrantDescriptor(
     val treeUriString: String,
     val volumeUuid: String?,
     val displayName: String,
-    val isWritable: Boolean
+    val isWritable: Boolean,
+    val treeBasePath: String = ""
 )
 
 /**
@@ -39,8 +42,9 @@ data class ActiveUsbPartitionDescriptor(
  *
  * Route precedence when writing to an external/removable path:
  * 1. Direct writable `file://` path (Internal Storage or OEM-writable external mount).
- * 2. Persisted writable SAF Document Tree matching the removable volume's UUID (`/storage/XXXX-XXXX/...`),
- *    automatically translating nested relative subpaths!
+ * 2. Persisted writable SAF Document Tree matching the removable volume's UUID (`/storage/XXXX-XXXX/...`)
+ *    and covering the target subpath (root or deepest matching subfolder grant), automatically
+ *    translating nested relative subpaths without duplicating folder segments!
  * 3. Active writable Tier-3 Direct USB OTG session (`usb://`) when connected.
  * 4. Structured [WriteRouteResolution.NeedsUserAction] prompt (SAF picker or USB OTG mode) — never looping silently!
  */
@@ -48,6 +52,11 @@ class WriteRouteResolver(
     private val context: Context,
     private val usbEngine: UsbBlockStorageEngine
 ) {
+    private val directWriteProbeCache = ConcurrentHashMap<String, Pair<Long, Boolean>>()
+
+    fun invalidateProbeCache() {
+        directWriteProbeCache.clear()
+    }
 
     fun resolveForUri(
         destinationUri: Uri,
@@ -163,14 +172,17 @@ class WriteRouteResolver(
                 if (perm.isWritePermission) {
                     val uriStr = perm.uri.toString()
                     if (seen.add(uriStr)) {
-                        val uuid = extractSafVolumeUuid(uriStr)
+                        val parsedGrant = extractSafVolumeAndBasePath(uriStr)
+                        val uuid = parsedGrant?.first
+                        val basePath = parsedGrant?.second.orEmpty()
                         val name = savedRoots.firstOrNull { it.uriString == uriStr }?.displayName ?: (uuid ?: "External Storage")
                         result.add(
                             PersistedSafGrantDescriptor(
                                 treeUriString = uriStr,
                                 volumeUuid = uuid,
                                 displayName = name,
-                                isWritable = true
+                                isWritable = true,
+                                treeBasePath = basePath
                             )
                         )
                     }
@@ -184,12 +196,14 @@ class WriteRouteResolver(
                 val parsed = root.uriString.toUri()
                 val doc = StorageSafetyHelpers.resolveSafDocument(context, parsed)
                 val writable = doc != null && doc.exists() && doc.canWrite()
+                val parsedGrant = extractSafVolumeAndBasePath(root.uriString)
                 result.add(
                     PersistedSafGrantDescriptor(
                         treeUriString = root.uriString,
-                        volumeUuid = extractSafVolumeUuid(root.uriString),
+                        volumeUuid = parsedGrant?.first,
                         displayName = root.displayName,
-                        isWritable = writable
+                        isWritable = writable,
+                        treeBasePath = parsedGrant?.second.orEmpty()
                     )
                 )
             }
@@ -217,14 +231,23 @@ class WriteRouteResolver(
         if (!dir.exists() || !dir.isDirectory) return false
         if (!dir.canWrite()) return false
         // On Android 10+, File.canWrite() can return true on removable /storage/XXXX-XXXX
-        // even when POSIX open(O_CREAT) fails with EACCES; perform a safe probe on removable paths!
+        // even when POSIX open(O_CREAT) fails with EACCES; perform a short-TTL cached probe!
         if (!isInternalStoragePath(dir.absolutePath)) {
-            return runCatching {
+            val cacheKey = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            val nowMs = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())
+            directWriteProbeCache[cacheKey]?.let { (ts, result) ->
+                if ((nowMs - ts) in 0L..PROBE_CACHE_TTL_MS) {
+                    return result
+                }
+            }
+            val writable = runCatching {
                 val probe = File(dir, ".br_probe_${System.nanoTime()}")
                 val created = probe.createNewFile()
                 if (created) probe.delete()
                 created
             }.getOrDefault(false)
+            directWriteProbeCache[cacheKey] = nowMs to writable
+            return writable
         }
         return true
     }
@@ -237,6 +260,7 @@ class WriteRouteResolver(
     }
 
     companion object {
+        private const val PROBE_CACHE_TTL_MS = 5_000L
         private val REMOVABLE_STORAGE_REGEX = Regex("^/storage/([0-9A-Za-z._-]+)(?:/(.*))?$")
 
         /**
@@ -256,9 +280,12 @@ class WriteRouteResolver(
         }
 
         /**
-         * Extracts the storage volume UUID (e.g. `1A2B-3C4D` or `primary`) from a SAF tree/document URI string.
+         * Extracts `(volumeUuid, baseSubpath)` from a SAF tree/document URI string.
+         * Examples:
+         * - `.../tree/1A2B-3C4D%3A` -> `("1A2B-3C4D", "")`
+         * - `.../tree/1A2B-3C4D%3AMovies%2F4K` -> `("1A2B-3C4D", "Movies/4K")`
          */
-        fun extractSafVolumeUuid(uriString: String): String? {
+        fun extractSafVolumeAndBasePath(uriString: String): Pair<String, String>? {
             val decoded = runCatching { java.net.URLDecoder.decode(uriString, "UTF-8") }.getOrDefault(uriString)
             val marker = "/tree/"
             val idx = decoded.indexOf(marker)
@@ -266,8 +293,40 @@ class WriteRouteResolver(
             val afterTree = decoded.substring(idx + marker.length)
             val docId = afterTree.substringBefore("/document/")
             val colonIdx = docId.indexOf(':')
-            val volume = if (colonIdx > 0) docId.substring(0, colonIdx) else docId
-            return volume.trim().takeIf { it.isNotEmpty() }
+            val volume = (if (colonIdx > 0) docId.substring(0, colonIdx) else docId).trim()
+            if (volume.isEmpty()) return null
+            val basePath = if (colonIdx >= 0) {
+                docId.substring(colonIdx + 1).trim('/')
+            } else {
+                ""
+            }
+            return volume to basePath
+        }
+
+        /**
+         * Extracts the storage volume UUID (e.g. `1A2B-3C4D` or `primary`) from a SAF tree/document URI string.
+         */
+        fun extractSafVolumeUuid(uriString: String): String? =
+            extractSafVolumeAndBasePath(uriString)?.first
+
+        /**
+         * Computes the relative path inside a SAF grant whose tree base path is [grantBasePath]
+         * to reach [targetSubpath].
+         * - Root grant (`grantBasePath == ""`) covers every path -> returns normalized [targetSubpath].
+         * - Subfolder grant (`grantBasePath == "Movies"`) covers `"Movies"` -> `""`, and `"Movies/Action"` -> `"Action"`.
+         * - Sibling or parent outside the grant (`targetSubpath == "DCIM"` or `"MoviesExtra"`) -> returns `null`!
+         */
+        fun computeRelativeSubpathForGrant(targetSubpath: String, grantBasePath: String): String? {
+            val normTarget = targetSubpath.trim('/')
+            val normBase = grantBasePath.trim('/')
+            if (normBase.isEmpty()) return normTarget
+            if (normTarget.equals(normBase, ignoreCase = true)) return ""
+            val prefix = "$normBase/"
+            return if (normTarget.startsWith(prefix, ignoreCase = true)) {
+                normTarget.substring(prefix.length).trim('/')
+            } else {
+                null
+            }
         }
 
         /**
@@ -287,20 +346,32 @@ class WriteRouteResolver(
             val uuid = parsed?.first
             val relSubpath = parsed?.second.orEmpty()
 
-            // 1. Prefer matching persisted writable SAF grant for the same volume UUID
+            // 1. Prefer deepest matching persisted writable SAF grant covering (uuid, relSubpath)
             if (uuid != null) {
-                val matchingSaf = safGrants.firstOrNull { grant ->
-                    grant.isWritable && grant.volumeUuid != null && grant.volumeUuid.equals(uuid, ignoreCase = true)
-                }
-                if (matchingSaf != null) {
-                    val mapped = safSubpathMapper(matchingSaf.treeUriString, relSubpath)
+                val matchingGrants = safGrants
+                    .asSequence()
+                    .filter { grant ->
+                        grant.isWritable && grant.volumeUuid != null && grant.volumeUuid.equals(uuid, ignoreCase = true)
+                    }
+                    .mapNotNull { grant ->
+                        val effectiveBase = grant.treeBasePath.ifBlank {
+                            extractSafVolumeAndBasePath(grant.treeUriString)?.second.orEmpty()
+                        }
+                        val grantRelative = computeRelativeSubpathForGrant(relSubpath, effectiveBase)
+                        if (grantRelative != null) Triple(grant, grantRelative, effectiveBase.length) else null
+                    }
+                    .sortedByDescending { it.third }
+                    .toList()
+
+                for ((grant, grantRelative, _) in matchingGrants) {
+                    val mapped = safSubpathMapper(grant.treeUriString, grantRelative)
                     if (mapped != null) {
                         return WriteRouteResolution.Resolved(
                             routeKind = WriteRouteKind.SAF_DOCUMENT_TREE,
                             targetKind = StorageTargetKind.REMOVABLE_SD_OR_USB_OS,
                             effectiveUri = mapped.first,
                             effectiveUriString = mapped.second,
-                            displaySummary = "Auto-routed via SAF Folder Access (${matchingSaf.displayName})"
+                            displaySummary = "Auto-routed via SAF Folder Access (${grant.displayName})"
                         )
                     }
                 }

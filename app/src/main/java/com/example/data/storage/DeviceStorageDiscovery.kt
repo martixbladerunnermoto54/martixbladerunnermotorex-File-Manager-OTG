@@ -1,6 +1,7 @@
 package com.example.data.storage
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -108,6 +109,12 @@ class DeviceStorageDiscovery(
             ?: return@withContext emptyList()
         val snapshot = accessCoordinator.currentSnapshot()
         val hasDirectAccess = snapshot.isEnhancedStorageGranted
+        val legacyExternalAppDirs: List<String> = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            runCatching { context.getExternalFilesDirs(null)?.mapNotNull { it?.absolutePath }.orEmpty() }
+                .getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
 
         try {
             storageManager.storageVolumes
@@ -123,7 +130,7 @@ class DeviceStorageDiscovery(
                     val dir: File? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         runCatching { vol.directory }.getOrNull()
                     } else {
-                        null
+                        resolveLegacyVolumeDirectory(uuid, legacyExternalAppDirs)
                     }
 
                     val stat = if (mounted && dir != null && dir.exists()) {
@@ -169,6 +176,21 @@ class DeviceStorageDiscovery(
         }
     }
 
+    private fun resolveLegacyVolumeDirectory(uuid: String?, appExternalDirs: List<String>): File? {
+        if (!uuid.isNullOrBlank()) {
+            for (path in appExternalDirs) {
+                val root = extractRemovableRootFromAppExternalDir(path, expectedUuid = uuid)
+                if (root != null) {
+                    val file = File(root)
+                    if (file.exists()) return file
+                }
+            }
+            val directCandidate = File("/storage/$uuid")
+            if (directCandidate.exists()) return directCandidate
+        }
+        return null
+    }
+
     private fun formatTitleToken(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return trimmed
@@ -176,6 +198,53 @@ class DeviceStorageDiscovery(
         if (trimmed.length <= 4 && trimmed.all { it.isUpperCase() || it.isDigit() }) return trimmed
         return trimmed.replaceFirstChar { ch ->
             if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+        }
+    }
+
+    companion object {
+        /**
+         * Pure-Kotlin helper extracting `/storage/<UUID>` from an Android 8–10 app-specific
+         * external files directory like `/storage/4A3B-9C1D/Android/data/com.pkg/files`.
+         */
+        fun extractRemovableRootFromAppExternalDir(
+            appExternalDirPath: String,
+            expectedUuid: String? = null
+        ): String? {
+            val idx = appExternalDirPath.indexOf("/Android/data/")
+            if (idx <= 0) return null
+            val candidateRoot = appExternalDirPath.substring(0, idx).trimEnd('/')
+            val parsed = WriteRouteResolver.parseRemovableMountPath(candidateRoot) ?: return null
+            val foundUuid = parsed.first
+            if (expectedUuid != null && !foundUuid.equals(expectedUuid, ignoreCase = true)) {
+                return null
+            }
+            return "/storage/$foundUuid"
+        }
+
+        /**
+         * Builds the official Stock Android 10–16+ `StorageVolume.createOpenDocumentTreeIntent()`
+         * targeted directly at the removable USB OTG / SD volume matching [volumeUuid] (or the
+         * first mounted removable volume if [volumeUuid] is null and only one is attached).
+         * Returns `null` on API < 29 or if no matching removable volume is mounted.
+         */
+        fun buildOpenDocumentTreeIntentForVolume(context: Context, volumeUuid: String?): Intent? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+            val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                ?: return null
+            return runCatching {
+                val mountedRemovable = storageManager.storageVolumes.filter { vol ->
+                    vol.isRemovable &&
+                        (vol.state == Environment.MEDIA_MOUNTED || vol.state == Environment.MEDIA_MOUNTED_READ_ONLY)
+                }
+                val target = when {
+                    !volumeUuid.isNullOrBlank() -> mountedRemovable.firstOrNull { vol ->
+                        vol.uuid?.equals(volumeUuid, ignoreCase = true) == true
+                    }
+                    mountedRemovable.size == 1 -> mountedRemovable.first()
+                    else -> null
+                }
+                target?.createOpenDocumentTreeIntent()
+            }.getOrNull()
         }
     }
 }

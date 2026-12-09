@@ -60,6 +60,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppMode
 import com.example.data.AppModeCapabilities
 import com.example.data.FileCategory
 import com.example.data.FileFormatting
@@ -241,6 +242,7 @@ private fun BladeRunnerOtgApp(
     var dualPaneDeleteTargets by remember { mutableStateOf<Pair<PaneSide, List<FileItem>>?>(null) }
     var destinationSheetPayload by remember { mutableStateOf<Pair<List<FileItem>, TransferMode>?>(null) }
 
+    val isAdvancedMode = preferences.appMode == AppMode.ADVANCED
     val modeCaps = remember(preferences.appMode) { AppModeCapabilities.forMode(preferences.appMode) }
     val canWriteCurrentDir = activeCapabilities?.canWrite != false || activeWriteRouteKind != WriteRouteKind.READ_ONLY
     val activeQueueCount = remember(transferQueueJobs) { transferQueueJobs.count { !it.status.isTerminal } }
@@ -284,6 +286,23 @@ private fun BladeRunnerOtgApp(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) viewModel.onTreeUriGrantedForCurrentTab(uri)
+    }
+
+    val volumeSafIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val treeUri = result.data?.data
+        if (treeUri != null) viewModel.onTreeUriGrantedForCurrentTab(treeUri)
+    }
+
+    fun launchSafPickerForVolume(volumeUuid: String?) {
+        val targetedIntent = com.example.data.storage.DeviceStorageDiscovery
+            .buildOpenDocumentTreeIntentForVolume(context, volumeUuid)
+        if (targetedIntent != null) {
+            val launched = runCatching { volumeSafIntentLauncher.launch(targetedIntent) }.isSuccess
+            if (launched) return
+        }
+        mountTabTreeLauncher.launch(WriteRouteResolver.buildSafInitialTreeHintUri(volumeUuid))
     }
 
     val transferTargetLauncher = rememberLauncherForActivityResult(
@@ -532,6 +551,7 @@ private fun BladeRunnerOtgApp(
                 AppAdaptiveNavigationRail(
                     activeDestination = activeDestination,
                     activeTab = browserState.activeTab,
+                    isAdvancedMode = isAdvancedMode,
                     onNavigateBrowse = viewModel::navigateToHome,
                     onNavigateStorage = viewModel::navigateToStorageTab,
                     onNavigateUsbOtg = viewModel::navigateToUsbOtgTab,
@@ -580,7 +600,9 @@ private fun BladeRunnerOtgApp(
                         onOpenDuplicateFinder = viewModel::openDuplicateFinder,
                         onOpenRecentLocationsSheet = { showRecentLocationsSheet = true },
                         onOpenStorageAccessDialog = { showStorageAccessDialog = true },
-                        onOpenOtgHealthCheck = viewModel::openOtgHealthCheck
+                        onOpenOtgHealthCheck = viewModel::openOtgHealthCheck,
+                        onToggleAppMode = viewModel::toggleAppMode,
+                        onSelectAppearanceMode = viewModel::setAppearanceMode
                     )
                 },
                 floatingActionButton = {
@@ -697,6 +719,7 @@ private fun BladeRunnerOtgApp(
                             AppAdaptiveNavigationBar(
                                 activeDestination = activeDestination,
                                 activeTab = browserState.activeTab,
+                                isAdvancedMode = isAdvancedMode,
                                 onNavigateBrowse = viewModel::navigateToHome,
                                 onNavigateStorage = viewModel::navigateToStorageTab,
                                 onNavigateUsbOtg = viewModel::navigateToUsbOtgTab,
@@ -740,7 +763,10 @@ private fun BladeRunnerOtgApp(
                             onOpenSettings = viewModel::navigateToSettings,
                             onOpenInternalStorage = viewModel::openInternalStorage,
                             onOpenExternalVolume = { vol ->
-                                viewModel.openExternalVolume(vol, onNeedSafMount = { mountTabTreeLauncher.launch(null) })
+                                viewModel.openExternalVolume(
+                                    vol,
+                                    onNeedSafMount = { launchSafPickerForVolume(vol.uuid) }
+                                )
                             },
                             onMountDirectUsb = viewModel::mountDirectUsbDevice,
                             onOpenMountedUsbPartition = viewModel::openMountedUsbPartition,
@@ -749,7 +775,7 @@ private fun BladeRunnerOtgApp(
                             onOpenSavedRoot = viewModel::jumpToSavedRoot,
                             onMountExternalSaf = {
                                 viewModel.selectTab(WorkspaceTab.OTG_DRIVE)
-                                mountTabTreeLauncher.launch(null)
+                                launchSafPickerForVolume(null)
                             },
                             onOpenStorageAccessHelper = ::launchStorageAccessRequest,
                             onOpenFavorite = viewModel::openFavorite,
@@ -861,6 +887,7 @@ private fun BladeRunnerOtgApp(
                             dismissedNtfsBannerKeys = dismissedNtfsBannerKeys,
                             canWriteCurrentDir = canWriteCurrentDir,
                             showPowerFileTools = modeCaps.showPowerFileUtilities,
+                            isAdvancedMode = isAdvancedMode,
                             loadThumbnail = viewModel::loadThumbnail,
                             onSelectTab = { tab ->
                                 if (tab == WorkspaceTab.LOCAL_STORAGE) viewModel.navigateToStorageTab()
@@ -1106,7 +1133,7 @@ private fun BladeRunnerOtgApp(
         WriteRouteRecoveryDialog(
             resolution = resolution,
             onRequestSafFolder = { volumeHint ->
-                mountTabTreeLauncher.launch(WriteRouteResolver.buildSafInitialTreeHintUri(volumeHint))
+                launchSafPickerForVolume(volumeHint)
             },
             onSwitchToUsbOtgMode = {
                 viewModel.navigateToUsbOtgTab()
