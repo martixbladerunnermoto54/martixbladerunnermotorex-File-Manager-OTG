@@ -539,7 +539,7 @@ class ArchiveEngine(
                         try {
                             FileOutputStream(tempStage).use { out -> writeBody(out) }
                             val len = tempStage.length()
-                            BufferedInputStream(FileInputStream(tempStage), 65_536).use { input ->
+                            BufferedInputStream(FileInputStream(tempStage), 262_144).use { input ->
                                 usbEngine.writeStreamToUsb(parentDirUri, fileName, input, len)
                             }
                         } finally {
@@ -684,7 +684,7 @@ class ArchiveEngine(
                     commit = {
                         try {
                             val len = tempStage.length()
-                            BufferedInputStream(FileInputStream(tempStage), 65_536).use { input ->
+                            BufferedInputStream(FileInputStream(tempStage), 262_144).use { input ->
                                 usbEngine.writeStreamToUsb(destinationDirUri, unique, input, len)
                             }
                         } finally {

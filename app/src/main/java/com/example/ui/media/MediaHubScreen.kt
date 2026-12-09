@@ -97,8 +97,12 @@ fun MediaHubScreen(
     playlists: List<CustomPlaylist>,
     videoItems: List<UnifiedNode>,
     isScanning: Boolean,
+    selectedFilter: MediaHubFilter = MediaHubFilter.VIDEOS,
+    onSelectFilter: (MediaHubFilter) -> Unit = {},
     onRefreshScan: () -> Unit,
     onPlayVideo: (UnifiedNode, List<UnifiedNode>) -> Unit,
+    onPickVideoFile: () -> Unit = {},
+    onPickAudioFile: () -> Unit = {},
     onPlayAudioQueue: (List<UnifiedNode>, Int, Boolean) -> Unit,
     onPlayNextAudio: (UnifiedNode) -> Unit,
     onCreatePlaylist: (String, List<UnifiedNode>) -> Unit,
@@ -111,7 +115,6 @@ fun MediaHubScreen(
     onBrowseAudioInExplorer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedFilter by rememberSaveable { mutableStateOf(MediaHubFilter.SONGS) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
     var newPlaylistName by rememberSaveable { mutableStateOf("") }
@@ -148,12 +151,12 @@ fun MediaHubScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Music & Video Player",
+                        text = "Video & Music Player",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Media3 ExoPlayer • Lock-Screen Controls • Offline EQ",
+                        text = "VLC / KMPlayer Video • Musicolet Music • 5-Band EQ & Subtitles",
                         style = TelemetryMonoSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -203,7 +206,7 @@ fun MediaHubScreen(
                     }
                     FilterChip(
                         selected = selectedFilter == filter,
-                        onClick = { selectedFilter = filter },
+                        onClick = { onSelectFilter(filter) },
                         label = { Text("${filter.label} ($countBadge)") },
                         modifier = Modifier
                             .tvFocusOutline()
@@ -213,15 +216,28 @@ fun MediaHubScreen(
             }
         }
 
-        // Quick Action Row: Shuffle All | Equalizer | Now Playing / New Playlist
+        // Quick Action Row: Open Video | Open Audio | Shuffle Songs | Equalizer | Now Playing | Playlist
         item(key = "media_hub_quick_tools") {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Button(
+                    onClick = onPickVideoFile,
+                    modifier = Modifier.height(48.dp).tvFocusOutline().testTag("media_hub_open_video_btn")
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Open Video…")
+                }
+                FilledTonalButton(
+                    onClick = onPickAudioFile,
+                    modifier = Modifier.height(48.dp).tvFocusOutline().testTag("media_hub_open_audio_btn")
+                ) {
+                    Text("Open Audio…")
+                }
                 if (musicLibrary.songs.isNotEmpty()) {
-                    Button(
+                    FilledTonalButton(
                         onClick = {
                             val shuffled = musicLibrary.songs.map { it.node }.shuffled()
                             onPlayAudioQueue(shuffled, 0, true)
@@ -570,11 +586,31 @@ fun MediaHubScreen(
             }
 
             MediaHubFilter.VIDEOS -> {
+                item(key = "video_player_capabilities_card") {
+                    GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "VLC / KMPlayer Engine Ready (Offline)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "MP4 • MKV • WebM • AVI • HEVC • Pinch Zoom (50%–400%) • Gestures (Brightness/Vol/Seek) • Subtitles (.SRT/.VTT/.ASS) • Multi-Audio • Speed 0.25x–4x • PiP & Background Play",
+                                style = TelemetryMonoSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 if (filteredVideos.isEmpty() && !isScanning) {
                     item(key = "empty_videos") {
                         MediaEmptyStateCard(
                             title = "No local or USB videos indexed yet",
-                            subtitle = "Stream Full HD/4K MP4, MKV, WebM, and HEVC videos offline with pinch-to-zoom, subtitles, audio tracks, PiP, and background play.",
+                            subtitle = "Tap \"Open Video…\" above to play any video from Internal Storage or USB OTG right now, or browse your Videos category.",
                             actionLabel = "Browse Videos",
                             onAction = onBrowseVideosInExplorer
                         )
@@ -598,7 +634,7 @@ fun MediaHubScreen(
                             title = "Playback queue is empty",
                             subtitle = "Play any song, album, artist, folder, or playlist to manage your Up Next queue here.",
                             actionLabel = "Browse Songs",
-                            onAction = { selectedFilter = MediaHubFilter.SONGS }
+                            onAction = { onSelectFilter(MediaHubFilter.SONGS) }
                         )
                     }
                 } else {

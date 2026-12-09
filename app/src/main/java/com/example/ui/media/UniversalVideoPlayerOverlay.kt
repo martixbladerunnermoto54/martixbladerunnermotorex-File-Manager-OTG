@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -161,6 +162,7 @@ fun UniversalVideoPlayerOverlay(
     var activePanel by remember { mutableStateOf(VideoToolPanel.NONE) }
     var gestureHudText by remember { mutableStateOf<String?>(null) }
     var isLandscapeForced by remember { mutableStateOf(false) }
+    var showRemainingTime by remember { mutableStateOf(true) }
     var brightnessLevel by remember {
         mutableFloatStateOf(
             activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f } ?: 0.65f
@@ -1011,10 +1013,19 @@ fun UniversalVideoPlayerOverlay(
                                 colors = videoSliderColors,
                                 modifier = Modifier.weight(1f)
                             )
+                            val remainingMs = (state.videoDurationMs - state.videoPositionMs).coerceAtLeast(0L)
                             Text(
-                                text = formatMediaDuration(state.videoDurationMs),
+                                text = if (showRemainingTime && state.videoDurationMs > 0L) {
+                                    "-${formatMediaDuration(remainingMs)}"
+                                } else {
+                                    formatMediaDuration(state.videoDurationMs)
+                                },
                                 color = Color.White,
-                                style = TelemetryMonoSmall
+                                style = TelemetryMonoSmall,
+                                modifier = Modifier
+                                    .clickable { showRemainingTime = !showRemainingTime }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .testTag("video_remaining_time_toggle")
                             )
                         }
 

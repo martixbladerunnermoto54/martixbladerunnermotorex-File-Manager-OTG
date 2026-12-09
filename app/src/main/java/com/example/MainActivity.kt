@@ -102,6 +102,7 @@ import com.example.ui.home.HomeDashboardScreen
 import com.example.ui.home.StorageAnalysisSheet
 import com.example.ui.media.AudioEqualizerSheet
 import com.example.ui.media.AudioMiniPlayerBar
+import com.example.ui.media.MediaHubFilter
 import com.example.ui.media.MediaHubScreen
 import com.example.ui.media.UniversalAudioPlayerSheet
 import com.example.ui.media.UniversalVideoPlayerOverlay
@@ -241,6 +242,8 @@ private fun BladeRunnerOtgApp(
     var deleteTargets by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var dualPaneDeleteTargets by remember { mutableStateOf<Pair<PaneSide, List<FileItem>>?>(null) }
     var destinationSheetPayload by remember { mutableStateOf<Pair<List<FileItem>, TransferMode>?>(null) }
+    var selectedMediaFilter by rememberSaveable { mutableStateOf(MediaHubFilter.VIDEOS) }
+    var pendingXapkPromptItem by remember { mutableStateOf<FileItem?>(null) }
 
     val isAdvancedMode = preferences.appMode == AppMode.ADVANCED
     val modeCaps = remember(preferences.appMode) { AppModeCapabilities.forMode(preferences.appMode) }
@@ -371,6 +374,78 @@ private fun BladeRunnerOtgApp(
         }
     }
 
+    val pickVideoFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val item = viewModel.resolveFileItemFromContentUri(uri)
+            val node = item.toUnifiedNode()
+            superSuiteViewModel.mediaController.openVideo(
+                node = node,
+                siblingVideos = listOf(node),
+                defaultSpeed = preferences.defaultPlaybackSpeed,
+                defaultSubtitleScale = preferences.subtitleFontScale
+            )
+        }
+    }
+
+    val pickAudioFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val nodes = uris.map { viewModel.resolveFileItemFromContentUri(it).toUnifiedNode() }
+            superSuiteViewModel.mediaController.openAudioQueue(
+                tracks = nodes,
+                startIndex = 0,
+                openFullPlayer = true,
+                defaultSpeed = preferences.defaultPlaybackSpeed,
+                defaultPreset = preferences.equalizerPreset
+            )
+        }
+    }
+
+    val pickOfficeOrPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val item = viewModel.resolveFileItemFromContentUri(uri)
+            val node = item.toUnifiedNode()
+            if (node.isOfficeDocument || node.isPdfDocument) {
+                superSuiteViewModel.openOfficeOrPdfDocument(
+                    node = node,
+                    openStream = { target -> viewModel.openStreamForUri(target) },
+                    pdfQuality = preferences.pdfRenderQuality
+                )
+            } else {
+                viewModel.openTextViewer(item)
+            }
+        }
+    }
+
+    val pickArchiveFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.openExternalArchiveUri(uri)
+        }
+    }
+
+    val pickApksToXapkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.convertPickedUrisToXapk(uris)
+        }
+    }
+
+    val pickXapkToApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.convertPickedXapkUriToApks(uri)
+        }
+    }
+
     LaunchedEffect(activeDestination) {
         if (activeDestination == AppDestination.MEDIA_HUB && !hasScannedMediaOnce) {
             hasScannedMediaOnce = true
@@ -458,6 +533,9 @@ private fun BladeRunnerOtgApp(
         val node = item.toUnifiedNode()
         when {
             item.isDirectory -> viewModel.openSubfolder(item)
+            com.example.data.apk.ApkXapkConverterEngine.isXapkBundleFile(item.name) -> {
+                pendingXapkPromptItem = item
+            }
             item.isArchiveContainer -> viewModel.openArchiveBrowser(item)
             node.isVideoPlayable && preferences.useBuiltInMediaPlayers -> {
                 val siblingVideos = siblingItems
@@ -677,6 +755,19 @@ private fun BladeRunnerOtgApp(
                                 onClear = viewModel::clearClipboard
                             )
                         }
+                        if (!isAdvancedMode &&
+                            activeClipboard == null &&
+                            !browserState.isMultiSelectActive &&
+                            activeDestination == AppDestination.BROWSER &&
+                            browserState.activeRoot != null
+                        ) {
+                            com.example.ui.components.SimpleModeBrowserToolbar(
+                                itemCount = browserState.items.size,
+                                canWriteCurrentDir = canWriteCurrentDir,
+                                onSelectItems = viewModel::toggleSelectAll,
+                                onNewFolder = { showCreateDialog = true }
+                            )
+                        }
                         if (browserState.isMultiSelectActive && activeDestination == AppDestination.BROWSER) {
                             AnimatedVisibility(
                                 visible = true,
@@ -688,6 +779,7 @@ private fun BladeRunnerOtgApp(
                                     activeTab = browserState.activeTab,
                                     selectedItems = selectedItems,
                                     canWriteCurrentDir = canWriteCurrentDir,
+                                    hasClipboard = activeClipboard != null,
                                     onSendToOtherTab = {
                                         viewModel.sendItemsToOtherTab(
                                             items = selectedItems,
@@ -697,6 +789,11 @@ private fun BladeRunnerOtgApp(
                                     },
                                     onCopy = { viewModel.copyToClipboard(selectedItems) },
                                     onMove = { viewModel.cutToClipboard(selectedItems) },
+                                    onPasteHere = {
+                                        viewModel.clearSelection()
+                                        viewModel.pasteClipboardToCurrentDir()
+                                    },
+                                    onNewFolder = { showCreateDialog = true },
                                     onCompressZip = { zipTargets = selectedItems },
                                     onExtractZip = { selectedItems.singleOrNull()?.let { viewModel.openArchiveBrowser(it) } },
                                     onConvertApkXapk = {
@@ -723,7 +820,8 @@ private fun BladeRunnerOtgApp(
                                 onNavigateBrowse = viewModel::navigateToHome,
                                 onNavigateStorage = viewModel::navigateToStorageTab,
                                 onNavigateUsbOtg = viewModel::navigateToUsbOtgTab,
-                                onNavigateCloud = viewModel::navigateToCloudTab
+                                onNavigateMediaHub = viewModel::navigateToMediaHub,
+                                onNavigateCleanTools = viewModel::navigateToCleanTools
                             )
                         }
                     }
@@ -756,7 +854,21 @@ private fun BladeRunnerOtgApp(
                             onToggleAppMode = viewModel::setAppMode,
                             onOpenBrowseCategory = viewModel::openBrowseCategory,
                             onOpenRecentFileItem = { item, siblings -> handlePrimaryFileTap(item, siblings) },
-                            onOpenMusicHub = viewModel::navigateToMediaHub,
+                            onOpenVideoPlayer = {
+                                selectedMediaFilter = MediaHubFilter.VIDEOS
+                                viewModel.navigateToMediaHub()
+                            },
+                            onOpenMusicHub = {
+                                selectedMediaFilter = MediaHubFilter.SONGS
+                                viewModel.navigateToMediaHub()
+                            },
+                            onOpenOfficeSuite = {
+                                viewModel.openBrowseCategory(BrowseCategoryKind.DOCUMENTS)
+                            },
+                            onOpenArchiveManager = {
+                                viewModel.openBrowseCategory(BrowseCategoryKind.ARCHIVES)
+                            },
+                            onOpenApkConverter = viewModel::navigateToCleanTools,
                             onOpenCleanTools = viewModel::navigateToCleanTools,
                             onOpenDualPane = viewModel::navigateToDualPane,
                             onOpenCloudTab = viewModel::navigateToCloudTab,
@@ -807,6 +919,8 @@ private fun BladeRunnerOtgApp(
                             onDeleteItem = { deleteTargets = listOf(it) },
                             onInspectItem = viewModel::openInspector,
                             onShareItem = ::shareExternally,
+                            onConvertApkXapkItem = viewModel::convertApkOrXapkItem,
+                            onExtractArchiveItem = viewModel::openArchiveBrowser,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
@@ -957,6 +1071,27 @@ private fun BladeRunnerOtgApp(
                             onOpenDualPane = viewModel::navigateToDualPane,
                             onOpenRecursiveSearch = viewModel::openRecursiveSearch,
                             onOpenOtgHealthCheck = viewModel::openOtgHealthCheck,
+                            onPickOfficeOrPdfFile = {
+                                pickOfficeOrPdfLauncher.launch(
+                                    arrayOf(
+                                        "application/pdf",
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                        "application/vnd.oasis.opendocument.text",
+                                        "application/vnd.oasis.opendocument.spreadsheet",
+                                        "application/vnd.oasis.opendocument.presentation",
+                                        "text/*",
+                                        "*/*"
+                                    )
+                                )
+                            },
+                            onBrowseDocuments = { viewModel.openBrowseCategory(BrowseCategoryKind.DOCUMENTS) },
+                            onPickArchiveFile = { pickArchiveFileLauncher.launch(arrayOf("*/*")) },
+                            onBrowseArchives = { viewModel.openBrowseCategory(BrowseCategoryKind.ARCHIVES) },
+                            onPickApksToPackXapk = { pickApksToXapkLauncher.launch(arrayOf("*/*")) },
+                            onPickXapkToExtractApks = { pickXapkToApkLauncher.launch(arrayOf("*/*")) },
+                            onBrowseApks = { viewModel.openBrowseCategory(BrowseCategoryKind.APKS) },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = if (isExpanded) 1040.dp else 720.dp)
@@ -969,6 +1104,8 @@ private fun BladeRunnerOtgApp(
                             playlists = playlists,
                             videoItems = mediaHubState.videos,
                             isScanning = mediaHubState.isScanning,
+                            selectedFilter = selectedMediaFilter,
+                            onSelectFilter = { selectedMediaFilter = it },
                             onRefreshScan = { superSuiteViewModel.scanMediaLibraries() },
                             onPlayVideo = { node, siblings ->
                                 superSuiteViewModel.mediaController.openVideo(
@@ -978,6 +1115,8 @@ private fun BladeRunnerOtgApp(
                                     defaultSubtitleScale = preferences.subtitleFontScale
                                 )
                             },
+                            onPickVideoFile = { pickVideoFileLauncher.launch(arrayOf("video/*", "*/*")) },
+                            onPickAudioFile = { pickAudioFileLauncher.launch(arrayOf("audio/*", "*/*")) },
                             onPlayAudioQueue = { tracks, index, shuffle ->
                                 superSuiteViewModel.mediaController.openAudioQueue(
                                     tracks = tracks,
@@ -1564,6 +1703,45 @@ private fun BladeRunnerOtgApp(
                     modifier = Modifier.testTag("interrupted_transfer_dismiss_button")
                 ) {
                     Text("Dismiss")
+                }
+            }
+        )
+    }
+
+    pendingXapkPromptItem?.let { xapkItem ->
+        AlertDialog(
+            onDismissRequest = { pendingXapkPromptItem = null },
+            modifier = Modifier.testTag("xapk_action_dialog"),
+            title = { Text("XAPK / Split-APK Bundle") },
+            text = {
+                Text(
+                    text = "Extract \"${xapkItem.name}\" into standalone .apk file(s) using BladeRunner's offline APK ↔ XAPK Converter, or open externally?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingXapkPromptItem = null
+                        viewModel.convertXapkToApks(xapkItem)
+                    },
+                    modifier = Modifier.testTag("xapk_extract_apks_btn")
+                ) {
+                    Text("Extract → APK")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            pendingXapkPromptItem = null
+                            openExternally(xapkItem)
+                        }
+                    ) {
+                        Text("Open Externally")
+                    }
+                    TextButton(onClick = { pendingXapkPromptItem = null }) {
+                        Text("Cancel")
+                    }
                 }
             }
         )

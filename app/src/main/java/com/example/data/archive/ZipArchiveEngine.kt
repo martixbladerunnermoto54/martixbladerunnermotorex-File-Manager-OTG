@@ -28,7 +28,7 @@ data class ArchiveSourceItem(
  */
 object ZipArchiveEngine {
 
-    private const val BUFFER_BYTES = 65_536
+    private const val BUFFER_BYTES = 262_144
 
     /**
      * Lists entries inside a ZIP archive WITHOUT extracting any files to storage.

@@ -161,18 +161,31 @@ fun BuiltInImageViewerDialog(
                     }
                 }
 
+                var swipeDragAccumulator by remember(state.item.uriString) { mutableFloatStateOf(0f) }
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .pointerInput(state.item.uriString) {
+                        .pointerInput(state.item.uriString, canPrev, canNext) {
                             detectTransformGestures { _, pan, zoom, _ ->
                                 val nextScale = (scale * zoom).coerceIn(1f, 5f)
                                 scale = nextScale
-                                offset = if (nextScale > 1f) {
-                                    offset + pan
+                                if (nextScale > 1.05f) {
+                                    swipeDragAccumulator = 0f
+                                    offset = offset + pan
                                 } else {
-                                    Offset.Zero
+                                    offset = Offset.Zero
+                                    if (zoom in 0.98f..1.02f && kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y)) {
+                                        swipeDragAccumulator += pan.x
+                                        if (swipeDragAccumulator <= -140f && canNext) {
+                                            swipeDragAccumulator = 0f
+                                            onNavigateSibling(1)
+                                        } else if (swipeDragAccumulator >= 140f && canPrev) {
+                                            swipeDragAccumulator = 0f
+                                            onNavigateSibling(-1)
+                                        }
+                                    }
                                 }
                             }
                         }

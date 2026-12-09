@@ -4,9 +4,12 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Environment
+import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import com.example.data.AppMode
 import com.example.data.AppPreferencesRepository
@@ -1522,8 +1525,82 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
      * (auto-routed to SAF or USB OTG if needed), or displays the recovery dialog and returns `null`.
      */
     private fun resolveCurrentWritableDirUri(): Uri? {
-        val rawUri = currentTabState().breadcrumbs.lastOrNull()?.uri ?: return null
+        val rawUri = currentTabState().breadcrumbs.lastOrNull()?.uri
+            ?: currentTabState().activeRoot?.treeUri
+            ?: return resolveFallbackOutputDirUri("BladeRunner_Extracted")
         return resolveWritableDestinationUri(rawUri)
+    }
+
+    private fun resolveFallbackOutputDirUri(subFolderName: String): Uri? {
+        val app = getApplication<Application>()
+        val publicDownloads = runCatching {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        }.getOrNull()
+        val candidate = if (publicDownloads != null && (publicDownloads.exists() || publicDownloads.mkdirs()) && publicDownloads.canWrite()) {
+            File(publicDownloads, subFolderName)
+        } else {
+            val appBase = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: app.filesDir
+            File(appBase, subFolderName)
+        }
+        return runCatching {
+            if (!candidate.exists()) candidate.mkdirs()
+            if (candidate.exists() && candidate.isDirectory && candidate.canWrite()) {
+                Uri.fromFile(candidate)
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun resolveFileItemFromContentUri(uri: Uri): FileItem {
+        val app = getApplication<Application>()
+        var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Selected File"
+        var sizeBytes = 0L
+        runCatching {
+            app.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) displayName = cursor.getString(nameIdx)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        val mime = runCatching { app.contentResolver.getType(uri) }.getOrNull() ?: "*/*"
+        return FileItem(
+            uri = uri,
+            uriString = uri.toString(),
+            name = displayName,
+            mimeType = mime,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = System.currentTimeMillis(),
+            isDirectory = false,
+            category = com.example.data.FileFormatting.classifyCategory(displayName, mime, false),
+            canRead = true,
+            canWrite = false
+        )
+    }
+
+    fun openExternalArchiveUri(uri: Uri) {
+        val item = resolveFileItemFromContentUri(uri)
+        openArchiveBrowser(item)
+    }
+
+    fun convertPickedUrisToXapk(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val items = uris.map { resolveFileItemFromContentUri(it) }
+        convertApksToXapk(items)
+    }
+
+    fun convertPickedXapkUriToApks(uri: Uri) {
+        val item = resolveFileItemFromContentUri(uri)
+        convertXapkToApks(item)
     }
 
     private fun resolveWritableDestinationUri(destinationUri: Uri): Uri? {
@@ -1712,9 +1789,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun convertApksToXapk(items: List<FileItem>, customOutputName: String? = null) {
-        val rawDest = currentTabState().breadcrumbs.lastOrNull()?.uri ?: currentTabState().activeRoot?.treeUri
+        val rawDest = currentTabState().breadcrumbs.lastOrNull()?.uri
+            ?: currentTabState().activeRoot?.treeUri
+            ?: resolveFallbackOutputDirUri("BladeRunner_Converted")
         if (rawDest == null) {
-            emitMessage("Open a destination folder first.")
+            emitMessage("Unable to find a writable destination folder — open Storage or grant Downloads access.")
             return
         }
         val destUri = resolveWritableDestinationUri(rawDest) ?: return
@@ -1757,9 +1836,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun convertXapkToApks(xapkItem: FileItem) {
-        val rawDest = currentTabState().breadcrumbs.lastOrNull()?.uri ?: currentTabState().activeRoot?.treeUri
+        val rawDest = currentTabState().breadcrumbs.lastOrNull()?.uri
+            ?: currentTabState().activeRoot?.treeUri
+            ?: resolveFallbackOutputDirUri("BladeRunner_Converted")
         if (rawDest == null) {
-            emitMessage("Open a destination folder first.")
+            emitMessage("Unable to find a writable destination folder — open Storage or grant Downloads access.")
             return
         }
         val destUri = resolveWritableDestinationUri(rawDest) ?: return

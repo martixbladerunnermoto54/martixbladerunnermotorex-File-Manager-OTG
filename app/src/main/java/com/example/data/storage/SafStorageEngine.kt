@@ -513,9 +513,13 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
             val startMs = SystemClock.elapsedRealtime()
             var completedFiles = 0
             var bytesTransferred = 0L
+            var lastUiEmitMs = 0L
 
-            fun emitProgress(currentName: String) {
-                val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+            fun emitProgress(currentName: String, force: Boolean = false) {
+                val now = SystemClock.elapsedRealtime()
+                if (!force && lastUiEmitMs > 0L && (now - lastUiEmitMs) < 150L) return
+                lastUiEmitMs = now
+                val elapsedMs = (now - startMs).coerceAtLeast(1L)
                 val elapsedSec = elapsedMs / 1000.0
                 val bytesPerSec = bytesTransferred / elapsedSec
                 val mbps = bytesPerSec / (1024.0 * 1024.0)
@@ -540,6 +544,18 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
             }
 
             val visitedSourceDirs = HashSet<String>()
+            val targetChildrenCache = HashMap<String, MutableMap<String, DocumentFile>>()
+
+            fun cachedChildrenFor(parent: DocumentFile): MutableMap<String, DocumentFile> {
+                return targetChildrenCache.getOrPut(parent.uri.toString()) {
+                    val map = HashMap<String, DocumentFile>()
+                    parent.listFiles().forEach { child ->
+                        val childName = child.name
+                        if (!childName.isNullOrBlank()) map[childName] = child
+                    }
+                    map
+                }
+            }
 
             suspend fun copyRecursive(source: DocumentFile, targetParent: DocumentFile) {
                 coroutineContext.ensureActive()
@@ -551,9 +567,12 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
                     }
                     val visitKey = providerScopedKey(source.uri)
                     if (!visitedSourceDirs.add(visitKey)) return
-                    val subDir = targetParent.findFile(safeName)?.takeIf { it.isDirectory }
-                        ?: targetParent.createDirectory(safeName)
-                        ?: throw IOException("Unable to create subfolder \"$safeName\"")
+                    val parentMap = cachedChildrenFor(targetParent)
+                    val existingSubDir = parentMap[safeName]?.takeIf { it.isDirectory }
+                    val subDir = existingSubDir ?: targetParent.createDirectory(safeName)?.also { created ->
+                        parentMap[safeName] = created
+                        targetChildrenCache.putIfAbsent(created.uri.toString(), HashMap())
+                    } ?: throw IOException("Unable to create subfolder \"$safeName\"")
                     for (child in source.listFiles()) {
                         copyRecursive(child, subDir)
                     }
@@ -562,12 +581,17 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
                 }
 
                 emitProgress(safeName)
-                val targetName = StorageSafetyHelpers.resolveUniqueSafName(targetParent, safeName)
+                val parentMap = cachedChildrenFor(targetParent)
+                val targetName = if (safeName !in parentMap) {
+                    safeName
+                } else {
+                    com.example.data.transfer.ConflictNameGenerator.generateUniqueName(safeName, parentMap.keys)
+                }
                 val mime = source.type ?: StorageSafetyHelpers.guessMimeType(targetName)
                 val destFile = targetParent.createFile(mime, targetName)
                     ?: throw IOException("Unable to create \"$targetName\" on destination.")
+                parentMap[targetName] = destFile
 
-                var lastEmitMs = 0L
                 try {
                     val buffer = ByteArray(BUFFER_SIZE_BYTES)
                     val input = resolver.openInputStream(source.uri)
@@ -582,11 +606,7 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
                                         if (read <= 0) break
                                         bos.write(buffer, 0, read)
                                         bytesTransferred += read
-                                        val now = SystemClock.elapsedRealtime()
-                                        if (now - lastEmitMs >= 150L) {
-                                            lastEmitMs = now
-                                            emitProgress(safeName)
-                                        }
+                                        emitProgress(safeName)
                                     }
                                     bos.flush()
                                     outHandle.syncAndFlush()
@@ -600,9 +620,11 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
                     if (mode == TransferMode.MOVE) source.delete()
                 } catch (ce: CancellationException) {
                     runCatching { destFile.delete() }
+                    parentMap.remove(targetName)
                     throw ce
                 } catch (t: Throwable) {
                     runCatching { destFile.delete() }
+                    parentMap.remove(targetName)
                     throw t
                 }
             }
@@ -610,6 +632,7 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
             for (doc in sourceDocs) {
                 copyRecursive(doc, destDir)
             }
+            emitProgress(sourceDocs.lastOrNull()?.name ?: "Done", force = true)
             completedFiles
         }
     }

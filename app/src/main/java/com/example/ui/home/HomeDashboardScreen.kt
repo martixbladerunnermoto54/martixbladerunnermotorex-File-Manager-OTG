@@ -102,7 +102,11 @@ fun HomeDashboardScreen(
     onToggleAppMode: (AppMode) -> Unit,
     onOpenBrowseCategory: (BrowseCategoryKind) -> Unit,
     onOpenRecentFileItem: (FileItem, List<FileItem>) -> Unit,
+    onOpenVideoPlayer: () -> Unit,
     onOpenMusicHub: () -> Unit,
+    onOpenOfficeSuite: () -> Unit,
+    onOpenArchiveManager: () -> Unit,
+    onOpenApkConverter: () -> Unit,
     onOpenCleanTools: () -> Unit,
     onOpenDualPane: () -> Unit,
     onOpenCloudTab: () -> Unit,
@@ -171,31 +175,81 @@ fun HomeDashboardScreen(
             }
         }
 
-        // 2. Quick Suite Shortcuts (Advanced Mode only; tucked under More Tools in Simple Mode)
-        if (isAdvancedMode) {
-            item(key = "quick_suite_strip") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item(key = "chip_music") {
-                        QuickActionPill(
-                            label = "Music & Video",
-                            icon = CyberIcons.AudioFile,
-                            tint = CategoryAudioTint,
-                            testTag = "home_quick_music_hub",
-                            onClick = onOpenMusicHub
-                        )
-                    }
-                    item(key = "chip_clean") {
-                        QuickActionPill(
-                            label = "Clean & Tools",
-                            icon = CyberIcons.SplitPane,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            testTag = "home_quick_clean_tools",
-                            onClick = onOpenCleanTools
-                        )
-                    }
+        // 2. Super-App Suite Launchers (Always visible in both Simple & Advanced modes)
+        item(key = "section_super_suite") {
+            SectionHeader(
+                title = "SUPER-APP SUITE",
+                trailing = "Offline • Media • Office • Archives • APK"
+            )
+        }
+
+        item(key = "quick_suite_strip") {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                item(key = "suite_video_player") {
+                    SuperSuiteLauncherCard(
+                        title = "Video Player",
+                        subtitle = "VLC / KMPlayer • 4K",
+                        icon = CyberIcons.VideoFile,
+                        tint = CategoryVideoTint,
+                        testTag = "home_quick_video_player",
+                        onClick = onOpenVideoPlayer
+                    )
+                }
+                item(key = "suite_music_player") {
+                    SuperSuiteLauncherCard(
+                        title = "Music Player",
+                        subtitle = "Musicolet • 5-Band EQ",
+                        icon = CyberIcons.AudioFile,
+                        tint = CategoryAudioTint,
+                        testTag = "home_quick_music_hub",
+                        onClick = onOpenMusicHub
+                    )
+                }
+                item(key = "suite_office_suite") {
+                    SuperSuiteLauncherCard(
+                        title = "Office & PDF",
+                        subtitle = "Word • Excel • PPT",
+                        icon = CyberIcons.FileDoc,
+                        tint = CategoryDocumentTint,
+                        testTag = "home_quick_office_suite",
+                        onClick = onOpenOfficeSuite
+                    )
+                }
+                item(key = "suite_archive_mgr") {
+                    SuperSuiteLauncherCard(
+                        title = "Archives",
+                        subtitle = "ZArchiver • ZIP/7Z",
+                        icon = CyberIcons.ArchiveZip,
+                        tint = CategoryArchiveTint,
+                        testTag = "home_quick_archive_manager",
+                        onClick = onOpenArchiveManager
+                    )
+                }
+                item(key = "suite_apk_xapk") {
+                    SuperSuiteLauncherCard(
+                        title = "APK ↔ XAPK",
+                        subtitle = "Convert & Pack",
+                        icon = CyberIcons.ApkPackage,
+                        tint = CategoryApkTint,
+                        testTag = "home_quick_apk_converter",
+                        onClick = onOpenApkConverter
+                    )
+                }
+                item(key = "suite_clean_tools") {
+                    SuperSuiteLauncherCard(
+                        title = "Tools & Vault",
+                        subtitle = "Clean • Apps • Dual",
+                        icon = CyberIcons.SplitPane,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        testTag = "home_quick_clean_tools",
+                        onClick = onOpenCleanTools
+                    )
+                }
+                if (isAdvancedMode) {
                     item(key = "chip_dual_pane") {
-                        QuickActionPill(
-                            label = "Dual-Pane",
+                        SuperSuiteLauncherCard(
+                            title = "Dual-Pane",
+                            subtitle = "Side-by-Side Sync",
                             icon = CyberIcons.GridView,
                             tint = MaterialTheme.colorScheme.primary,
                             testTag = "home_quick_dual_pane",
@@ -203,8 +257,9 @@ fun HomeDashboardScreen(
                         )
                     }
                     item(key = "chip_settings") {
-                        QuickActionPill(
-                            label = "Settings",
+                        SuperSuiteLauncherCard(
+                            title = "Settings",
+                            subtitle = "Codecs & Themes",
                             icon = CyberIcons.Palette,
                             tint = CategoryDocumentTint,
                             testTag = "home_quick_settings",
@@ -653,8 +708,9 @@ fun HomeDashboardScreen(
 }
 
 @Composable
-private fun QuickActionPill(
-    label: String,
+private fun SuperSuiteLauncherCard(
+    title: String,
+    subtitle: String,
     icon: ImageVector,
     tint: Color,
     testTag: String,
@@ -662,28 +718,46 @@ private fun QuickActionPill(
 ) {
     GlassCard(
         modifier = Modifier
-            .tvFocusOutline(RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
+            .width(146.dp)
+            .tvFocusOutline(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
-        shape = RoundedCornerShape(20.dp)
+        shape = RoundedCornerShape(16.dp),
+        elevated = true
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(18.dp)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tint.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                text = subtitle,
+                style = TelemetryMonoSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

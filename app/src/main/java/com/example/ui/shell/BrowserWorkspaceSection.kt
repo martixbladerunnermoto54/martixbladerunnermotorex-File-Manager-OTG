@@ -385,10 +385,12 @@ fun BrowserWorkspaceSection(
                 }
             }
 
-            CategoryFilterChipsRow(
-                selectedCategory = browserState.selectedCategory,
-                onSelectCategory = onSelectCategory
-            )
+            if (isAdvancedMode) {
+                CategoryFilterChipsRow(
+                    selectedCategory = browserState.selectedCategory,
+                    onSelectCategory = onSelectCategory
+                )
+            }
 
             BreadcrumbPathBar(
                 breadcrumbs = browserState.breadcrumbs,

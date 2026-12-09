@@ -60,6 +60,13 @@ fun CleanAndToolsScreen(
     onOpenDualPane: () -> Unit,
     onOpenRecursiveSearch: () -> Unit,
     onOpenOtgHealthCheck: () -> Unit,
+    onPickOfficeOrPdfFile: () -> Unit = {},
+    onBrowseDocuments: () -> Unit = {},
+    onPickArchiveFile: () -> Unit = {},
+    onBrowseArchives: () -> Unit = {},
+    onPickApksToPackXapk: () -> Unit = {},
+    onPickXapkToExtractApks: () -> Unit = {},
+    onBrowseApks: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val trashTotalBytes = trashItems.sumOf { it.sizeBytes }
@@ -74,15 +81,102 @@ fun CleanAndToolsScreen(
         item(key = "clean_tools_header") {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Clean & Power Tools",
+                    text = "Super Tools & Office Suite",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Storage Hygiene, App Backup, AES-256 Vault & Pro Utilities",
+                    text = "Offline Office & PDF • ZArchiver • APK ↔ XAPK • Vault & Clean",
                     style = TelemetryMonoSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // 0A. Offline Office & PDF Suite
+        item(key = "tool_office_suite") {
+            ToolFeatureCard(
+                badge = "OFFLINE OFFICE & PDF SUITE",
+                title = "Word, Excel, PowerPoint, PDF & Code Reader",
+                description = "Open Microsoft Office (.docx, .xlsx, .pptx), OpenDocument (.odt, .ods, .odp), PDF, CSV/TSV spreadsheets, Markdown, and source code 100% offline."
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onPickOfficeOrPdfFile,
+                        modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_open_office_btn")
+                    ) {
+                        Text("Open File…")
+                    }
+                    OutlinedButton(
+                        onClick = onBrowseDocuments,
+                        modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_browse_docs_btn")
+                    ) {
+                        Text("Browse Docs")
+                    }
+                }
+            }
+        }
+
+        // 0B. ZArchiver / WinRAR Archive Manager
+        item(key = "tool_archive_manager") {
+            ToolFeatureCard(
+                badge = "ZARCHIVER / WINRAR ENGINE",
+                title = "Universal Archive Manager",
+                description = "Browse, test integrity, selectively extract, and create ZIP, TAR, GZ, TGZ, 7Z, and password-protected archives with 256 KB buffered streaming."
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onPickArchiveFile,
+                        modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_open_archive_btn")
+                    ) {
+                        Text("Open Archive…")
+                    }
+                    OutlinedButton(
+                        onClick = onBrowseArchives,
+                        modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_browse_archives_btn")
+                    ) {
+                        Text("All Archives")
+                    }
+                }
+            }
+        }
+
+        // 0C. Bidirectional APK <-> XAPK Converter
+        item(key = "tool_apk_xapk_converter") {
+            ToolFeatureCard(
+                badge = "APK ↔ XAPK / APKS / APKM",
+                title = "APK ↔ XAPK Bundle Converter",
+                description = "Package one or more .apk / .obb files into a standards-compliant .xapk bundle, or extract any .xapk, .apks, or .apkm bundle into standalone .apk files."
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onPickApksToPackXapk,
+                        modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_apk_to_xapk_btn")
+                    ) {
+                        Text("APK → XAPK")
+                    }
+                    FilledTonalButton(
+                        onClick = onPickXapkToExtractApks,
+                        modifier = Modifier.weight(1f).height(48.dp).tvFocusOutline().testTag("tools_xapk_to_apk_btn")
+                    ) {
+                        Text("XAPK → APK")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onBrowseApks,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).tvFocusOutline().testTag("tools_browse_apks_btn")
+                ) {
+                    Text("Browse APK & XAPK Files")
+                }
             }
         }
 

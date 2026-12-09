@@ -655,7 +655,7 @@ fun CreateArchiveDialog(
                 )
 
                 Text(
-                    text = "Streaming 64 KB buffer • Zero NDK • Partial file automatically removed on cancel.",
+                    text = "Streaming 256 KB buffer • Zero NDK • Partial file automatically removed on cancel.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

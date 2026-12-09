@@ -23,7 +23,7 @@ import kotlin.coroutines.coroutineContext
 object TarGzipArchiveEngine {
 
     private const val TAR_BLOCK_SIZE = 512
-    private const val BUFFER_BYTES = 65_536
+    private const val BUFFER_BYTES = 262_144
     const val MAX_USTAR_FILE_SIZE_BYTES = 8_589_934_591L // 077777777777 octal (8 GiB - 1)
 
     private data class ParsedTarHeader(

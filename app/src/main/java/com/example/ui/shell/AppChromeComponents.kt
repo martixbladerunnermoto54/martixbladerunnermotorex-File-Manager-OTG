@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -185,7 +186,7 @@ fun AppTopAppBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (isAdvancedMode) "ADVANCED • FILES • OTG • MEDIA" else "SIMPLE MODE • FILES & OTG",
+                                text = if (isAdvancedMode) "ADVANCED • FULL SUITE • OTG" else "FILES • MEDIA • OFFICE • OTG",
                                 style = TelemetryMonoSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -278,6 +279,33 @@ fun AppTopAppBar(
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(21.dp)
                         )
+                    }
+                }
+
+                if (!browserState.isSearchActive) {
+                    androidx.compose.material3.Surface(
+                        onClick = onToggleAppMode,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isAdvancedMode) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = if (isAdvancedMode) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .tvFocusOutline(RoundedCornerShape(10.dp))
+                            .testTag("top_bar_mode_toggle_pill")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isAdvancedMode) "ADV" else "SIMPLE",
+                                style = TelemetryMonoSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
@@ -530,6 +558,24 @@ fun AppAdaptiveNavigationRail(
                 .tvFocusOutline()
                 .testTag("rail_tab_usb")
         )
+        NavigationRailItem(
+            selected = activeDestination == AppDestination.MEDIA_HUB,
+            onClick = onNavigateMediaHub,
+            icon = { Icon(CyberIcons.AudioFile, contentDescription = "Video & Music Player", modifier = Modifier.size(21.dp)) },
+            label = { Text("Media", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_media")
+        )
+        NavigationRailItem(
+            selected = activeDestination == AppDestination.CLEAN_TOOLS,
+            onClick = onNavigateCleanTools,
+            icon = { Icon(CyberIcons.SplitPane, contentDescription = "Super Tools & Office", modifier = Modifier.size(21.dp)) },
+            label = { Text("Tools", style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("rail_tab_tools")
+        )
         if (isAdvancedMode) {
             NavigationRailItem(
                 selected = activeDestination == AppDestination.CLOUD_OTHER,
@@ -539,24 +585,6 @@ fun AppAdaptiveNavigationRail(
                 modifier = Modifier
                     .tvFocusOutline()
                     .testTag("rail_tab_cloud")
-            )
-            NavigationRailItem(
-                selected = activeDestination == AppDestination.MEDIA_HUB,
-                onClick = onNavigateMediaHub,
-                icon = { Icon(CyberIcons.AudioFile, contentDescription = "Music & Video", modifier = Modifier.size(21.dp)) },
-                label = { Text("Media", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier
-                    .tvFocusOutline()
-                    .testTag("rail_tab_media")
-            )
-            NavigationRailItem(
-                selected = activeDestination == AppDestination.CLEAN_TOOLS,
-                onClick = onNavigateCleanTools,
-                icon = { Icon(CyberIcons.SplitPane, contentDescription = "Clean & Tools", modifier = Modifier.size(21.dp)) },
-                label = { Text("Tools", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier
-                    .tvFocusOutline()
-                    .testTag("rail_tab_tools")
             )
         }
         NavigationRailItem(
@@ -579,7 +607,8 @@ fun AppAdaptiveNavigationBar(
     onNavigateBrowse: () -> Unit,
     onNavigateStorage: () -> Unit,
     onNavigateUsbOtg: () -> Unit,
-    onNavigateCloud: () -> Unit
+    onNavigateMediaHub: () -> Unit,
+    onNavigateCleanTools: () -> Unit
 ) {
     val glass = LocalCyberGlass.current
     val isBrowseSelected = activeDestination == AppDestination.HOME ||
@@ -597,7 +626,7 @@ fun AppAdaptiveNavigationBar(
             selected = isBrowseSelected,
             onClick = onNavigateBrowse,
             icon = { Icon(CyberIcons.HomeIcon, contentDescription = "Browse", modifier = Modifier.size(21.dp)) },
-            label = { Text("Browse", style = MaterialTheme.typography.labelMedium) },
+            label = { Text("Browse", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
             modifier = Modifier
                 .tvFocusOutline()
                 .testTag("nav_tab_home")
@@ -606,7 +635,7 @@ fun AppAdaptiveNavigationBar(
             selected = isStorageSelected,
             onClick = onNavigateStorage,
             icon = { Icon(CyberIcons.PhoneStorage, contentDescription = "Internal Storage", modifier = Modifier.size(21.dp)) },
-            label = { Text("Storage", style = MaterialTheme.typography.labelMedium) },
+            label = { Text("Storage", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
             modifier = Modifier
                 .tvFocusOutline()
                 .testTag("nav_tab_storage")
@@ -615,21 +644,29 @@ fun AppAdaptiveNavigationBar(
             selected = isUsbSelected,
             onClick = onNavigateUsbOtg,
             icon = { Icon(CyberIcons.Usb, contentDescription = "Connected USB OTG", modifier = Modifier.size(21.dp)) },
-            label = { Text("USB OTG", style = MaterialTheme.typography.labelMedium) },
+            label = { Text("USB OTG", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
             modifier = Modifier
                 .tvFocusOutline()
                 .testTag("nav_tab_usb")
         )
-        if (isAdvancedMode) {
-            NavigationBarItem(
-                selected = activeDestination == AppDestination.CLOUD_OTHER,
-                onClick = onNavigateCloud,
-                icon = { Icon(CyberIcons.CloudDrive, contentDescription = "Cloud & Other", modifier = Modifier.size(21.dp)) },
-                label = { Text("Cloud", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier
-                    .tvFocusOutline()
-                    .testTag("nav_tab_cloud")
-            )
-        }
+        NavigationBarItem(
+            selected = activeDestination == AppDestination.MEDIA_HUB,
+            onClick = onNavigateMediaHub,
+            icon = { Icon(CyberIcons.VideoFile, contentDescription = "Video & Music Player", modifier = Modifier.size(21.dp)) },
+            label = { Text("Media", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("nav_tab_media")
+        )
+        NavigationBarItem(
+            selected = activeDestination == AppDestination.CLEAN_TOOLS ||
+                (isAdvancedMode && activeDestination == AppDestination.DUAL_PANE),
+            onClick = onNavigateCleanTools,
+            icon = { Icon(CyberIcons.SplitPane, contentDescription = "Super Tools & Office", modifier = Modifier.size(21.dp)) },
+            label = { Text("Tools", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+            modifier = Modifier
+                .tvFocusOutline()
+                .testTag("nav_tab_tools")
+        )
     }
 }

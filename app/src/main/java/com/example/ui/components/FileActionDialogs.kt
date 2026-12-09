@@ -67,9 +67,12 @@ fun MultiSelectBottomActionBar(
     activeTab: WorkspaceTab,
     selectedItems: List<FileItem>,
     canWriteCurrentDir: Boolean = true,
+    hasClipboard: Boolean = false,
     onSendToOtherTab: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
+    onPasteHere: () -> Unit = {},
+    onNewFolder: () -> Unit = {},
     onCompressZip: () -> Unit,
     onExtractZip: () -> Unit,
     onConvertApkXapk: () -> Unit = {},
@@ -108,13 +111,6 @@ fun MultiSelectBottomActionBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             BottomActionItem(
-                label = sendLabel,
-                icon = CyberIcons.SwapTab,
-                enabled = count > 0,
-                onClick = onSendToOtherTab,
-                testTag = "bottom_action_send_other_tab"
-            )
-            BottomActionItem(
                 label = "Copy",
                 icon = CyberIcons.Copy,
                 enabled = count > 0,
@@ -127,6 +123,37 @@ fun MultiSelectBottomActionBar(
                 enabled = count > 0 && canWriteCurrentDir,
                 onClick = onMove,
                 testTag = "bottom_action_move"
+            )
+            if (hasClipboard) {
+                BottomActionItem(
+                    label = "Paste",
+                    icon = CyberIcons.Copy,
+                    enabled = canWriteCurrentDir,
+                    onClick = onPasteHere,
+                    testTag = "bottom_action_paste"
+                )
+            }
+            BottomActionItem(
+                label = "New Folder",
+                icon = CyberIcons.Folder,
+                enabled = canWriteCurrentDir,
+                onClick = onNewFolder,
+                testTag = "bottom_action_new_folder"
+            )
+            BottomActionItem(
+                label = "Delete",
+                icon = Icons.Rounded.Delete,
+                enabled = count > 0 && canWriteCurrentDir,
+                isDestructive = true,
+                onClick = onDelete,
+                testTag = "bottom_action_delete"
+            )
+            BottomActionItem(
+                label = sendLabel,
+                icon = CyberIcons.SwapTab,
+                enabled = count > 0,
+                onClick = onSendToOtherTab,
+                testTag = "bottom_action_send_other_tab"
             )
             BottomActionItem(
                 label = "ZIP",
@@ -167,14 +194,62 @@ fun MultiSelectBottomActionBar(
                 onClick = onInspect,
                 testTag = "bottom_action_inspect"
             )
-            BottomActionItem(
-                label = "Delete",
-                icon = Icons.Rounded.Delete,
-                enabled = count > 0 && canWriteCurrentDir,
-                isDestructive = true,
-                onClick = onDelete,
-                testTag = "bottom_action_delete"
-            )
+        }
+    }
+}
+
+/**
+ * Clean, uncluttered Simple Mode action bar shown at the bottom of the folder browser so users
+ * have immediate one-tap access to Multi-Select Checkboxes and New Folder without hunting in menus.
+ */
+@Composable
+fun SimpleModeBrowserToolbar(
+    itemCount: Int,
+    canWriteCurrentDir: Boolean,
+    onSelectItems: () -> Unit,
+    onNewFolder: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val glass = LocalCyberGlass.current
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("simple_mode_browser_toolbar"),
+        color = glass.glassSurfaceElevated,
+        tonalElevation = 4.dp,
+        border = BorderStroke(1.dp, glass.hairlineBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onSelectItems,
+                enabled = itemCount > 0,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("simple_toolbar_select_button")
+            ) {
+                Icon(CyberIcons.SelectAllBox, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Select", style = MaterialTheme.typography.labelLarge)
+            }
+            Button(
+                onClick = onNewFolder,
+                enabled = canWriteCurrentDir,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("simple_toolbar_new_folder_button")
+            ) {
+                Icon(CyberIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Folder", style = MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }
@@ -234,7 +309,7 @@ fun ClipboardPasteBar(
             OutlinedButton(
                 onClick = onPickDestination,
                 modifier = Modifier
-                    .height(44.dp)
+                    .height(48.dp)
                     .testTag("clipboard_pick_dest_button")
             ) {
                 Text("To…", style = TelemetryMonoSmall)
@@ -243,7 +318,7 @@ fun ClipboardPasteBar(
                 onClick = onPasteHere,
                 enabled = canPasteHere,
                 modifier = Modifier
-                    .height(44.dp)
+                    .height(48.dp)
                     .testTag("clipboard_paste_here_button")
             ) {
                 Text(pasteButtonLabel, style = TelemetryMonoSmall)
@@ -251,7 +326,7 @@ fun ClipboardPasteBar(
             IconButton(
                 onClick = onClear,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .testTag("clipboard_clear_button")
             ) {
                 Icon(

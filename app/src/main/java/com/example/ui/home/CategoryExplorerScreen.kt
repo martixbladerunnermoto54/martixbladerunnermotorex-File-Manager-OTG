@@ -99,6 +99,8 @@ fun CategoryExplorerScreen(
     onDeleteItem: (FileItem) -> Unit = {},
     onInspectItem: (FileItem) -> Unit,
     onShareItem: (FileItem) -> Unit,
+    onConvertApkXapkItem: (FileItem) -> Unit = {},
+    onExtractArchiveItem: (FileItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var filterQuery by rememberSaveable { mutableStateOf("") }
@@ -341,6 +343,28 @@ fun CategoryExplorerScreen(
                                     leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                     onClick = { itemMenuExpanded = false; onRenameItem(item) }
                                 )
+                                if (com.example.data.apk.ApkXapkConverterEngine.isApkFile(item.name) ||
+                                    com.example.data.apk.ApkXapkConverterEngine.isXapkBundleFile(item.name)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (com.example.data.apk.ApkXapkConverterEngine.isXapkBundleFile(item.name))
+                                                    "Extract XAPK → APK"
+                                                else "Pack APK → XAPK"
+                                            )
+                                        },
+                                        leadingIcon = { Icon(CyberIcons.ApkPackage, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = { itemMenuExpanded = false; onConvertApkXapkItem(item) }
+                                    )
+                                }
+                                if (item.isArchiveContainer) {
+                                    DropdownMenuItem(
+                                        text = { Text("Inspect / Extract Archive") },
+                                        leadingIcon = { Icon(CyberIcons.ArchiveZip, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = { itemMenuExpanded = false; onExtractArchiveItem(item) }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Details & Checksums") },
                                     leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },

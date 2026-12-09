@@ -434,8 +434,10 @@ class TransferEngine(
         val totalFiles = totalFilesCount.coerceAtLeast(1)
         val totalBytes = totalBytesCount
         val conflictSession = ConflictSession(request.conflictPolicy)
+        val safDirHandleCache = HashMap<String, DocumentFile>()
         val safChildrenCache = HashMap<String, MutableMap<String, DocumentFile>>()
         val startMs = SystemClock.elapsedRealtime()
+        var lastProgressEmitMs = 0L
 
         var completedFiles = 0
         var skippedFiles = 0
@@ -443,7 +445,13 @@ class TransferEngine(
         var bytesTransferred = 0L
 
         fun emitProgress(currentName: String, forceStatusRunning: Boolean = false) {
-            val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+            val nowMs = SystemClock.elapsedRealtime()
+            val isTerminalTick = (completedFiles + skippedFiles) >= totalFiles
+            if (!forceStatusRunning && !isTerminalTick && lastProgressEmitMs > 0L && (nowMs - lastProgressEmitMs) < PROGRESS_THROTTLE_MS) {
+                return
+            }
+            lastProgressEmitMs = nowMs
+            val elapsedMs = (nowMs - startMs).coerceAtLeast(1L)
             val bytesPerSec = bytesTransferred / (elapsedMs / 1000.0)
             val mbps = if (_isPaused.value) 0.0 else bytesPerSec / (1024.0 * 1024.0)
             val etaMs = if (!_isPaused.value && totalBytes > bytesTransferred && bytesPerSec > 1024.0) {
@@ -467,7 +475,7 @@ class TransferEngine(
                 context = appContext,
                 state = progressState,
                 isPaused = _isPaused.value,
-                forceUpdate = forceStatusRunning
+                forceUpdate = forceStatusRunning || isTerminalTick
             )
 
             synchronized(queueLock) {
@@ -554,7 +562,7 @@ class TransferEngine(
             }
 
             if (item.isDirectory) {
-                val childDestUri = ensureChildDirectory(targetDirUri, safeName, safChildrenCache)
+                val childDestUri = ensureChildDirectory(targetDirUri, safeName, safDirHandleCache, safChildrenCache)
                 val children = volumeEngine.listFiles(item.uri).getOrThrow()
                 var allChildrenTransferred = true
                 for (child in children) {
@@ -576,7 +584,7 @@ class TransferEngine(
                 return allChildrenTransferred
             }
 
-            emitProgress(safeName, forceStatusRunning = true)
+            emitProgress(safeName)
 
             when (targetDirUri.scheme) {
                 "file" -> return transferSingleToLocalFile(
@@ -599,11 +607,11 @@ class TransferEngine(
                     onFileCompleted = { verified ->
                         completedFiles++
                         if (verified) verifiedFiles++
-                        emitProgress(safeName, forceStatusRunning = true)
+                        emitProgress(safeName)
                     },
                     onFileSkipped = {
                         skippedFiles++
-                        emitProgress(safeName, forceStatusRunning = true)
+                        emitProgress(safeName)
                     }
                 )
                 UsbBlockStorageEngine.USB_SCHEME -> return transferSingleToUsb(
@@ -626,11 +634,11 @@ class TransferEngine(
                     onFileCompleted = { verified ->
                         completedFiles++
                         if (verified) verifiedFiles++
-                        emitProgress(safeName, forceStatusRunning = true)
+                        emitProgress(safeName)
                     },
                     onFileSkipped = {
                         skippedFiles++
-                        emitProgress(safeName, forceStatusRunning = true)
+                        emitProgress(safeName)
                     }
                 )
                 else -> return transferSingleToSaf(
@@ -639,6 +647,7 @@ class TransferEngine(
                     targetDirUri = targetDirUri,
                     request = request,
                     conflictSession = conflictSession,
+                    safDirHandleCache = safDirHandleCache,
                     safChildrenCache = safChildrenCache,
                     askConflict = ::askConflict,
                     awaitIfPaused = ::awaitIfPaused,
@@ -654,11 +663,11 @@ class TransferEngine(
                     onFileCompleted = { verified ->
                         completedFiles++
                         if (verified) verifiedFiles++
-                        emitProgress(safeName, forceStatusRunning = true)
+                        emitProgress(safeName)
                     },
                     onFileSkipped = {
                         skippedFiles++
-                        emitProgress(safeName, forceStatusRunning = true)
+                        emitProgress(safeName)
                     }
                 )
             }
@@ -668,6 +677,7 @@ class TransferEngine(
         for (item in request.items) {
             transferEntry(item, request.destinationDirUri)
         }
+        emitProgress(request.items.last().name, forceStatusRunning = true)
 
         ExecutionOutcome(
             completedFiles = completedFiles,
@@ -838,6 +848,7 @@ class TransferEngine(
         targetDirUri: Uri,
         request: TransferRequest,
         conflictSession: ConflictSession,
+        safDirHandleCache: MutableMap<String, DocumentFile>,
         safChildrenCache: MutableMap<String, MutableMap<String, DocumentFile>>,
         askConflict: suspend (ConflictPrompt) -> ConflictResolution,
         awaitIfPaused: suspend () -> Unit,
@@ -847,13 +858,15 @@ class TransferEngine(
         onFileCompleted: (verified: Boolean) -> Unit,
         onFileSkipped: () -> Unit
     ): Boolean {
-        val parentDoc = StorageSafetyHelpers.resolveSafDocument(appContext, targetDirUri)
-            ?: throw IOException("SAF destination folder unavailable.")
-        if (!parentDoc.exists() || !parentDoc.isDirectory || !parentDoc.canWrite()) {
-            throw IOException("SAF destination folder is read-only or unavailable.")
-        }
-
         val dirKey = targetDirUri.toString()
+        val parentDoc = safDirHandleCache.getOrPut(dirKey) {
+            val resolved = StorageSafetyHelpers.resolveSafDocument(appContext, targetDirUri)
+                ?: throw IOException("SAF destination folder unavailable.")
+            if (!resolved.exists() || !resolved.isDirectory || !resolved.canWrite()) {
+                throw IOException("SAF destination folder is read-only or unavailable.")
+            }
+            resolved
+        }
         val cachedChildren = safChildrenCache.getOrPut(dirKey) {
             val map = HashMap<String, DocumentFile>()
             parentDoc.listFiles().forEach { child ->
@@ -997,12 +1010,14 @@ class TransferEngine(
         } catch (ce: CancellationException) {
             if (!replacedOldDeleted) {
                 runCatching { writtenDoc.delete() }
+                if (replaceExistingDoc == null) cachedChildren.remove(targetName)
             }
             throw ce
         } catch (t: Throwable) {
             // Preserve staged replacement if original file was already deleted so zero bytes are lost
             if (!replacedOldDeleted) {
                 runCatching { writtenDoc.delete() }
+                if (replaceExistingDoc == null) cachedChildren.remove(targetName)
             }
             throw t
         }
@@ -1399,6 +1414,7 @@ class TransferEngine(
     private suspend fun ensureChildDirectory(
         parentUri: Uri,
         folderName: String,
+        safDirHandleCache: MutableMap<String, DocumentFile>,
         safChildrenCache: MutableMap<String, MutableMap<String, DocumentFile>>
     ): Uri {
         return when (parentUri.scheme) {
@@ -1416,9 +1432,11 @@ class TransferEngine(
                 usbEngine.ensureDirectoryPath(parentUri, listOf(folderName))
             }
             else -> {
-                val parentDoc = StorageSafetyHelpers.resolveSafDocument(appContext, parentUri)
-                    ?: throw IOException("SAF destination folder unavailable.")
                 val dirKey = parentUri.toString()
+                val parentDoc = safDirHandleCache.getOrPut(dirKey) {
+                    StorageSafetyHelpers.resolveSafDocument(appContext, parentUri)
+                        ?: throw IOException("SAF destination folder unavailable.")
+                }
                 val cachedChildren = safChildrenCache.getOrPut(dirKey) {
                     val map = HashMap<String, DocumentFile>()
                     parentDoc.listFiles().forEach { child ->
@@ -1429,11 +1447,18 @@ class TransferEngine(
                     }
                     map
                 }
-                val childDoc = cachedChildren[folderName]?.takeIf { it.isDirectory }
-                    ?: parentDoc.createDirectory(folderName)?.also { created ->
+                val existingDir = cachedChildren[folderName]?.takeIf { it.isDirectory }
+                val childDoc = if (existingDir != null) {
+                    safDirHandleCache[existingDir.uri.toString()] = existingDir
+                    existingDir
+                } else {
+                    parentDoc.createDirectory(folderName)?.also { created ->
                         cachedChildren[folderName] = created
-                    }
-                    ?: throw IOException("Unable to create subfolder \"$folderName\" on SAF volume.")
+                        val childKey = created.uri.toString()
+                        safDirHandleCache[childKey] = created
+                        safChildrenCache.putIfAbsent(childKey, HashMap())
+                    } ?: throw IOException("Unable to create subfolder \"$folderName\" on SAF volume.")
+                }
                 childDoc.uri
             }
         }

@@ -390,6 +390,7 @@ fun UniversalAudioPlayerSheet(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
@@ -399,7 +400,7 @@ fun UniversalAudioPlayerSheet(
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = "${idx + 1}. ${track.name}",
@@ -410,10 +411,16 @@ fun UniversalAudioPlayerSheet(
                             modifier = Modifier.weight(1f)
                         )
                         if (idx > 0) {
-                            OutlinedButton(onClick = { onMoveQueueItem(idx, idx - 1) }) { Text("↑") }
+                            OutlinedButton(
+                                onClick = { onMoveQueueItem(idx, idx - 1) },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text("↑") }
                         }
                         if (idx < state.audioQueue.lastIndex) {
-                            OutlinedButton(onClick = { onMoveQueueItem(idx, idx + 1) }) { Text("↓") }
+                            OutlinedButton(
+                                onClick = { onMoveQueueItem(idx, idx + 1) },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text("↓") }
                         }
                         IconButton(onClick = { onRemoveQueueIndex(idx) }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Remove from queue", modifier = Modifier.size(16.dp))
