@@ -37,7 +37,7 @@ class DownloadManagerEngineTest {
 
     @Test
     fun validPartialContentResumesAtExactOffset() {
-        val target = temp.newFile("movie.bin")
+        val target = java.io.File(temp.root, "movie.bin")
         java.io.File(target.parentFile, target.name + ".part").writeText("hello ")
         val (server, url) = serve(206, "world", "bytes 6-10/11")
         try {
@@ -65,7 +65,7 @@ class DownloadManagerEngineTest {
 
     @Test
     fun mismatchedContentRangeDoesNotAppendToPartialFile() {
-        val target = temp.newFile("resume.bin")
+        val target = java.io.File(temp.root, "resume.bin")
         val partial = java.io.File(target.parentFile, target.name + ".part")
         partial.writeText("abc")
         val (server, url) = serve(206, "def", "bytes 2-4/6")
@@ -81,7 +81,7 @@ class DownloadManagerEngineTest {
 
     @Test
     fun serverIgnoringRangeRestartsFromZeroInsteadOfAppending() {
-        val target = temp.newFile("restart.bin")
+        val target = java.io.File(temp.root, "restart.bin")
         java.io.File(target.parentFile, target.name + ".part").writeText("stale")
         val (server, url) = serve(200, "fresh")
         try {
