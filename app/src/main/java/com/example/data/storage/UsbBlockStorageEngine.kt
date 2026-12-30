@@ -131,7 +131,7 @@ class UsbBlockStorageEngine(private val context: Context) {
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"]
             ?: throw IOException("USB drive is no longer mounted.")
         fs.writeFile(parsed.path, fileName, inputStream, expectedSizeBytes, onBytesWritten)
-        fs.sync()
+        if (!fs.sync()) throw IOException("USB drive did not confirm a cache flush after writing.")
     }
 
     fun createDirectory(parentDirUri: Uri, name: String) {
@@ -139,23 +139,21 @@ class UsbBlockStorageEngine(private val context: Context) {
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"]
             ?: throw IOException("USB drive is no longer mounted.")
         fs.createDirectory(parsed.path, name)
-        fs.sync()
+        if (!fs.sync()) throw IOException("USB drive did not confirm a cache flush after creating the folder.")
     }
 
     fun rename(itemUri: Uri, newName: String): Boolean {
         val parsed = parseUsbUri(itemUri) ?: return false
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"] ?: return false
         val ok = fs.rename(parsed.path, newName)
-        if (ok) fs.sync()
-        return ok
+        return if (ok) fs.sync() else false
     }
 
     fun delete(itemUri: Uri): Boolean {
         val parsed = parseUsbUri(itemUri) ?: return false
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"] ?: return false
         val ok = fs.delete(parsed.path)
-        if (ok) fs.sync()
-        return ok
+        return if (ok) fs.sync() else false
     }
 
     companion object {
