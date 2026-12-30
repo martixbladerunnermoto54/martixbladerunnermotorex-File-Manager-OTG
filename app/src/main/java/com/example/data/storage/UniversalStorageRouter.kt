@@ -231,7 +231,6 @@ class UniversalStorageRouter(
                 input.use { stream ->
                     usbEngine.writeStreamToUsb(destDirUri, source.name, stream, source.sizeBytes, onBytes)
                 }
-                source.name
             }
             "content" -> {
                 val parent = StorageSafetyHelpers.resolveSafDocument(context, destDirUri)
