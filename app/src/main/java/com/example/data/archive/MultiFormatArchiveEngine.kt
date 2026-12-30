@@ -17,6 +17,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 
 enum class ArchiveFormat(val ext: String, val label: String, val supported: Boolean = true) {
     ZIP("zip", "ZIP (Standard)"),
@@ -214,10 +215,14 @@ object MultiFormatArchiveEngine {
         smartSettings: SmartArchiveSettings = SmartArchiveSettings(),
         policy: ArchiveSecurityPolicy = ArchiveSecurityPolicy()
     ): ArchiveOperationResult {
-        destDir.mkdirs()
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            throw IOException("Cannot create extraction folder: ${destDir.absolutePath}")
+        }
+        if (!destDir.isDirectory) throw IOException("Extraction destination is not a directory.")
+        val canonicalRoot = destDir.canonicalFile
         val guard = ArchiveExtractionGuard(policy)
         val buf = ByteArray(BUF_SIZE)
-        var count = 0
+        val extractedFiles = mutableListOf<Pair<File, Long>>()
         var totalWritten = 0L
 
         BufferedInputStream(FileInputStream(archiveFile), BUF_SIZE).use { bis ->
@@ -236,45 +241,122 @@ object MultiFormatArchiveEngine {
                         throw ArchiveSecurityException(check.code, check.reason)
                     }
                     val sanitized = (check as EntryValidationResult.Safe).normalizedRelativePath
-                    val target = File(destDir, sanitized)
-                    val destCanonical = destDir.canonicalPath + File.separator
-                    if (!target.canonicalPath.startsWith(destCanonical) && target.canonicalPath != destDir.canonicalPath) {
-                        throw ArchiveSecurityException(ArchiveSecurityViolation.PATH_TRAVERSAL, "Blocked Zip-Slip path: ${entry.name}")
+                    if (sanitized.isEmpty()) {
+                        if (entry.isDirectory) continue
+                        throw ArchiveSecurityException(
+                            ArchiveSecurityViolation.PATH_TRAVERSAL,
+                            "Archive entry resolves to the destination root."
+                        )
                     }
+
+                    // Never materialize links, devices, FIFOs, or other special tar entries.
+                    if (entry.isSymbolicLink || entry.isLink || entry.isCharacterDevice ||
+                        entry.isBlockDevice || entry.isFIFO || (!entry.isDirectory && !entry.isFile)
+                    ) {
+                        throw ArchiveSecurityException(
+                            ArchiveSecurityViolation.SYMLINK_REJECTED,
+                            "Unsupported link or special tar entry: ${entry.name}"
+                        )
+                    }
+
+                    val target = File(canonicalRoot, sanitized)
+                    val expectedPath = target.absolutePath
+                    if (target.canonicalPath != expectedPath ||
+                        !(expectedPath.startsWith(canonicalRoot.path + File.separator))
+                    ) {
+                        throw ArchiveSecurityException(
+                            ArchiveSecurityViolation.PATH_TRAVERSAL,
+                            "Blocked path escape or symbolic-link redirection: ${entry.name}"
+                        )
+                    }
+
                     if (entry.isDirectory) {
-                        target.mkdirs()
+                        if (target.exists() && !target.isDirectory) {
+                            throw IOException("Cannot create directory over an existing file: ${target.name}")
+                        }
+                        if (!target.exists() && !target.mkdirs()) {
+                            throw IOException("Cannot create extraction directory: ${target.absolutePath}")
+                        }
                         continue
                     }
-                    target.parentFile?.mkdirs()
-                    val resolved = resolveConflict(target, conflict) ?: continue
-                    FileOutputStream(resolved).use { fos ->
-                        var entryBytes = 0L
-                        while (true) {
-                            val n = tis.read(buf)
-                            if (n <= 0) break
-                            fos.write(buf, 0, n)
-                            entryBytes += n
-                            totalWritten += n
-                            guard.recordBytesWritten(n, entryBytes, entry.size)
-                        }
+
+                    val parent = target.parentFile ?: throw IOException("Invalid extraction target.")
+                    if (parent.exists() && !parent.isDirectory) {
+                        throw IOException("Extraction parent is not a directory: ${parent.absolutePath}")
                     }
-                    count++
+                    if (!parent.exists() && !parent.mkdirs()) {
+                        throw IOException("Cannot create extraction folder: ${parent.absolutePath}")
+                    }
+                    if (target.exists() && target.isDirectory) {
+                        throw IOException("Cannot overwrite a directory with archive file: ${target.name}")
+                    }
+
+                    val resolved = resolveConflict(target, conflict) ?: continue
+                    val temp = File(parent, ".br_tar_${UUID.randomUUID()}.tmp")
+                    val backup = File(parent, ".br_tar_${UUID.randomUUID()}.bak")
+                    var backupCreated = false
+                    var entryBytes = 0L
+                    try {
+                        FileOutputStream(temp).use { fos ->
+                            while (true) {
+                                val n = tis.read(buf)
+                                if (n < 0) break
+                                if (n == 0) continue
+                                fos.write(buf, 0, n)
+                                entryBytes += n
+                                totalWritten += n
+                                guard.recordBytesWritten(n, entryBytes, -1L)
+                            }
+                            fos.flush()
+                            fos.fd.sync()
+                        }
+                        if (entry.size >= 0L && entryBytes != entry.size) {
+                            throw IOException(
+                                "Tar entry size mismatch for ${entry.name}: expected ${entry.size}, received $entryBytes."
+                            )
+                        }
+
+                        if (resolved.exists()) {
+                            if (!resolved.renameTo(backup)) {
+                                throw IOException("Cannot stage existing file before replacement: ${resolved.name}")
+                            }
+                            backupCreated = true
+                        }
+                        if (!temp.renameTo(resolved)) {
+                            if (backupCreated && !backup.renameTo(resolved)) {
+                                throw IOException("Replacement failed; previous file is preserved at ${backup.absolutePath}.")
+                            }
+                            backupCreated = false
+                            throw IOException("Cannot commit extracted file: ${resolved.absolutePath}")
+                        }
+                        if (backupCreated) backup.delete()
+                        backupCreated = false
+                        extractedFiles.add(resolved to entryBytes)
+                    } finally {
+                        temp.delete()
+                        if (!backupCreated && backup.exists()) backup.delete()
+                    }
                 }
             }
         }
 
+        val verified = extractedFiles.isNotEmpty() && extractedFiles.all { (file, expected) ->
+            file.isFile && file.length() == expected
+        }
+        if (!verified) throw IOException("TAR extraction verification failed; source archive was preserved.")
+
         val shouldDeleteSource = smartSettings.smartReplacementEnabled && smartSettings.deleteOriginalArchiveAfterExtract
-        val deleted = if (shouldDeleteSource && count > 0) archiveFile.delete() else false
+        val deleted = if (shouldDeleteSource) archiveFile.delete() else false
 
         return ArchiveOperationResult(
             outputPath = destDir.absolutePath,
             outputName = destDir.name,
-            entryCount = count,
+            entryCount = extractedFiles.size,
             totalBytes = totalWritten,
-            verified = count > 0,
+            verified = true,
             deletedSourcesCount = if (deleted) 1 else 0,
             failedDeletions = if (shouldDeleteSource && !deleted) listOf(archiveFile.name) else emptyList(),
-            summary = "Extracted $count file(s) from ${archiveFile.name}${if (deleted) " • old archive deleted" else ""}"
+            summary = "Extracted ${extractedFiles.size} file(s) from ${archiveFile.name}${if (deleted) " • old archive deleted" else ""}"
         )
     }
 
