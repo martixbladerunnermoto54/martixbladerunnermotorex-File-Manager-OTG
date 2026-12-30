@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Android APK — Verify, Build & Package
 
 on:
   push:
@@ -11,15 +11,22 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-apk:
-    name: Verify, Test & Build BladeRunner OTG APK
+    name: Verify, test and build APKs
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+      - name: Checkout source
         uses: actions/checkout@v4
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -27,56 +34,65 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Gradle
+      - name: Set up Gradle and cache dependencies
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
 
-      - name: Ensure gradlew is executable
-        run: chmod +x ./gradlew
-
-      - name: Run static security & policy invariants
+      - name: Verify project invariants
         run: python3 scripts/verify_invariants.py
 
-      - name: Run JVM unit tests
-        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
+      - name: Run unit tests and build APK variants
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace clean :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 
-      - name: Build installable Debug APK
-        run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
+      - name: Verify installable Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$APK"
+          test -s "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          test -x "$AAPT"
+          "$APKSIGNER" verify --verbose "$APK"
+          "$AAPT" dump badging "$APK" | grep -F "package: name='com.aistudio.otgmaster.vqxkzn' versionCode='1001' versionName='0.8.1'"
 
-      - name: Build Release APK (unsigned unless signed locally)
-        run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
+      - name: Stage clearly named APK files and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/*.apk dist/BladeRunner-OTG-v0.8.1-debug-installable.apk
+          cp app/build/outputs/apk/release/*.apk dist/BladeRunner-OTG-v0.8.1-release-UNSIGNED.apk
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          test -s dist/BladeRunner-OTG-v0.8.1-debug-installable.apk
+          test -s dist/BladeRunner-OTG-v0.8.1-release-UNSIGNED.apk
 
-      - name: Upload installable Debug APK artifact
+      - name: Upload APKs and SHA-256 checksums
         uses: actions/upload-artifact@v4
         with:
-          name: BladeRunner-OTG-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: BladeRunner-OTG-v0.8.1-APK-Build
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Release APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: BladeRunner-OTG-Release-Unsigned-APK
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload unit test report on failure
+      - name: Upload test report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: unit-test-reports
+          name: BladeRunner-OTG-v0.8.1-test-reports
           path: app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Publish GitHub Release on version tags
+      - name: Publish tagged GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+            dist/BladeRunner-OTG-v0.8.1-debug-installable.apk
+            dist/BladeRunner-OTG-v0.8.1-release-UNSIGNED.apk
+            dist/SHA256SUMS.txt
           generate_release_notes: true
