@@ -168,7 +168,12 @@ object DownloadManagerEngine {
             if (targetFile.exists()) throw IOException("Download destination appeared before finalization.")
             if (!partFile.renameTo(targetFile)) {
                 if (targetFile.exists()) throw IOException("Download destination appeared before finalization.")
-                partFile.copyTo(targetFile, overwrite = false)
+                try {
+                    partFile.copyTo(targetFile, overwrite = false)
+                } catch (copyError: Throwable) {
+                    targetFile.delete()
+                    throw copyError
+                }
                 if (targetFile.length() != done) {
                     targetFile.delete()
                     throw IOException("Final download copy failed size verification.")
