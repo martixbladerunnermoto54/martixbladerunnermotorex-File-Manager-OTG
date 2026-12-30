@@ -395,14 +395,23 @@ class ApkXapkConverterEngine(
                             BufferedOutputStream(fos, BUFFER_SIZE).use { bos ->
                                 copyWithCancelCheck(input, bos, onBytesCommitted)
                                 bos.flush()
+                                fos.fd.sync()
                             }
-                            runCatching { fos.fd.sync() }
                         }
                     }
-                    if (!temp.renameTo(destFile)) {
-                        temp.copyTo(destFile, overwrite = true)
-                        temp.delete()
+                    if (temp.length() != stagedFile.length()) {
+                        throw IOException("Staged APK copy size verification failed.")
                     }
+                    if (destFile.exists()) throw IOException("Destination appeared during APK conversion.")
+                    if (!temp.renameTo(destFile)) {
+                        if (destFile.exists()) throw IOException("Destination appeared during APK conversion.")
+                        temp.copyTo(destFile, overwrite = false)
+                    }
+                    if (destFile.length() != stagedFile.length()) {
+                        destFile.delete()
+                        throw IOException("Final APK destination size verification failed.")
+                    }
+                    if (temp.exists()) temp.delete()
                     destFile.name
                 } catch (t: Throwable) {
                     temp.delete()
@@ -433,12 +442,15 @@ class ApkXapkConverterEngine(
                 try {
                     StorageSafetyHelpers.openSafOutputStreamSafe(appContext.contentResolver, created.uri).use { handle ->
                         BufferedInputStream(FileInputStream(stagedFile), BUFFER_SIZE).use { input ->
-                            BufferedOutputStream(handle.outputStream, BUFFER_SIZE).use { bos ->
-                                copyWithCancelCheck(input, bos, onBytesCommitted)
-                                bos.flush()
-                            }
+                            val bos = BufferedOutputStream(handle.outputStream, BUFFER_SIZE)
+                            copyWithCancelCheck(input, bos, onBytesCommitted)
+                            bos.flush()
+                            handle.syncAndFlush()
                         }
-                        handle.syncAndFlush()
+                    }
+                    val reportedLength = created.length()
+                    if (reportedLength > 0L && reportedLength != stagedFile.length()) {
+                        throw IOException("SAF APK copy size verification failed.")
                     }
                     created.name ?: uniqueName
                 } catch (t: Throwable) {
