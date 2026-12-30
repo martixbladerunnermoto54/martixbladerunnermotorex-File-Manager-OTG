@@ -1,5 +1,3 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
-
 package com.example.ui.media
 
 import androidx.activity.compose.BackHandler
@@ -65,6 +63,7 @@ import java.io.File
  * - Synced .lrc lyrics viewer with tap-to-seek
  * - Playback speed control & A-B loop repeat
  */
+@androidx.media3.common.util.UnstableApi
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioPlayerOverlay(
