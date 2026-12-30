@@ -36,6 +36,7 @@ data class DownloadTaskState(
  */
 object DownloadManagerEngine {
     private const val BUF_SIZE = 65_536
+    private val CONTENT_RANGE_PATTERN = Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOption.IGNORE_CASE)
 
     fun resolveUniqueTarget(dir: File, desiredName: String): File {
         dir.mkdirs()
@@ -80,18 +81,53 @@ object DownloadManagerEngine {
         }
         try {
             val code = conn.responseCode
-            val resumeAccepted = (code == HttpURLConnection.HTTP_PARTIAL && existing > 0L)
             if (code == 416 && existing > 0L) {
                 partFile.delete()
                 throw IOException("Range rejected (HTTP 416). Cleared stale partial file — tap Start Download to retry.")
             }
-            if (code !in 200..299 && !resumeAccepted) {
-                throw IOException("HTTP $code returned for download.")
+
+            // A 206 response is valid only when we explicitly requested a range.
+            // Accepting an unsolicited 206 as a fresh download would publish a truncated file.
+            val resumeAccepted = code == HttpURLConnection.HTTP_PARTIAL && existing > 0L
+            if (code == HttpURLConnection.HTTP_PARTIAL && !resumeAccepted) {
+                throw IOException("Server returned HTTP 206 without a valid local resume offset.")
             }
+            if (code != HttpURLConnection.HTTP_OK && !resumeAccepted) {
+                throw IOException("HTTP $code returned for download; expected HTTP 200.")
+            }
+
+            var expectedResponseBytes = -1L
+            var total = -1L
             val startOffset = if (resumeAccepted) existing else 0L
-            val contentLength = conn.contentLengthLong
-            val total = if (contentLength > 0L) startOffset + contentLength else -1L
+            if (resumeAccepted) {
+                val contentRange = conn.getHeaderField("Content-Range")
+                    ?: throw IOException("Server accepted resume without a Content-Range header.")
+                val match = CONTENT_RANGE_PATTERN.matchEntire(contentRange.trim())
+                    ?: throw IOException("Invalid Content-Range header: $contentRange")
+                val rangeStart = match.groupValues[1].toLongOrNull()
+                    ?: throw IOException("Invalid Content-Range start.")
+                val rangeEnd = match.groupValues[2].toLongOrNull()
+                    ?: throw IOException("Invalid Content-Range end.")
+                val rangeTotal = match.groupValues[3].takeIf { it != "*" }?.toLongOrNull()
+                if (rangeStart != existing || rangeEnd < rangeStart ||
+                    (rangeTotal != null && rangeEnd >= rangeTotal)
+                ) {
+                    throw IOException("Content-Range does not match the existing partial file.")
+                }
+                expectedResponseBytes = rangeEnd - rangeStart + 1L
+                val contentLength = conn.contentLengthLong
+                if (contentLength >= 0L && contentLength != expectedResponseBytes) {
+                    throw IOException("Content-Length does not match Content-Range.")
+                }
+                total = rangeTotal ?: -1L
+            } else {
+                val contentLength = conn.contentLengthLong
+                if (contentLength >= 0L) total = contentLength
+                expectedResponseBytes = contentLength
+            }
+
             var done = startOffset
+            var responseBytesRead = 0L
             val startedMs = SystemClock.elapsedRealtime()
             val buf = ByteArray(BUF_SIZE)
 
@@ -101,23 +137,32 @@ object DownloadManagerEngine {
                     while (true) {
                         if (isCancelled()) throw IOException("Download paused/cancelled.")
                         val n = input.read(buf)
-                        if (n <= 0) break
+                        if (n < 0) break
+                        if (n == 0) continue
                         out.write(buf, 0, n)
                         done += n
+                        responseBytesRead += n
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastReport >= 150L) {
                             lastReport = now
                             val elapsedSec = ((now - startedMs).coerceAtLeast(1L)) / 1000.0
-                            val speed = ((done - startOffset) / elapsedSec).toLong()
+                            val speed = (responseBytesRead / elapsedSec).toLong()
                             onProgress(done, total, speed)
                         }
                     }
                     out.fd.sync()
                 }
             }
+
+            if (expectedResponseBytes >= 0L && responseBytesRead != expectedResponseBytes) {
+                throw IOException("Incomplete download response: expected $expectedResponseBytes bytes, received $responseBytesRead.")
+            }
+            if (total >= 0L && done != total) {
+                throw IOException("Incomplete download: expected $total bytes, received $done.")
+            }
             if (!partFile.renameTo(targetFile)) {
                 partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
+                if (!partFile.delete()) throw IOException("Downloaded file copied, but temporary file cleanup failed.")
             }
             computeSha256(targetFile)
         } finally {
