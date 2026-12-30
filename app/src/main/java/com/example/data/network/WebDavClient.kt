@@ -72,6 +72,12 @@ object WebDavClient {
         }
     }
 
+    private const val MAX_PROPFIND_BYTES = 2 * 1024 * 1024
+    private val RESPONSE_BLOCK_REGEX = Regex("(?is)<(?:[a-z0-9]+:)?response[^>]*>(.*?)</(?:[a-z0-9]+:)?response>")
+    private val HREF_REGEX = Regex("(?is)<(?:[a-z0-9]+:)?href[^>]*>(.*?)</(?:[a-z0-9]+:)?href>")
+    private val COLLECTION_REGEX = Regex("(?is)<(?:[a-z0-9]+:)?collection\\s*/?>")
+    private val CONTENT_LENGTH_REGEX = Regex("(?is)<(?:[a-z0-9]+:)?getcontentlength[^>]*>(\\d+)</(?:[a-z0-9]+:)?getcontentlength>")
+
     fun listFolder(
         endpointUrl: String,
         username: String,
@@ -86,7 +92,18 @@ object WebDavClient {
         try {
             val code = conn.responseCode
             if (code !in 200..299) throw IOException("PROPFIND failed (HTTP $code).")
-            val xml = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            val xml = BufferedInputStream(conn.inputStream, BUF_SIZE).use { input ->
+                val baos = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(BUF_SIZE)
+                var total = 0
+                while (total < MAX_PROPFIND_BYTES) {
+                    val n = input.read(buf, 0, minOf(buf.size, MAX_PROPFIND_BYTES - total))
+                    if (n <= 0) break
+                    baos.write(buf, 0, n)
+                    total += n
+                }
+                baos.toString(Charsets.UTF_8.name())
+            }
             parsePropfindResponse(xml, cleanUrl)
         } finally {
             conn.disconnect()
@@ -158,18 +175,15 @@ object WebDavClient {
     }
 
     fun parsePropfindResponse(xml: String, baseUrl: String): List<RemoteWebDavEntry> {
-        val responseBlocks = Regex("(?is)<(?:[a-z0-9]+:)?response[^>]*>(.*?)</(?:[a-z0-9]+:)?response>")
-            .findAll(xml)
         val basePath = runCatching { URL(baseUrl).path.trimEnd('/') }.getOrDefault("")
-        return responseBlocks.mapNotNull { match ->
+        return RESPONSE_BLOCK_REGEX.findAll(xml).mapNotNull { match ->
             val block = match.groupValues[1]
-            val href = Regex("(?is)<(?:[a-z0-9]+:)?href[^>]*>(.*?)</(?:[a-z0-9]+:)?href>")
-                .find(block)?.groupValues?.get(1)?.trim() ?: return@mapNotNull null
+            val href = HREF_REGEX.find(block)?.groupValues?.get(1)?.trim() ?: return@mapNotNull null
             if (href.trimEnd('/') == basePath || href.trimEnd('/').isEmpty()) return@mapNotNull null
-            val isDir = Regex("(?is)<(?:[a-z0-9]+:)?collection\\s*/?>").containsMatchIn(block)
-            val len = Regex("(?is)<(?:[a-z0-9]+:)?getcontentlength[^>]*>(\\d+)</(?:[a-z0-9]+:)?getcontentlength>")
-                .find(block)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            val name = href.trimEnd('/').substringAfterLast('/').ifBlank { href }
+            val isDir = COLLECTION_REGEX.containsMatchIn(block)
+            val len = CONTENT_LENGTH_REGEX.find(block)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val rawName = href.trimEnd('/').substringAfterLast('/').ifBlank { href }
+            val name = runCatching { java.net.URLDecoder.decode(rawName, Charsets.UTF_8.name()) }.getOrDefault(rawName)
             RemoteWebDavEntry(name = name, href = href, isDirectory = isDir, sizeBytes = len)
         }.toList()
     }

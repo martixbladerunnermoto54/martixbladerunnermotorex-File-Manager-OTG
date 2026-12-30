@@ -66,7 +66,9 @@ object SecurityVaultEngine {
     fun decryptSecret(encoded: String): Result<String> = runCatching {
         if (encoded.isEmpty()) return@runCatching ""
         val packed = Base64.decode(encoded, Base64.NO_WRAP)
+        require(packed.size > 1) { "Corrupted encrypted secret payload." }
         val ivLen = packed[0].toInt() and 0xFF
+        require(ivLen in 12..16 && 1 + ivLen < packed.size) { "Invalid IV length in encrypted secret." }
         val iv = packed.copyOfRange(1, 1 + ivLen)
         val ciphertext = packed.copyOfRange(1 + ivLen, packed.size)
         val cipher = Cipher.getInstance(TRANSFORMATION)

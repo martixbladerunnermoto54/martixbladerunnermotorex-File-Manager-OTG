@@ -77,14 +77,20 @@ fun ProductivityStudioScreen(
         (context.getSystemService(android.content.Context.SENSOR_SERVICE) as? SensorManager)?.getSensorList(Sensor.TYPE_ALL)?.size ?: 0
     }
 
-    fun copyUriToTemp(uri: Uri, prefix: String): File? = runCatching {
-        val ext = context.contentResolver.getType(uri)?.substringAfterLast('/')?.ifBlank { "jpg" } ?: "jpg"
+    fun copyUriToTemp(uri: Uri, prefix: String): File? {
+        val rawExt = context.contentResolver.getType(uri)?.substringAfterLast('/')?.lowercase().orEmpty()
+        val ext = rawExt.replace(Regex("[^a-z0-9]"), "").take(8).ifBlank { "bin" }
         val tmp = File(context.cacheDir, "${prefix}_${System.nanoTime()}.$ext")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(tmp).use { out -> input.copyTo(out) }
-        }
-        tmp.takeIf { it.exists() && it.length() > 0L }
-    }.getOrNull()
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmp).use { out -> input.copyTo(out) }
+            }
+            if (tmp.exists() && tmp.length() > 0L) tmp else {
+                tmp.delete()
+                null
+            }
+        }.onFailure { tmp.delete() }.getOrNull()
+    }
 
     // Zero-permission Photo Picker for Image-to-PDF
     val multiImagePdfPicker = rememberLauncherForActivityResult(
@@ -95,10 +101,13 @@ fun ProductivityStudioScreen(
             status = "Building PDF from ${uris.size} image(s)…"
             val res = withContext(Dispatchers.IO) {
                 val files = uris.mapNotNull { copyUriToTemp(it, "pdfimg") }
-                val outPdf = File(outputRoot, "Images_${System.currentTimeMillis()}.pdf")
-                val r = PdfStudioEngine.imagesToPdf(files, outPdf, pageNumbers, watermark)
-                files.forEach { it.delete() }
-                r.map { "$it page(s) → ${outPdf.name}" }
+                try {
+                    val outPdf = File(outputRoot, "Images_${System.currentTimeMillis()}.pdf")
+                    PdfStudioEngine.imagesToPdf(files, outPdf, pageNumbers, watermark)
+                        .map { "$it page(s) → ${outPdf.name}" }
+                } finally {
+                    files.forEach { it.delete() }
+                }
             }
             status = res.getOrElse { "PDF failed: ${it.message}" }
             Toast.makeText(context, status, Toast.LENGTH_LONG).show()
@@ -113,18 +122,21 @@ fun ProductivityStudioScreen(
         scope.launch {
             status = "Converting image to ${imgFormat.label}…"
             val res = withContext(Dispatchers.IO) {
-                val src = copyUriToTemp(uri, "imgconv") ?: throw IllegalStateException("Could not read image.")
-                val out = File(outputRoot, "Converted_${System.currentTimeMillis()}.${imgFormat.ext}")
-                val r = ImageStudioEngine.transformImage(
-                    source = src,
-                    outputFile = out,
-                    format = imgFormat,
-                    quality = 82,
-                    maxDimensionPx = 2048,
-                    grayscaleScanFilter = scanGrayscale
-                )
-                src.delete()
-                r.map { "Saved ${it.name} (${FileFormatting.formatFileSize(it.length())})" }
+                val src = copyUriToTemp(uri, "imgconv")
+                    ?: return@withContext Result.failure(IllegalStateException("Could not read image."))
+                try {
+                    val out = File(outputRoot, "Converted_${System.currentTimeMillis()}.${imgFormat.ext}")
+                    ImageStudioEngine.transformImage(
+                        source = src,
+                        outputFile = out,
+                        format = imgFormat,
+                        quality = 82,
+                        maxDimensionPx = 2048,
+                        grayscaleScanFilter = scanGrayscale
+                    ).map { "Saved ${it.name} (${FileFormatting.formatFileSize(it.length())})" }
+                } finally {
+                    src.delete()
+                }
             }
             status = res.getOrElse { "Convert failed: ${it.message}" }
             Toast.makeText(context, status, Toast.LENGTH_LONG).show()
@@ -136,6 +148,7 @@ fun ProductivityStudioScreen(
         ActivityResultContracts.TakePicture()
     ) { ok ->
         val raw = pendingScanFile
+        pendingScanFile = null
         if (!ok || raw == null || !raw.exists()) {
             raw?.delete()
             return@rememberLauncherForActivityResult
@@ -144,19 +157,22 @@ fun ProductivityStudioScreen(
             status = "Enhancing scan & exporting PDF…"
             val res = withContext(Dispatchers.IO) {
                 val enhanced = File(context.cacheDir, "scan_enh_${System.nanoTime()}.jpg")
-                ImageStudioEngine.transformImage(
-                    source = raw,
-                    outputFile = enhanced,
-                    format = ImageOutputFormat.JPEG,
-                    quality = 90,
-                    maxDimensionPx = 2200,
-                    grayscaleScanFilter = scanGrayscale
-                )
-                val outPdf = File(outputRoot, "Scan_${System.currentTimeMillis()}.pdf")
-                val r = PdfStudioEngine.imagesToPdf(listOf(if (enhanced.exists()) enhanced else raw), outPdf, pageNumbers = true, watermark = watermark)
-                raw.delete()
-                enhanced.delete()
-                r.map { "Scanned PDF saved: ${outPdf.name}" }
+                try {
+                    ImageStudioEngine.transformImage(
+                        source = raw,
+                        outputFile = enhanced,
+                        format = ImageOutputFormat.JPEG,
+                        quality = 90,
+                        maxDimensionPx = 2200,
+                        grayscaleScanFilter = scanGrayscale
+                    )
+                    val outPdf = File(outputRoot, "Scan_${System.currentTimeMillis()}.pdf")
+                    PdfStudioEngine.imagesToPdf(listOf(if (enhanced.exists()) enhanced else raw), outPdf, pageNumbers = true, watermark = watermark)
+                        .map { "Scanned PDF saved: ${outPdf.name}" }
+                } finally {
+                    raw.delete()
+                    enhanced.delete()
+                }
             }
             status = res.getOrElse { "Scan failed: ${it.message}" }
             Toast.makeText(context, status, Toast.LENGTH_LONG).show()
@@ -166,8 +182,14 @@ fun ProductivityStudioScreen(
     fun launchCameraScan() {
         val file = File(context.cacheDir, "scan_raw_${System.nanoTime()}.jpg")
         pendingScanFile = file
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        takePictureLauncher.launch(uri)
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            takePictureLauncher.launch(uri)
+        }.onFailure {
+            pendingScanFile = null
+            file.delete()
+            Toast.makeText(context, "No camera app available for scanning.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     val cameraPermLauncher = rememberLauncherForActivityResult(
@@ -185,11 +207,15 @@ fun ProductivityStudioScreen(
         scope.launch {
             status = "Rendering PDF pages to PNG…"
             val res = withContext(Dispatchers.IO) {
-                val tmp = copyUriToTemp(uri, "pdfsrc") ?: throw IllegalStateException("Could not read PDF.")
-                val outDir = File(outputRoot, "PDF_Pages_${System.currentTimeMillis()}")
-                val r = PdfStudioEngine.pdfToImages(tmp, outDir)
-                tmp.delete()
-                r.map { "Exported ${it.size} PNG page(s) → ${outDir.name}/" }
+                val tmp = copyUriToTemp(uri, "pdfsrc")
+                    ?: return@withContext Result.failure(IllegalStateException("Could not read PDF."))
+                try {
+                    val outDir = File(outputRoot, "PDF_Pages_${System.currentTimeMillis()}")
+                    PdfStudioEngine.pdfToImages(tmp, outDir)
+                        .map { "Exported ${it.size} PNG page(s) → ${outDir.name}/" }
+                } finally {
+                    tmp.delete()
+                }
             }
             status = res.getOrElse { "PDF→PNG failed: ${it.message}" }
             Toast.makeText(context, status, Toast.LENGTH_LONG).show()
@@ -208,10 +234,13 @@ fun ProductivityStudioScreen(
             status = "Merging ${uris.size} PDF files…"
             val res = withContext(Dispatchers.IO) {
                 val temps = uris.mapNotNull { copyUriToTemp(it, "merge") }
-                val outPdf = File(outputRoot, "Merged_${System.currentTimeMillis()}.pdf")
-                val r = PdfStudioEngine.mergePdfs(temps, outPdf)
-                temps.forEach { it.delete() }
-                r.map { "Merged $it page(s) → ${outPdf.name}" }
+                try {
+                    val outPdf = File(outputRoot, "Merged_${System.currentTimeMillis()}.pdf")
+                    PdfStudioEngine.mergePdfs(temps, outPdf)
+                        .map { "Merged $it page(s) → ${outPdf.name}" }
+                } finally {
+                    temps.forEach { it.delete() }
+                }
             }
             status = res.getOrElse { "Merge failed: ${it.message}" }
             Toast.makeText(context, status, Toast.LENGTH_LONG).show()

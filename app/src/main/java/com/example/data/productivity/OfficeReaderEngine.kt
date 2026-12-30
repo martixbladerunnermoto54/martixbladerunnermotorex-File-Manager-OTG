@@ -1,5 +1,7 @@
 package com.example.data.productivity
 
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
@@ -11,6 +13,15 @@ import java.util.zip.ZipInputStream
  * Never claims full Microsoft Office layout/editing fidelity.
  */
 object OfficeReaderEngine {
+    private const val BUF_SIZE = 16_384
+    private const val MAX_ENTRIES = 500
+    private const val MAX_ENTRY_BYTES = 2 * 1024 * 1024 // 2 MiB safety cap per XML entry
+
+    private val P_TAG_REGEX = Regex("(?s)<(?:w|a|text):p[^>]*>")
+    private val ROW_TAG_REGEX = Regex("(?s)<row[^>]*>")
+    private val ANY_TAG_REGEX = Regex("(?s)<[^>]+>")
+    private val SPACE_RUN_REGEX = Regex("[ \\t]+")
+    private val BLANK_LINE_RUN_REGEX = Regex("\\n{3,}")
 
     fun isOfficePreviewable(fileName: String): Boolean {
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
@@ -23,9 +34,12 @@ object OfficeReaderEngine {
         out.append("[READ-ONLY PREVIEW • ").append(ext.uppercase(Locale.US)).append("]\n")
         out.append("Formatting, charts, and embedded media are omitted in lightweight offline preview.\n\n")
 
-        ZipInputStream(FileInputStream(file)).use { zis ->
-            while (out.length < maxChars) {
+        ZipInputStream(BufferedInputStream(FileInputStream(file), BUF_SIZE)).use { zis ->
+            var seenEntries = 0
+            while (out.length < maxChars && seenEntries < MAX_ENTRIES) {
                 val entry = zis.nextEntry ?: break
+                seenEntries++
+                if (entry.isDirectory) continue
                 val name = entry.name
                 val match = when (ext) {
                     "docx" -> name == "word/document.xml"
@@ -35,19 +49,18 @@ object OfficeReaderEngine {
                     else -> false
                 }
                 if (match) {
-                    val xml = zis.bufferedReader(Charsets.UTF_8).readText()
+                    val xml = readBoundedUtf8(zis, MAX_ENTRY_BYTES)
                     val plain = xml
-                        .replace(Regex("(?s)<w:p[^>]*>"), "\n")
-                        .replace(Regex("(?s)<a:p[^>]*>"), "\n")
-                        .replace(Regex("(?s)<text:p[^>]*>"), "\n")
-                        .replace(Regex("(?s)<row[^>]*>"), "\n")
-                        .replace(Regex("(?s)<[^>]+>"), " ")
+                        .replace(P_TAG_REGEX, "\n")
+                        .replace(ROW_TAG_REGEX, "\n")
+                        .replace(ANY_TAG_REGEX, " ")
                         .replace("&amp;", "&")
                         .replace("&lt;", "<")
                         .replace("&gt;", ">")
                         .replace("&quot;", "\"")
-                        .replace(Regex("[ \\t]+"), " ")
-                        .replace(Regex("\\n{3,}"), "\n\n")
+                        .replace("&apos;", "'")
+                        .replace(SPACE_RUN_REGEX, " ")
+                        .replace(BLANK_LINE_RUN_REGEX, "\n\n")
                         .trim()
                     if (plain.isNotEmpty()) {
                         if (ext == "pptx") out.append("\n--- ").append(name.substringAfterLast('/')).append(" ---\n")
@@ -58,5 +71,19 @@ object OfficeReaderEngine {
         }
         val result = out.toString()
         if (result.length > maxChars) result.take(maxChars) + "\n\n[Truncated for memory safety]" else result
+    }
+
+    private fun readBoundedUtf8(zis: ZipInputStream, maxBytes: Int): String {
+        val baos = ByteArrayOutputStream(minOf(maxBytes, 65_536))
+        val buf = ByteArray(BUF_SIZE)
+        var total = 0
+        while (total < maxBytes) {
+            val toRead = minOf(buf.size, maxBytes - total)
+            val n = zis.read(buf, 0, toRead)
+            if (n <= 0) break
+            baos.write(buf, 0, n)
+            total += n
+        }
+        return baos.toString(Charsets.UTF_8.name())
     }
 }

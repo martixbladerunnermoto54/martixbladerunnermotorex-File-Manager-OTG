@@ -81,6 +81,10 @@ object DownloadManagerEngine {
         try {
             val code = conn.responseCode
             val resumeAccepted = (code == HttpURLConnection.HTTP_PARTIAL && existing > 0L)
+            if (code == 416 && existing > 0L) {
+                partFile.delete()
+                throw IOException("Range rejected (HTTP 416). Cleared stale partial file — tap Start Download to retry.")
+            }
             if (code !in 200..299 && !resumeAccepted) {
                 throw IOException("HTTP $code returned for download.")
             }

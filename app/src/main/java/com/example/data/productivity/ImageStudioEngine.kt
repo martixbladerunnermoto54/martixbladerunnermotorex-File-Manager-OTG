@@ -32,7 +32,15 @@ object ImageStudioEngine {
         rotateDegrees: Float = 0f,
         grayscaleScanFilter: Boolean = false
     ): Result<File> = runCatching {
-        val original = BitmapFactory.decodeFile(source.absolutePath)
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(source.absolutePath, opts)
+        val targetMax = if (maxDimensionPx > 0) maxDimensionPx else 4096
+        var sample = 1
+        while (opts.outWidth / sample > targetMax * 2 || opts.outHeight / sample > targetMax * 2) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val original = BitmapFactory.decodeFile(source.absolutePath, decodeOpts)
             ?: throw IOException("Unable to decode image: ${source.name}")
         var working = original
         try {

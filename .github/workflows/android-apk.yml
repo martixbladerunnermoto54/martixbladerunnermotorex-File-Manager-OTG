@@ -14,7 +14,7 @@ permissions:
 jobs:
   build-apk:
     name: Verify, Test & Build BladeRunner OTG APK
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
 
     steps:
@@ -27,100 +27,25 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK (API 36)
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_DIR"
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-
-          SDKMANAGER=""
-          for candidate in \
-            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
-            "$SDK_DIR"/cmdline-tools/*/bin/sdkmanager \
-            "$(command -v sdkmanager 2>/dev/null || true)"; do
-            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
-              SDKMANAGER="$candidate"
-              break
-            fi
-          done
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "cmdline-tools not found; downloading latest Android command-line tools..."
-            TMP_ZIP="$(mktemp --suffix=.zip)"
-            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
-            mkdir -p "$SDK_DIR/cmdline-tools"
-            TMP_DIR="$(mktemp -d)"
-            unzip -q "$TMP_ZIP" -d "$TMP_DIR"
-            rm -rf "$SDK_DIR/cmdline-tools/latest"
-            mv "$TMP_DIR/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
-            rm -rf "$TMP_ZIP" "$TMP_DIR"
-            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-          fi
-
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-
-          echo "Using sdkmanager: $SDKMANAGER"
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-          set -o pipefail
-
-          MISSING=()
-          [ -d "$SDK_DIR/platform-tools" ] || MISSING+=("platform-tools")
-          [ -d "$SDK_DIR/platforms/android-36" ] || MISSING+=("platforms;android-36")
-          [ -d "$SDK_DIR/build-tools/36.0.0" ] || MISSING+=("build-tools;36.0.0")
-
-          if [ "${#MISSING[@]}" -gt 0 ]; then
-            echo "Installing missing SDK packages: ${MISSING[*]}"
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "${MISSING[@]}"
-          else
-            echo "Android API 36 platform, build-tools 36.0.0, and platform-tools are already installed."
-          fi
-
-          echo "Installed platforms:"
-          ls -1 "$SDK_DIR/platforms" || true
-          echo "Installed build-tools:"
-          ls -1 "$SDK_DIR/build-tools" || true
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: Resolve Gradle executable
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f ./gradlew ] && [ -s ./gradle/wrapper/gradle-wrapper.jar ]; then
-            chmod +x ./gradlew
-            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
-            echo "Using Gradle Wrapper (./gradlew)"
-          else
-            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
-            echo "Wrapper jar missing or empty; using setup-gradle Gradle 9.3.1 binary"
-          fi
-          java -version
+      - name: Ensure gradlew is executable
+        run: chmod +x ./gradlew
 
       - name: Run static security & policy invariants
         run: python3 scripts/verify_invariants.py
 
       - name: Run JVM unit tests
-        env:
-          GRADLE_OPTS: "-Xmx1536m -Dfile.encoding=UTF-8"
-        run: "$GRADLE_CMD" --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" :app:testDebugUnitTest
+        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
 
       - name: Build installable Debug APK
-        env:
-          GRADLE_OPTS: "-Xmx1536m -Dfile.encoding=UTF-8"
-        run: "$GRADLE_CMD" --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" :app:assembleDebug
+        run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
       - name: Build Release APK (unsigned unless signed locally)
-        env:
-          GRADLE_OPTS: "-Xmx1536m -Dfile.encoding=UTF-8"
-        run: "$GRADLE_CMD" --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" :app:assembleRelease
+        run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
 
       - name: Upload installable Debug APK artifact
         uses: actions/upload-artifact@v4

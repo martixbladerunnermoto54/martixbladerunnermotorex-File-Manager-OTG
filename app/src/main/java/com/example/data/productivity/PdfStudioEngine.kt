@@ -35,7 +35,16 @@ object PdfStudioEngine {
             }
             var count = 0
             images.forEachIndexed { idx, file ->
-                val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@forEachIndexed
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > MAX_PAGE_DIM_PX * 2 || bounds.outHeight / sample > MAX_PAGE_DIM_PX * 2) {
+                    sample *= 2
+                }
+                val bmp = BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                ) ?: return@forEachIndexed
                 try {
                     val info = PdfDocument.PageInfo.Builder(bmp.width, bmp.height, idx + 1).create()
                     val page = doc.startPage(info)
@@ -60,6 +69,17 @@ object PdfStudioEngine {
         }
     }
 
+    private const val MAX_PAGE_DIM_PX = 2600
+
+    private fun boundedSize(pageWidth: Int, pageHeight: Int, desiredScale: Float): Pair<Int, Int> {
+        val rawMax = maxOf(pageWidth * desiredScale, pageHeight * desiredScale)
+        val effectiveScale = if (rawMax > MAX_PAGE_DIM_PX) MAX_PAGE_DIM_PX / maxOf(pageWidth, pageHeight).toFloat() else desiredScale
+        return Pair(
+            (pageWidth * effectiveScale).toInt().coerceAtLeast(1),
+            (pageHeight * effectiveScale).toInt().coerceAtLeast(1)
+        )
+    }
+
     fun mergePdfs(
         inputs: List<File>,
         outputPdf: File,
@@ -75,8 +95,7 @@ object PdfStudioEngine {
                     PdfRenderer(pfd).use { renderer ->
                         for (i in 0 until renderer.pageCount) {
                             renderer.openPage(i).use { page ->
-                                val w = (page.width * scale).toInt().coerceAtLeast(1)
-                                val h = (page.height * scale).toInt().coerceAtLeast(1)
+                                val (w, h) = boundedSize(page.width, page.height, scale)
                                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                 try {
                                     bmp.eraseColor(Color.WHITE)
@@ -121,7 +140,8 @@ object PdfStudioEngine {
                     }
                     indices.forEachIndexed { pos, idx ->
                         renderer.openPage(idx).use { page ->
-                            val raw = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                            val (w, h) = boundedSize(page.width, page.height, 2f)
+                            val raw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                             raw.eraseColor(Color.WHITE)
                             page.render(raw, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
                             val transformed = if (rotationDegrees % 360f != 0f) {
@@ -161,7 +181,8 @@ object PdfStudioEngine {
             PdfRenderer(pfd).use { renderer ->
                 for (i in 0 until renderer.pageCount) {
                     renderer.openPage(i).use { page ->
-                        val bmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                        val (w, h) = boundedSize(page.width, page.height, 2f)
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                         try {
                             bmp.eraseColor(Color.WHITE)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

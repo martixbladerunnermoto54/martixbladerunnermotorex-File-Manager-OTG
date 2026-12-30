@@ -283,9 +283,11 @@ object ApkManagerEngine {
 
     private fun detectApkAbis(apkFile: File): List<String> = runCatching {
         val abis = LinkedHashSet<String>()
-        ZipInputStream(FileInputStream(apkFile)).use { zis ->
-            while (true) {
+        ZipInputStream(java.io.BufferedInputStream(FileInputStream(apkFile), BUF_SIZE)).use { zis ->
+            var seen = 0
+            while (seen < 20_000) {
                 val e = zis.nextEntry ?: break
+                seen++
                 if (e.name.startsWith("lib/")) {
                     val abi = e.name.removePrefix("lib/").substringBefore('/')
                     if (abi.isNotBlank()) abis.add(abi)
