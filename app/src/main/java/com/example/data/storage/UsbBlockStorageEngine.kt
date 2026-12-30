@@ -129,13 +129,14 @@ class UsbBlockStorageEngine(private val context: Context) {
         inputStream: InputStream,
         expectedSizeBytes: Long = -1L,
         onBytesWritten: (Long) -> Unit = {}
-    ) {
+    ): String {
         val parsed = parseUsbUri(parentDirUri) ?: throw IOException("Invalid USB URI")
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"]
             ?: throw IOException("USB drive is no longer mounted.")
+        val uniqueName = uniqueUsbName(fs, parsed.path, fileName)
         val digest = MessageDigest.getInstance("SHA-256")
         val digestInput = DigestInputStream(inputStream, digest)
-        val written = fs.writeFile(parsed.path, fileName, digestInput, expectedSizeBytes, onBytesWritten)
+        val written = fs.writeFile(parsed.path, uniqueName, digestInput, expectedSizeBytes, onBytesWritten)
         if (expectedSizeBytes >= 0L && written.sizeBytes != expectedSizeBytes) {
             throw IOException("USB write size mismatch: expected $expectedSizeBytes, wrote ${written.sizeBytes}.")
         }
@@ -143,8 +144,25 @@ class UsbBlockStorageEngine(private val context: Context) {
         val expectedHash = digest.digest().joinToString("") { "%02x".format(it) }
         val actualHash = fs.openInputStream(written.path).use { TransferVerifier.sha256Hex(it) }
         if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-            throw IOException("USB write SHA-256 verification failed for $fileName.")
+            throw IOException("USB write SHA-256 verification failed for $uniqueName.")
         }
+        return uniqueName
+    }
+
+    private fun uniqueUsbName(fs: UserspaceFileSystem, parentPath: String, requestedName: String): String {
+        val safeName = FileFormatting.sanitizeName(requestedName)
+        fun fullPath(name: String): String =
+            if (parentPath == "/") "/$name" else "${parentPath.trimEnd('/')}/$name"
+        if (fs.stat(fullPath(safeName)) == null) return safeName
+
+        val dot = safeName.lastIndexOf('.').takeIf { it > 0 }
+        val stem = if (dot == null) safeName else safeName.substring(0, dot)
+        val extension = if (dot == null) "" else safeName.substring(dot)
+        for (index in 1..999) {
+            val candidate = "$stem ($index)$extension"
+            if (fs.stat(fullPath(candidate)) == null) return candidate
+        }
+        throw IOException("Could not find a unique USB destination name for $safeName.")
     }
 
     fun createDirectory(parentDirUri: Uri, name: String) {
