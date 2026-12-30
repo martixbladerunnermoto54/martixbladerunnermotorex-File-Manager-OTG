@@ -1,8 +1,6 @@
 name: Publish Deep APK
 
 on:
-  push:
-    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       release_tag:

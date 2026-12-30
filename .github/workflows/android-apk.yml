@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build and Publish BladeRunner OTG APK
 
 on:
   push:
@@ -11,12 +11,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-apk:
-    name: Verify, Test & Build BladeRunner OTG APK
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
+    name: Verify, Test, Build and Package APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,51 +35,140 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Ensure gradlew is executable
-        run: chmod +x ./gradlew
+      - name: Ensure Gradle wrapper is executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s gradle/wrapper/gradle-wrapper.jar
+          chmod +x ./gradlew
+          ./gradlew --version
 
-      - name: Run static security & policy invariants
+      - name: Verify repository invariants
         run: python3 scripts/verify_invariants.py
 
       - name: Run JVM unit tests
         run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
 
-      - name: Build installable Debug APK
-        run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
+      - name: Configure optional stable release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/bladerunner-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            test -s "$KEYSTORE_PATH"
+            echo "::add-mask::$ANDROID_KEYSTORE_PASSWORD"
+            echo "::add-mask::$ANDROID_KEY_ALIAS"
+            echo "::add-mask::$ANDROID_KEY_PASSWORD"
+            {
+              echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+              echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+              echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+              echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Stable release signing key configured."
+          else
+            echo "No complete release-signing secret set found. Debug APK remains installable; release APK will be unsigned."
+          fi
 
-      - name: Build Release APK (unsigned unless signed locally)
-        run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
+      - name: Build Debug and Release APKs
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            :app:lintVitalRelease \
+            :app:assembleDebug \
+            :app:assembleRelease
 
-      - name: Upload installable Debug APK artifact
+      - name: Verify APK identity, version, alignment and signature
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK_ROOT"
+          BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          AAPT="$BUILD_TOOLS/aapt"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -s "$RELEASE_APK" ]; then
+            RELEASE_APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          fi
+          test -s "$DEBUG_APK"
+          test -n "$RELEASE_APK"
+          test -s "$RELEASE_APK"
+
+          for APK in "$DEBUG_APK" "$RELEASE_APK"; do
+            BADGING="$("$AAPT" dump badging "$APK")"
+            echo "$BADGING" | grep -F "name='com.aistudio.otgmaster.vqxkzn'" >/dev/null
+            echo "$BADGING" | grep -F "versionCode='1001'" >/dev/null
+            echo "$BADGING" | grep -F "versionName='0.7.9'" >/dev/null
+          done
+
+          "$ZIPALIGN" -c -v 4 "$DEBUG_APK"
+          "$APKSIGNER" verify --verbose "$DEBUG_APK"
+
+          mkdir -p dist
+          cp "$DEBUG_APK" dist/BladeRunner-OTG-v0.7.9-debug.apk
+          if "$APKSIGNER" verify "$RELEASE_APK" >/dev/null 2>&1; then
+            cp "$RELEASE_APK" dist/BladeRunner-OTG-v0.7.9-release-signed.apk
+            SIGNING_STATUS="signed"
+          else
+            cp "$RELEASE_APK" dist/BladeRunner-OTG-v0.7.9-release-unsigned.apk
+            SIGNING_STATUS="unsigned"
+          fi
+
+          sha256sum dist/*.apk > dist/SHA256SUMS.txt
+          {
+            echo "## APK verification result"
+            echo ""
+            echo "- Application ID: com.aistudio.otgmaster.vqxkzn"
+            echo "- Version name: 0.7.9"
+            echo "- Version code: 1001"
+            echo "- Debug APK: signature verified and ZIP alignment checked."
+            echo "- Release APK signing: $SIGNING_STATUS"
+            echo ""
+            echo "| APK | Size |"
+            echo "|---|---:|"
+            for APK in dist/*.apk; do
+              echo "| $(basename "$APK") | $(du -h "$APK" | cut -f1) |"
+            done
+            echo ""
+            echo "### SHA-256"
+            cat dist/SHA256SUMS.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified APKs and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: BladeRunner-OTG-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: BladeRunner-OTG-v0.7.9-Verified-APKs
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Release APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: BladeRunner-OTG-Release-Unsigned-APK
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
       - name: Upload unit test report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: unit-test-reports
+          name: BladeRunner-OTG-v0.7.9-test-reports
           path: app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Publish GitHub Release on version tags
+      - name: Publish APKs to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+          name: BladeRunner OTG ${{ github.ref_name }} - APK Release
           generate_release_notes: true
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
