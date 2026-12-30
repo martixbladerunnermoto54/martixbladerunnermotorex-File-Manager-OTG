@@ -5,6 +5,8 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterOutputStream
+import java.io.OutputStream
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
@@ -187,7 +189,7 @@ object ArchiveEngine {
         try {
             FileOutputStream(tempFile).use { fos ->
                 BufferedOutputStream(fos, BUFFER_SIZE).use { bos ->
-                    ZipOutputStream(bos).use { zos ->
+                    ZipOutputStream(NonClosingOutputStream(bos)).use { zos ->
                         zos.setLevel(level.deflaterLevel)
                         val seenNames = HashSet<String>()
                         for ((file, rawEntryName) in filesToPack) {
@@ -215,8 +217,8 @@ object ArchiveEngine {
                         zos.finish()
                     }
                     bos.flush()
+                    fos.fd.sync()
                 }
-                runCatching { fos.fd.sync() }
             }
 
             // Verification BEFORE replacing or deleting ANY source file
@@ -341,8 +343,8 @@ object ArchiveEngine {
                                 onProgress(totalWritten, totalHint, targetName)
                             }
                             bos.flush()
+                            fos.fd.sync()
                         }
-                        runCatching { fos.fd.sync() }
                     }
                 }
                 commitStagedFile(tempFile, outFile)
@@ -428,8 +430,8 @@ object ArchiveEngine {
                                         bos.write(buf, 0, n)
                                     }
                                     bos.flush()
+                                    fos.fd.sync()
                                 }
-                                runCatching { fos.fd.sync() }
                             }
                             commitStagedFile(tempEntry, targetFile)
                             extractedFiles.add(targetFile to entryBytes)
@@ -482,6 +484,13 @@ object ArchiveEngine {
             failedDeletions = failedDeletes,
             summary = "Extracted ${extractedFiles.size} file(s)$deleteNote"
         )
+    }
+
+    /** Closing a compressor must not close the caller-owned file stream before fsync. */
+    private class NonClosingOutputStream(output: OutputStream) : FilterOutputStream(output) {
+        override fun close() {
+            flush()
+        }
     }
 
     /**
