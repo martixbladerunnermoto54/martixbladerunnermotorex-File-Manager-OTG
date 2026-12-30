@@ -12,6 +12,9 @@ SRC_MAIN = ROOT / "app/src/main/java"
 failures = []
 
 manifest_text = MANIFEST.read_text(encoding="utf-8") if MANIFEST.exists() else ""
+if 'android:allowBackup="false"' not in manifest_text:
+    failures.append("Manifest must disable automatic backup of private app data")
+
 for forbidden in [
     "android.permission.READ_MEDIA_IMAGES",
     "android.permission.READ_MEDIA_VIDEO",
