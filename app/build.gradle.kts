@@ -8,17 +8,20 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        // Preserve the published package ID so existing installations remain update-compatible.
         applicationId = "com.aistudio.otgmaster.vqxkzn"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1000
-        versionName = "3.2.0"
+        versionCode = 1001
+        versionName = "0.8.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
+            // Release output is explicitly marked unsigned until a persistent release keystore
+            // is configured. The CI workflow never presents this file as an installable APK.
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
