@@ -235,7 +235,7 @@ object PermissionControlCenter {
                 manifestKey = "android.hardware.usb.host",
                 status = when {
                     !hasUsbHost -> PermissionStatus.HARDWARE_MISSING
-                    usbGrantedCount > 0 -> PermissionStatus.GRANTED
+                    usbCount > 0 && usbGrantedCount == usbCount -> PermissionStatus.GRANTED
                     else -> PermissionStatus.DENIED
                 },
                 actionKind = PermissionActionKind.NONE
