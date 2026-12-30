@@ -500,12 +500,12 @@ class NtfsUserspaceFileSystem private constructor(
     }
 
     @Synchronized
-    override fun move(sourcePath: String, destParentPath: String, newName: String): Boolean {
+    override fun move(sourcePath: String, destParentPath: String, destName: String): Boolean {
         ensureWritable("moving/renaming items")
         val normSrc = normalizePath(sourcePath)
         val normDestParent = normalizePath(destParentPath)
         if (normSrc == "/") throw IOException("Cannot rename or move the NTFS root directory.")
-        val cleanNewName = validateEntryName(newName)
+        val cleanNewName = validateEntryName(destName)
 
         val srcRecNum = resolveRecordNumber(normSrc)
             ?: throw IOException("NTFS item not found: $normSrc")

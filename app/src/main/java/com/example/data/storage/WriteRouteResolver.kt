@@ -211,7 +211,11 @@ class WriteRouteResolver(
         return result
     }
 
-    private fun mapSafSubpath(treeUriString: String, relativeSubpath: String): Uri? {
+    private fun mapSafSubpath(
+        treeUriString: String,
+        relativeSubpath: String,
+        createMissing: Boolean = false
+    ): Uri? {
         val treeUri = treeUriString.toUri()
         val rootDoc = DocumentFile.fromTreeUri(context, treeUri) ?: return null
         if (!rootDoc.exists() || !rootDoc.canWrite()) return null
@@ -220,8 +224,9 @@ class WriteRouteResolver(
 
         var current = rootDoc
         for (segment in segments) {
-            val child = current.findFile(segment) ?: current.createDirectory(segment) ?: return null
-            if (!child.isDirectory) return null
+            val child = current.findFile(segment)
+                ?: if (createMissing) current.createDirectory(segment) else return current.uri
+            if (child == null || !child.isDirectory) return null
             current = child
         }
         return current.uri

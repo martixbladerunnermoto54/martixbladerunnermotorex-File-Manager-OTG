@@ -91,8 +91,8 @@ class UniversalStorageRouter(
                     safeName
                 }
                 "content" -> {
-                    val parent = StorageSafetyHelpers.resolveSafDocument(context, parentDirUri)
-                        ?: throw IOException("SAF folder unavailable.")
+                    val parent = StorageSafetyHelpers.resolveSafDirectory(context, parentDirUri)
+                        ?: throw IOException("SAF folder unavailable or read-only.")
                     val created = parent.createDirectory(safeName)
                         ?: throw IOException("Could not create folder \"$safeName\".")
                     created.name ?: safeName
@@ -155,8 +155,21 @@ class UniversalStorageRouter(
         onBytes: (Long) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         StorageSafetyHelpers.runSuspendCatching {
-            val destName = copyFileStream(source, destDirUri, onBytes)
+            if (source.isDirectory) {
+                throw IOException("Direct stream copy supports single files; open the folder to transfer its files.")
+            }
+            if (isMove && source.uri.scheme == "file" && destDirUri.scheme == "file") {
+                val srcParent = File(source.uri.path.orEmpty()).parentFile?.canonicalPath
+                val dstPath = File(destDirUri.path.orEmpty()).canonicalPath
+                if (srcParent != null && srcParent == dstPath) {
+                    throw IOException("\"${source.name}\" is already in this folder.")
+                }
+            }
+            val (destName, bytesCopied) = copyFileStream(source, destDirUri, onBytes)
             if (isMove) {
+                if (source.sizeBytes > 0L && bytesCopied != source.sizeBytes) {
+                    throw IOException("Copy size mismatch ($bytesCopied of ${source.sizeBytes} bytes). Original kept safe.")
+                }
                 val deleted = deleteUri(source.uri).getOrDefault(false)
                 if (!deleted) {
                     throw IOException("Copied \"$destName\", but could not remove original \"${source.name}\".")
@@ -166,21 +179,23 @@ class UniversalStorageRouter(
         }
     }
 
-    private fun copyFileStream(source: FileItem, destDirUri: Uri, onBytes: (Long) -> Unit): String {
+    private suspend fun copyFileStream(source: FileItem, destDirUri: Uri, onBytes: (Long) -> Unit): Pair<String, Long> {
         val buf = ByteArray(TransferVerifier.STREAM_BUFFER_BYTES)
+        val ctx = kotlin.coroutines.coroutineContext
         return when (destDirUri.scheme) {
             "file" -> {
                 val destDir = File(destDirUri.path.orEmpty()).apply { if (!exists()) mkdirs() }
                 val finalFile = uniqueLocalFile(destDir, source.name)
                 val temp = File(destDir, StorageSafetyHelpers.buildSafTempName(source.name))
                 try {
+                    var total = 0L
                     val input = openInputStream(source.uri) ?: throw IOException("Cannot read \"${source.name}\".")
                     input.use { stream ->
                         BufferedInputStream(stream, TransferVerifier.STREAM_BUFFER_BYTES).use { bis ->
                             FileOutputStream(temp).use { fos ->
                                 BufferedOutputStream(fos, TransferVerifier.STREAM_BUFFER_BYTES).use { bos ->
-                                    var total = 0L
                                     while (true) {
+                                        kotlinx.coroutines.Job.Key.let { ctx[it]?.let { j -> if (!j.isActive) throw kotlinx.coroutines.CancellationException() } }
                                         val n = bis.read(buf)
                                         if (n <= 0) break
                                         bos.write(buf, 0, n)
@@ -197,44 +212,48 @@ class UniversalStorageRouter(
                         temp.copyTo(finalFile, overwrite = true)
                         temp.delete()
                     }
-                    finalFile.name
+                    finalFile.name to total
                 } catch (t: Throwable) {
                     temp.delete()
                     throw t
                 }
             }
             UsbBlockStorageEngine.USB_SCHEME -> {
+                var total = 0L
                 val input = openInputStream(source.uri) ?: throw IOException("Cannot read \"${source.name}\".")
                 input.use { stream ->
-                    usbEngine.writeStreamToUsb(destDirUri, source.name, stream, source.sizeBytes, onBytes)
+                    usbEngine.writeStreamToUsb(destDirUri, source.name, stream, source.sizeBytes) { bytes ->
+                        total = bytes
+                        onBytes(bytes)
+                    }
                 }
-                source.name
+                source.name to if (total > 0L) total else source.sizeBytes
             }
             "content" -> {
-                val parent = StorageSafetyHelpers.resolveSafDocument(context, destDirUri)
-                    ?: throw IOException("Destination SAF folder unavailable.")
+                val parent = StorageSafetyHelpers.resolveSafDirectory(context, destDirUri)
+                    ?: throw IOException("Destination SAF folder unavailable or read-only.")
                 val uniqueName = uniqueSafName(parent, source.name)
                 val created = parent.createFile(source.mimeType.ifBlank { "application/octet-stream" }, uniqueName)
                     ?: throw IOException("Cannot create \"$uniqueName\" in SAF folder.")
                 try {
+                    var total = 0L
                     val input = openInputStream(source.uri) ?: throw IOException("Cannot read \"${source.name}\".")
                     input.use { stream ->
                         StorageSafetyHelpers.openSafOutputStreamSafe(context.contentResolver, created.uri).use { handle ->
-                            BufferedOutputStream(handle.outputStream, TransferVerifier.STREAM_BUFFER_BYTES).use { bos ->
-                                var total = 0L
-                                while (true) {
-                                    val n = stream.read(buf)
-                                    if (n <= 0) break
-                                    bos.write(buf, 0, n)
-                                    total += n
-                                    onBytes(total)
-                                }
-                                bos.flush()
+                            val bos = BufferedOutputStream(handle.outputStream, TransferVerifier.STREAM_BUFFER_BYTES)
+                            while (true) {
+                                kotlinx.coroutines.Job.Key.let { ctx[it]?.let { j -> if (!j.isActive) throw kotlinx.coroutines.CancellationException() } }
+                                val n = stream.read(buf)
+                                if (n <= 0) break
+                                bos.write(buf, 0, n)
+                                total += n
+                                onBytes(total)
                             }
+                            bos.flush()
                             handle.syncAndFlush()
                         }
                     }
-                    created.name ?: uniqueName
+                    (created.name ?: uniqueName) to total
                 } catch (t: Throwable) {
                     runCatching { created.delete() }
                     throw t
@@ -250,11 +269,11 @@ class UniversalStorageRouter(
         val stem = name.substringBeforeLast('.', name)
         val ext = if (name.contains('.')) ".${name.substringAfterLast('.')}" else ""
         var i = 1
-        while (c.exists()) {
+        while (c.exists() && i <= 999) {
             c = File(dir, "$stem ($i)$ext")
             i++
         }
-        return c
+        return if (c.exists()) File(dir, "${stem}_${System.currentTimeMillis()}$ext") else c
     }
 
     fun uniqueSafName(parent: DocumentFile, name: String): String {
@@ -262,8 +281,8 @@ class UniversalStorageRouter(
         val stem = name.substringBeforeLast('.', name)
         val ext = if (name.contains('.')) ".${name.substringAfterLast('.')}" else ""
         var i = 1
-        while (parent.findFile("$stem ($i)$ext") != null) i++
-        return "$stem ($i)$ext"
+        while (i <= 999 && parent.findFile("$stem ($i)$ext") != null) i++
+        return if (i <= 999) "$stem ($i)$ext" else "${stem}_${System.currentTimeMillis()}$ext"
     }
 
     fun defaultInternalRootUri(): Uri =

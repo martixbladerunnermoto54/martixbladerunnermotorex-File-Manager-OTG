@@ -44,8 +44,15 @@ object StorageSafetyHelpers {
     fun resolveSafDocument(context: Context, uri: Uri): DocumentFile? {
         if (uri.scheme != "content") return null
         return runCatching {
-            DocumentFile.fromSingleUri(context, uri)?.takeIf { it.exists() }
-                ?: DocumentFile.fromTreeUri(context, uri)
+            DocumentFile.fromTreeUri(context, uri)?.takeIf { it.exists() }
+                ?: DocumentFile.fromSingleUri(context, uri)?.takeIf { it.exists() }
+        }.getOrNull()
+    }
+
+    fun resolveSafDirectory(context: Context, uri: Uri): DocumentFile? {
+        if (uri.scheme != "content") return null
+        return runCatching {
+            DocumentFile.fromTreeUri(context, uri)?.takeIf { it.exists() && it.isDirectory }
         }.getOrNull()
     }
 

@@ -241,22 +241,33 @@ object MultiFormatArchiveEngine {
                     if (!target.canonicalPath.startsWith(destCanonical) && target.canonicalPath != destDir.canonicalPath) {
                         throw ArchiveSecurityException(ArchiveSecurityViolation.PATH_TRAVERSAL, "Blocked Zip-Slip path: ${entry.name}")
                     }
+                    if (entry.isSymbolicLink || entry.isLink) {
+                        continue
+                    }
                     if (entry.isDirectory) {
                         target.mkdirs()
                         continue
                     }
                     target.parentFile?.mkdirs()
                     val resolved = resolveConflict(target, conflict) ?: continue
-                    FileOutputStream(resolved).use { fos ->
-                        var entryBytes = 0L
-                        while (true) {
-                            val n = tis.read(buf)
-                            if (n <= 0) break
-                            fos.write(buf, 0, n)
-                            entryBytes += n
-                            totalWritten += n
-                            guard.recordBytesWritten(n, entryBytes, entry.size)
+                    try {
+                        FileOutputStream(resolved).use { fos ->
+                            var entryBytes = 0L
+                            while (true) {
+                                val n = tis.read(buf)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                                entryBytes += n
+                                totalWritten += n
+                                guard.recordBytesWritten(n, entryBytes, entry.size)
+                            }
+                            if (entry.size > 0L && entryBytes != entry.size) {
+                                throw IOException("Truncated TAR entry: ${entry.name} ($entryBytes of ${entry.size} bytes)")
+                            }
                         }
+                    } catch (t: Throwable) {
+                        resolved.delete()
+                        throw t
                     }
                     count++
                 }

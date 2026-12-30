@@ -15,6 +15,7 @@ import com.example.data.usb.UserspaceFsType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -73,15 +74,17 @@ class UsbBlockStorageEngine(private val context: Context) {
             ntfsMountMode = info.ntfsMountMode,
             rootUri = buildUsbUri(deviceId, partitionIndex, "/")
         )
-        _mountedPartitions.value = _mountedPartitions.value
-            .filterNot { it.deviceId == deviceId && it.partitionIndex == partitionIndex } + partition
+        _mountedPartitions.update { list ->
+            list.filterNot { it.deviceId == deviceId && it.partitionIndex == partitionIndex } + partition
+        }
     }
 
     fun unmountPartition(deviceId: Int, partitionIndex: Int) {
         val key = "$deviceId:$partitionIndex"
         mountedSystems.remove(key)?.sync()
-        _mountedPartitions.value = _mountedPartitions.value
-            .filterNot { it.deviceId == deviceId && it.partitionIndex == partitionIndex }
+        _mountedPartitions.update { list ->
+            list.filterNot { it.deviceId == deviceId && it.partitionIndex == partitionIndex }
+        }
     }
 
     fun setUserReadOnlyLock(deviceId: Int, partitionIndex: Int, locked: Boolean): Boolean {
@@ -98,7 +101,7 @@ class UsbBlockStorageEngine(private val context: Context) {
             ?: throw IOException("USB drive is no longer mounted.")
         fs.listDirectory(parsed.path).map { entry ->
             val childUri = buildUsbUri(parsed.deviceId, parsed.partitionIndex, entry.path)
-            val mime = if (entry.isDirectory) "vnd.android.document/directory" else "application/octet-stream"
+            val mime = UniversalStorageRouter.guessMime(entry.name, entry.isDirectory)
             FileItem(
                 uri = childUri,
                 uriString = childUri.toString(),
@@ -130,6 +133,9 @@ class UsbBlockStorageEngine(private val context: Context) {
         val parsed = parseUsbUri(parentDirUri) ?: throw IOException("Invalid USB URI")
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"]
             ?: throw IOException("USB drive is no longer mounted.")
+        if (fs.volumeInfo.isReadOnly) {
+            throw IOException("${fs.volumeInfo.volumeLabel} is mounted Read-Only. Write blocked to protect data.")
+        }
         fs.writeFile(parsed.path, fileName, inputStream, expectedSizeBytes, onBytesWritten)
         fs.sync()
     }
