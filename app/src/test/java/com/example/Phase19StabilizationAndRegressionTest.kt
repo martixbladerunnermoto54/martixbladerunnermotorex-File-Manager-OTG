@@ -233,13 +233,28 @@ class Phase19StabilizationAndRegressionTest {
     }
 
     @Test
-    fun exFatCompatibilityEngineReportsDirectReadWrite() {
+    fun exFatCompatibilityDoesNotClaimDirectWriteWithoutMountedBlockSession() {
         val report = StorageCompatibilityEngine.evaluate(
             driveLabel = "SAMSUNG_EXFAT",
             detectedFs = UserspaceFsType.EXFAT,
             partitionScheme = PartitionScheme.GPT,
             hasOsKernelMount = false,
             hasSafAccess = false
+        )
+        assertTrue(report.isReadOnly)
+        assertTrue(report.bladeRunnerAccessLabel.contains("Read-Only"))
+        assertTrue(report.summaryMessage.contains("not active"))
+    }
+
+    @Test
+    fun exFatCompatibilityReportsWriteOnlyWhenWritableRouteIsConfirmed() {
+        val report = StorageCompatibilityEngine.evaluate(
+            driveLabel = "SAMSUNG_EXFAT",
+            detectedFs = UserspaceFsType.EXFAT,
+            partitionScheme = PartitionScheme.GPT,
+            hasOsKernelMount = false,
+            hasSafAccess = false,
+            hasWritableUserspaceBlockSession = true
         )
         assertFalse(report.isReadOnly)
         assertTrue(report.bladeRunnerAccessLabel.contains("Read/Write"))
