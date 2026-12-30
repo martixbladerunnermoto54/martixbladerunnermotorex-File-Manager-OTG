@@ -323,8 +323,10 @@ object ArchiveEngine {
             val targetName = archiveFile.name.removeSuffix(".gz").removeSuffix(".GZ")
                 .ifBlank { archiveFile.nameWithoutExtension + ".out" }
             val outFile = File(destinationDir, targetName)
-            val tempFile = File(destinationDir, ".br_gz_${System.nanoTime()}.tmp")
+            val tempFile = File(destinationDir, ".br_gz_${UUID.randomUUID()}.tmp")
             val totalHint = archiveFile.length().coerceAtLeast(1L)
+            val guard = ArchiveExtractionGuard(policy)
+            guard.recordEntryOpened()
             try {
                 GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile), BUFFER_SIZE)).use { gzis ->
                     FileOutputStream(tempFile).use { fos ->
@@ -335,6 +337,7 @@ object ArchiveEngine {
                                 if (n <= 0) break
                                 bos.write(buf, 0, n)
                                 totalWritten += n
+                                guard.recordBytesWritten(n, totalWritten, -1L)
                                 onProgress(totalWritten, totalHint, targetName)
                             }
                             bos.flush()
