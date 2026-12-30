@@ -221,19 +221,21 @@ object PermissionControlCenter {
 
         // G. USB OTG
         val hasUsbHost = pm.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
-        val usbCount = runCatching {
-            (context.getSystemService(Context.USB_SERVICE) as? UsbManager)?.deviceList?.size ?: 0
-        }.getOrDefault(0)
+        val (usbCount, usbGrantedCount) = runCatching {
+            val manager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+            val devices = manager?.deviceList?.values.orEmpty()
+            devices.size to devices.count { manager?.hasPermission(it) == true }
+        }.getOrDefault(0 to 0)
         entries.add(
             PermissionEntry(
                 id = "usb_host_otg",
                 category = PermissionCategory.USB_HARDWARE,
-                title = "USB OTG Host Access ($usbCount connected)",
-                reason = "Uses Android USB Host APIs and per-device permission dialogs when an OTG drive is attached. No root or native kernel drivers used.",
+                title = "USB OTG Host Access ($usbGrantedCount/$usbCount permitted)",
+                reason = "Android USB access is granted per device, not merely because a drive is attached. This inspector can enumerate device descriptors; a connected storage transport must request consent before data transfer. No root or native kernel drivers are used.",
                 manifestKey = "android.hardware.usb.host",
                 status = when {
                     !hasUsbHost -> PermissionStatus.HARDWARE_MISSING
-                    usbCount > 0 -> PermissionStatus.GRANTED
+                    usbGrantedCount > 0 -> PermissionStatus.GRANTED
                     else -> PermissionStatus.DENIED
                 },
                 actionKind = PermissionActionKind.NONE
