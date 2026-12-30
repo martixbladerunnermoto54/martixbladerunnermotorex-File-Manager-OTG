@@ -15,8 +15,11 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterOutputStream
+import java.io.OutputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import java.util.UUID
 
 enum class ArchiveFormat(val ext: String, val label: String, val supported: Boolean = true) {
@@ -100,7 +103,7 @@ object MultiFormatArchiveEngine {
         if (packedFiles.isEmpty()) throw IOException("No files found to compress.")
 
         val totalBytes = packedFiles.sumOf { it.first.length().coerceAtLeast(0L) }.coerceAtLeast(1L)
-        val tempFile = File(parentDir, ".br_arc_${System.nanoTime()}.tmp")
+        val tempFile = File(parentDir, ".br_arc_${UUID.randomUUID()}.tmp")
         var doneBytes = 0L
         val buf = ByteArray(BUF_SIZE)
 
@@ -109,7 +112,7 @@ object MultiFormatArchiveEngine {
                 BufferedOutputStream(fos, BUF_SIZE).use { bos ->
                     when (format) {
                         ArchiveFormat.ZIP, ArchiveFormat.ZIP64 -> {
-                            ZipArchiveOutputStream(bos).use { zos ->
+                            ZipArchiveOutputStream(NonClosingOutputStream(bos)).use { zos ->
                                 zos.setLevel(level.deflaterLevel)
                                 zos.setUseZip64(if (format == ArchiveFormat.ZIP64) Zip64Mode.Always else Zip64Mode.AsNeeded)
                                 packedFiles.forEach { (file, entryName) ->
@@ -132,20 +135,20 @@ object MultiFormatArchiveEngine {
                         ArchiveFormat.TAR -> writeTarStream(bos, packedFiles, buf) { d, name ->
                             doneBytes = d; onProgress(doneBytes, totalBytes, name)
                         }
-                        ArchiveFormat.TAR_GZ -> GzipCompressorOutputStream(bos).use { gzos ->
+                        ArchiveFormat.TAR_GZ -> GzipCompressorOutputStream(NonClosingOutputStream(bos)).use { gzos ->
                             writeTarStream(gzos, packedFiles, buf) { d, name ->
                                 doneBytes = d; onProgress(doneBytes, totalBytes, name)
                             }
                         }
-                        ArchiveFormat.BZIP2 -> BZip2CompressorOutputStream(bos).use { bzos ->
+                        ArchiveFormat.BZIP2 -> BZip2CompressorOutputStream(NonClosingOutputStream(bos)).use { bzos ->
                             writeTarStream(bzos, packedFiles, buf) { d, name ->
                                 doneBytes = d; onProgress(doneBytes, totalBytes, name)
                             }
                         }
                     }
                     bos.flush()
+                    fos.fd.sync()
                 }
-                runCatching { fos.fd.sync() }
             }
 
             if (!tempFile.exists() || tempFile.length() == 0L) {
@@ -367,7 +370,7 @@ object MultiFormatArchiveEngine {
         onProgress: (Long, String) -> Unit
     ) {
         var done = 0L
-        TarArchiveOutputStream(out).use { tos ->
+        TarArchiveOutputStream(NonClosingOutputStream(out)).use { tos ->
             tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
             tos.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
             files.forEach { (file, entryName) ->
@@ -385,6 +388,13 @@ object MultiFormatArchiveEngine {
                 tos.closeArchiveEntry()
             }
             tos.finish()
+        }
+    }
+
+    /** Prevent nested archive compressors from closing the caller-owned stream before fsync. */
+    private class NonClosingOutputStream(output: OutputStream) : FilterOutputStream(output) {
+        override fun close() {
+            flush()
         }
     }
 
