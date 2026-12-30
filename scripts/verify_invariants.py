@@ -24,7 +24,7 @@ for forbidden in [
         failures.append(f"Manifest contains forbidden permission: {forbidden}")
 
 gradle_text = BUILD_GRADLE.read_text(encoding="utf-8") if BUILD_GRADLE.exists() else ""
-if 'applicationId = "com.aistudio.otgmaster.vqxkzn"' not in gradle_text:
+if 'applicationId = "com.aistudio.otgmaster.fxibsh"' not in gradle_text:
     failures.append("applicationId mismatch")
 if 'namespace = "com.example"' not in gradle_text:
     failures.append("namespace mismatch")
