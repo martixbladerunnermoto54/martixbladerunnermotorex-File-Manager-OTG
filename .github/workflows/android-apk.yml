@@ -118,10 +118,10 @@ jobs:
           cp "$DEBUG_APK" dist/BladeRunner-OTG-v0.7.9-debug.apk
           if "$APKSIGNER" verify "$RELEASE_APK" >/dev/null 2>&1; then
             cp "$RELEASE_APK" dist/BladeRunner-OTG-v0.7.9-release-signed.apk
-            echo "release_signing=signed" >> "$GITHUB_OUTPUT"
+            SIGNING_STATUS="signed"
           else
             cp "$RELEASE_APK" dist/BladeRunner-OTG-v0.7.9-release-unsigned.apk
-            echo "release_signing=unsigned" >> "$GITHUB_OUTPUT"
+            SIGNING_STATUS="unsigned"
           fi
 
           sha256sum dist/*.apk > dist/SHA256SUMS.txt
@@ -132,7 +132,7 @@ jobs:
             echo "- Version name: 0.7.9"
             echo "- Version code: 1001"
             echo "- Debug APK: signature verified and ZIP alignment checked."
-            echo "- Release APK signing: ${{ steps.verify.outputs.release_signing }}"
+            echo "- Release APK signing: $SIGNING_STATUS"
             echo ""
             echo "| APK | Size |"
             echo "|---|---:|"
