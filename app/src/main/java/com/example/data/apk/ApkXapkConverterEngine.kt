@@ -829,9 +829,10 @@ class ApkXapkConverterEngine(
             if (!xapkFile.exists() || !xapkFile.isFile) {
                 throw IOException("Source XAPK bundle not found: ${xapkFile.name}")
             }
-            outputDir.mkdirs()
+            if (!outputDir.exists() && !outputDir.mkdirs()) throw IOException("Cannot create XAPK staging folder.")
+            if (!outputDir.isDirectory) throw IOException("XAPK staging path is not a directory.")
 
-            // Pass 1: Inspect entries safely & read manifest.json
+            // Pass 1: inspect and drain every entry so the security guard sees all decompressed bytes.
             val inspectGuard = ArchiveExtractionGuard(policy)
             var manifestInfo: XapkManifestInfo? = null
             val apkEntryPaths = mutableListOf<String>()
@@ -846,21 +847,31 @@ class ApkXapkConverterEngine(
                         throw ArchiveSecurityException(validation.code, validation.reason)
                     }
                     val safePath = (validation as EntryValidationResult.Safe).normalizedRelativePath
-                    if (!entry.isDirectory && safePath.isNotEmpty()) {
-                        val lower = safePath.lowercase(Locale.US)
-                        when {
-                            lower == "manifest.json" -> {
-                                val baos = ByteArrayOutputStream()
-                                val buf = ByteArray(4096)
-                                var readTotal = 0
-                                while (readTotal < 256 * 1024) {
-                                    val n = zis.read(buf)
-                                    if (n <= 0) break
-                                    baos.write(buf, 0, n)
-                                    readTotal += n
-                                }
-                                manifestInfo = parseXapkManifestJson(baos.toString(Charsets.UTF_8.name()))
+                    val lower = safePath.lowercase(Locale.US)
+                    val isManifest = lower == "manifest.json"
+                    val manifestBytes = if (isManifest) ByteArrayOutputStream() else null
+                    var entryBytes = 0L
+                    val buf = ByteArray(BUFFER_SIZE)
+                    while (true) {
+                        val n = zis.read(buf)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        entryBytes += n
+                        inspectGuard.recordBytesWritten(n, entryBytes, entry.compressedSize)
+                        if (manifestBytes != null) {
+                            if (entryBytes > 256L * 1024L) {
+                                throw IOException("XAPK manifest exceeds the 256 KiB safety limit.")
                             }
+                            manifestBytes.write(buf, 0, n)
+                        }
+                    }
+                    if (entry.size >= 0L && entryBytes != entry.size) {
+                        throw IOException("XAPK entry size mismatch: ${entry.name}.")
+                    }
+                    if (isManifest && manifestBytes != null) {
+                        manifestInfo = parseXapkManifestJson(manifestBytes.toString(Charsets.UTF_8.name()))
+                    } else if (!entry.isDirectory && safePath.isNotEmpty()) {
+                        when {
                             lower.endsWith(".apk") -> apkEntryPaths.add(safePath)
                             lower.endsWith(".obb") -> obbEntryPaths.add(safePath)
                         }
@@ -881,7 +892,9 @@ class ApkXapkConverterEngine(
             val extractedNames = mutableListOf<String>()
             val cleanBase = FileFormatting.sanitizeName(baseOutputName.ifBlank { "converted" })
 
-            // Pass 2: Extract validated APK/OBB payloads
+            // Pass 2: extract only APK/OBB payloads, while still draining and guarding every entry.
+            val extractedPaths = mutableSetOf<String>()
+            val canonicalOutputRoot = outputDir.canonicalFile
             ZipInputStream(BufferedInputStream(FileInputStream(xapkFile), BUFFER_SIZE)).use { zis ->
                 val buf = ByteArray(BUFFER_SIZE)
                 while (true) {
@@ -893,34 +906,69 @@ class ApkXapkConverterEngine(
                     }
                     val safePath = (validation as EntryValidationResult.Safe).normalizedRelativePath
                     val lower = safePath.lowercase(Locale.US)
-                    if (!entry.isDirectory && (lower.endsWith(".apk") || lower.endsWith(".obb"))) {
-                        val destFile = if (isSingleStandaloneApk && lower.endsWith(".apk")) {
-                            File(outputDir, "$cleanBase.apk")
+                    val isPayload = !entry.isDirectory && (lower.endsWith(".apk") || lower.endsWith(".obb"))
+                    val destFile = if (isPayload) {
+                        val relativeOutput = if (isSingleStandaloneApk && lower.endsWith(".apk")) {
+                            "$cleanBase.apk"
                         } else {
-                            val relFile = File(outputDir, safePath)
-                            val canonRoot = outputDir.canonicalPath
-                            val canonTarget = relFile.canonicalPath
-                            if (!canonTarget.startsWith(canonRoot + File.separator) && canonTarget != canonRoot) {
-                                throw IOException("Blocked path escape for \"$safePath\".")
-                            }
-                            relFile.parentFile?.mkdirs()
-                            relFile
+                            safePath
                         }
+                        val target = File(canonicalOutputRoot, relativeOutput)
+                        val canonicalTarget = target.canonicalPath
+                        if (canonicalTarget != target.absolutePath ||
+                            !canonicalTarget.startsWith(canonicalOutputRoot.path + File.separator)
+                        ) {
+                            throw ArchiveSecurityException(
+                                ArchiveSecurityViolation.PATH_TRAVERSAL,
+                                "Blocked path escape or symbolic-link redirection: $safePath"
+                            )
+                        }
+                        val parent = target.parentFile ?: throw IOException("Invalid XAPK output path.")
+                        if (!parent.exists() && !parent.mkdirs()) {
+                            throw IOException("Cannot create XAPK output directory: ${parent.absolutePath}")
+                        }
+                        if (!parent.isDirectory) throw IOException("XAPK output parent is not a directory.")
+                        if (target.exists()) throw IOException("Duplicate XAPK output path: ${target.name}")
+                        if (!extractedPaths.add(canonicalTarget)) {
+                            throw IOException("Duplicate XAPK entry path: $safePath")
+                        }
+                        target
+                    } else null
 
-                        var entryBytes = 0L
-                        BufferedOutputStream(FileOutputStream(destFile), BUFFER_SIZE).use { out ->
-                            while (true) {
-                                val n = zis.read(buf)
-                                if (n <= 0) break
-                                entryBytes += n
-                                extractGuard.recordBytesWritten(n, entryBytes, entry.compressedSize)
-                                out.write(buf, 0, n)
-                                totalBytesWritten += n
+                    var entryBytes = 0L
+                    if (destFile != null) {
+                        FileOutputStream(destFile).use { fos ->
+                            BufferedOutputStream(fos, BUFFER_SIZE).use { out ->
+                                while (true) {
+                                    val n = zis.read(buf)
+                                    if (n < 0) break
+                                    if (n == 0) continue
+                                    entryBytes += n
+                                    extractGuard.recordBytesWritten(n, entryBytes, entry.compressedSize)
+                                    out.write(buf, 0, n)
+                                    totalBytesWritten += n
+                                }
+                                out.flush()
+                                fos.fd.sync()
                             }
+                        }
+                        if (entry.size >= 0L && entryBytes != entry.size) {
+                            throw IOException("Extracted XAPK entry size mismatch: ${entry.name}.")
                         }
                         extractedCount++
                         extractedNames.add(destFile.name)
                         onBytesExtracted(totalBytesWritten, totalHint, destFile.name)
+                    } else {
+                        while (true) {
+                            val n = zis.read(buf)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            entryBytes += n
+                            extractGuard.recordBytesWritten(n, entryBytes, entry.compressedSize)
+                        }
+                        if (entry.size >= 0L && entryBytes != entry.size) {
+                            throw IOException("Inspected XAPK entry size mismatch: ${entry.name}.")
+                        }
                     }
                     zis.closeEntry()
                 }
