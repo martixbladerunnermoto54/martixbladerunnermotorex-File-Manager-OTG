@@ -128,17 +128,15 @@ fun FileBrowserScreen(
     val shown = remember(items, query, sortField, sortAsc) {
         val q = query.trim()
         val filtered = if (q.isEmpty()) items else items.filter { it.name.contains(q, ignoreCase = true) }
-        val sorted = when (sortField) {
-            BrowserSortField.NAME -> filtered.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-            BrowserSortField.SIZE -> filtered.sortedWith(compareBy({ !it.isDirectory }, { it.sizeBytes }))
-            BrowserSortField.DATE -> filtered.sortedWith(compareBy({ !it.isDirectory }, { it.lastModifiedMs }))
-            BrowserSortField.TYPE -> filtered.sortedWith(compareBy({ !it.isDirectory }, { it.name.substringAfterLast('.', "").lowercase() }))
+        val baseComparator: Comparator<FileItem> = when (sortField) {
+            BrowserSortField.NAME -> compareBy { it.name.lowercase() }
+            BrowserSortField.SIZE -> compareBy { it.sizeBytes }
+            BrowserSortField.DATE -> compareBy { it.lastModifiedMs }
+            BrowserSortField.TYPE -> compareBy { it.name.substringAfterLast('.', "").lowercase() }
         }
-        if (sortAsc) sorted else sorted.sortedBy { !it.isDirectory }.let { list ->
-            val dirs = list.filter { it.isDirectory }.reversed()
-            val files = list.filterNot { it.isDirectory }.reversed()
-            dirs + files
-        }
+        val effectiveComparator = if (sortAsc) baseComparator else baseComparator.reversed()
+        val (dirs, files) = filtered.partition { it.isDirectory }
+        dirs.sortedWith(effectiveComparator) + files.sortedWith(effectiveComparator)
     }
 
     val breadcrumbs = remember(currentUri) {

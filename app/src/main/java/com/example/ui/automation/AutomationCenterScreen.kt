@@ -18,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -38,9 +39,19 @@ fun AutomationCenterScreen(
     onClearFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val active = jobs.filter { it.status == QueueJobStatus.RUNNING || it.status == QueueJobStatus.QUEUED }
-    val recoverable = jobs.filter { it.status == QueueJobStatus.RECOVERABLE }
-    val history = jobs.filterNot { it in active || it in recoverable }
+    val (active, recoverable, history) = remember(jobs) {
+        val activeList = mutableListOf<TransferJobRecord>()
+        val recoverableList = mutableListOf<TransferJobRecord>()
+        val historyList = mutableListOf<TransferJobRecord>()
+        for (job in jobs) {
+            when (job.status) {
+                QueueJobStatus.RUNNING, QueueJobStatus.QUEUED -> activeList.add(job)
+                QueueJobStatus.RECOVERABLE -> recoverableList.add(job)
+                else -> historyList.add(job)
+            }
+        }
+        Triple(activeList, recoverableList, historyList)
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().testTag("automation_center_screen"),

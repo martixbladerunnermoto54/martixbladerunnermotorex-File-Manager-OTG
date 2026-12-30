@@ -102,9 +102,34 @@ fun NetworkAndDownloadScreen(
         // Saved Encrypted Profiles
         if (savedProfiles.isNotEmpty()) {
             item(key = "net_saved_profiles") {
+                val activeProfile = savedProfiles.firstOrNull { it.baseUrl == davUrl && it.username == davUser }
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("SAVED ENCRYPTED PROFILES (${savedProfiles.size})", style = TelemetryMonoSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "SAVED ENCRYPTED PROFILES (${savedProfiles.size})",
+                                style = TelemetryMonoSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (activeProfile != null) {
+                                TextButton(
+                                    onClick = {
+                                        val updated = savedProfiles.filterNot { it.id == activeProfile.id }
+                                        saveProfiles(profilesFile, updated)
+                                        savedProfiles = updated
+                                        davStatus = "Deleted saved profile: ${activeProfile.label}"
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("net_delete_profile_btn")
+                                ) {
+                                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             savedProfiles.forEach { profile ->
                                 FilterChip(
