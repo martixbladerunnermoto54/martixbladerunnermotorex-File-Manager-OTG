@@ -217,6 +217,10 @@ class UniversalStorageRouter(
                         finalFile.delete()
                         throw IOException("Final destination verification failed for ${finalFile.name}.")
                     }
+                    if (temp.exists() && !temp.delete()) {
+                        // The verified destination is safe; a leftover hidden temp is reported for cleanup.
+                        throw IOException("Copy succeeded but temporary-file cleanup failed: ${temp.name}")
+                    }
                     outputVerified = true
                     finalFile.name
                 } catch (t: Throwable) {
@@ -263,7 +267,13 @@ class UniversalStorageRouter(
                     }
                     created.name ?: uniqueName
                 } catch (t: Throwable) {
-                    runCatching { created.delete() }
+                    val removed = runCatching { created.delete() }.getOrDefault(false)
+                    if (!removed) {
+                        throw IOException(
+                            "Transfer failed and the partial SAF item could not be deleted: ${created.name ?: uniqueName}.",
+                            t
+                        )
+                    }
                     throw t
                 }
             }
