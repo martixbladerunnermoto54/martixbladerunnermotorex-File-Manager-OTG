@@ -108,7 +108,13 @@ class UniversalStorageRouter(
             when (item.uri.scheme) {
                 "file" -> {
                     val file = File(item.uri.path.orEmpty())
-                    val target = File(file.parentFile ?: throw IOException("Missing parent"), safeName)
+                    if (!file.exists()) throw IOException("Item no longer exists: ${item.name}")
+                    val parent = file.parentFile ?: throw IOException("Missing parent")
+                    val target = File(parent, safeName)
+                    if (target.absolutePath == file.absolutePath) {
+                        return@runSuspendCatching file.name
+                    }
+                    if (target.exists()) throw IOException("A file or folder named \"${safeName}\" already exists.")
                     if (!file.renameTo(target)) throw IOException("Could not rename \"${item.name}\".")
                     target.name
                 }
@@ -119,6 +125,11 @@ class UniversalStorageRouter(
                 "content" -> {
                     val doc = StorageSafetyHelpers.resolveSafDocument(context, item.uri)
                         ?: throw IOException("Item no longer accessible.")
+                    if (doc.name == safeName) return@runSuspendCatching safeName
+                    val conflict = doc.parentFile?.findFile(safeName)
+                    if (conflict != null && conflict.uri != doc.uri) {
+                        throw IOException("A file or folder named \"${safeName}\" already exists.")
+                    }
                     if (!doc.renameTo(safeName)) throw IOException("SAF provider denied rename.")
                     safeName
                 }
