@@ -25,10 +25,13 @@ data class TrashEntry(
  * with a crash-safe JSON index so accidental deletions remain recoverable.
  */
 class RecycleBinStore(context: Context) {
+    private val indexLock = Any()
     private val trashDir = File(context.applicationContext.filesDir, "bladerunner_trash").apply { mkdirs() }
     private val indexFile = File(trashDir, "index.json")
 
-    fun listEntries(): List<TrashEntry> = readIndex().filter { File(it.trashFilePath).exists() }
+    fun listEntries(): List<TrashEntry> = synchronized(indexLock) {
+        readIndex().filter { File(it.trashFilePath).exists() }
+    }
 
     fun moveToTrash(sourceFile: File): Result<TrashEntry> = runCatching {
         if (!sourceFile.exists()) throw IOException("File does not exist: ${sourceFile.name}")
@@ -42,8 +45,15 @@ class RecycleBinStore(context: Context) {
         val moved = sourceFile.renameTo(destFile)
         if (!moved) {
             if (sourceFile.isDirectory) {
-                sourceFile.copyRecursively(destFile, overwrite = true)
-                sourceFile.deleteRecursively()
+                val copied = sourceFile.copyRecursively(destFile, overwrite = true)
+                if (!copied) {
+                    destFile.deleteRecursively()
+                    throw IOException("Failed to copy folder to trash; original kept safe.")
+                }
+                if (!sourceFile.deleteRecursively()) {
+                    destFile.deleteRecursively()
+                    throw IOException("Could not remove original folder after staging in trash.")
+                }
             } else {
                 sourceFile.copyTo(destFile, overwrite = true)
                 if (destFile.length() != sourceFile.length()) {
@@ -65,7 +75,9 @@ class RecycleBinStore(context: Context) {
             isDirectory = destFile.isDirectory,
             deletedAtMs = System.currentTimeMillis()
         )
-        writeIndex(listOf(entry) + readIndex())
+        synchronized(indexLock) {
+            writeIndex(listOf(entry) + readIndex())
+        }
         entry
     }
 
@@ -77,14 +89,24 @@ class RecycleBinStore(context: Context) {
         val dest = uniqueRestoreDestination(targetOriginal)
         if (!trashed.renameTo(dest)) {
             if (trashed.isDirectory) {
-                trashed.copyRecursively(dest, overwrite = false)
+                val copied = trashed.copyRecursively(dest, overwrite = false)
+                if (!copied) {
+                    dest.deleteRecursively()
+                    throw IOException("Failed to restore folder; trash copy kept safe.")
+                }
                 trashed.deleteRecursively()
             } else {
                 trashed.copyTo(dest, overwrite = false)
+                if (dest.length() != trashed.length()) {
+                    dest.delete()
+                    throw IOException("Restore size mismatch; trash copy kept safe.")
+                }
                 trashed.delete()
             }
         }
-        writeIndex(readIndex().filterNot { it.id == entry.id })
+        synchronized(indexLock) {
+            writeIndex(readIndex().filterNot { it.id == entry.id })
+        }
         dest
     }
 
@@ -93,11 +115,13 @@ class RecycleBinStore(context: Context) {
         val ok = if (f.exists()) {
             if (f.isDirectory) f.deleteRecursively() else f.delete()
         } else true
-        writeIndex(readIndex().filterNot { it.id == entry.id })
+        synchronized(indexLock) {
+            writeIndex(readIndex().filterNot { it.id == entry.id })
+        }
         return ok
     }
 
-    fun emptyTrash(): Int {
+    fun emptyTrash(): Int = synchronized(indexLock) {
         val items = readIndex()
         var deleted = 0
         items.forEach {
@@ -107,7 +131,7 @@ class RecycleBinStore(context: Context) {
             }
         }
         writeIndex(emptyList())
-        return deleted
+        deleted
     }
 
     fun totalTrashBytes(): Long = listEntries().sumOf { it.sizeBytes }
@@ -163,7 +187,7 @@ class RecycleBinStore(context: Context) {
                         .put("deletedAtMs", e.deletedAtMs)
                 )
             }
-            val tmp = File(trashDir, ".index.tmp")
+            val tmp = File(trashDir, ".index_${System.nanoTime()}.tmp")
             tmp.writeText(arr.toString(), Charsets.UTF_8)
             if (!tmp.renameTo(indexFile)) {
                 indexFile.writeText(arr.toString(), Charsets.UTF_8)

@@ -88,7 +88,7 @@ class TransferQueueEngine(context: Context) {
             bytesTotal = bytesTotal
         )
         upsert(record)
-        val job = scope.launch {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var lastPersistMs = 0L
             try {
                 val summary = work { done, total, note ->
@@ -133,6 +133,7 @@ class TransferQueueEngine(context: Context) {
             }
         }
         activeJobs[record.id] = job
+        job.start()
         return record.id
     }
 
