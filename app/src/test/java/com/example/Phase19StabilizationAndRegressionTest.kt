@@ -572,7 +572,7 @@ class Phase19StabilizationAndRegressionTest {
         assertTrue(needsAction is WriteRouteResolution.NeedsUserAction)
         val prompt = needsAction as WriteRouteResolution.NeedsUserAction
         assertEquals(WriteRecoveryAction.REQUEST_SAF_FOLDER, prompt.primaryAction)
-        assertEquals(WriteRecoveryAction.USE_USB_OTG_BRIDGE, prompt.secondaryAction)
+        assertEquals(WriteRecoveryAction.NONE, prompt.secondaryAction)
         assertEquals("55AA-66BB", prompt.volumeHint)
 
         // Case D: Dirty NTFS USB target -> BlockedReadOnly with unlock override flag
@@ -584,12 +584,12 @@ class Phase19StabilizationAndRegressionTest {
                 displayName = "WIN_NTFS",
                 isWritable = false,
                 isDirtyNtfs = true,
-                canUnlockNtfsOverride = true,
+                canUnlockNtfsOverride = false,
                 ntfsMountMode = NtfsMountMode.READ_ONLY_DIRTY_FALLBACK
             )
         )
         assertTrue(dirtyUsbBlocked is WriteRouteResolution.BlockedReadOnly)
-        assertTrue((dirtyUsbBlocked as WriteRouteResolution.BlockedReadOnly).canUnlockOverride)
+        assertFalse((dirtyUsbBlocked as WriteRouteResolution.BlockedReadOnly).canUnlockOverride)
     }
 
     @Test
