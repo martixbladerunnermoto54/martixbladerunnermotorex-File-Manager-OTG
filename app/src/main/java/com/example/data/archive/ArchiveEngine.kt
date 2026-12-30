@@ -7,6 +7,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.GZIPInputStream
@@ -341,11 +342,7 @@ object ArchiveEngine {
                         runCatching { fos.fd.sync() }
                     }
                 }
-                if (outFile.exists()) outFile.delete()
-                if (!tempFile.renameTo(outFile)) {
-                    tempFile.copyTo(outFile, overwrite = true)
-                    tempFile.delete()
-                }
+                commitStagedFile(tempFile, outFile)
                 extractedFiles.add(outFile to totalWritten)
             } catch (t: Throwable) {
                 tempFile.delete()
@@ -384,20 +381,37 @@ object ArchiveEngine {
                     }
 
                     val effectiveRel = singleFileRename ?: safeRel
-                    val targetFile = File(destinationDir, effectiveRel)
+                    val targetFile = File(destinationDir.canonicalFile, effectiveRel)
+                    val expectedPath = targetFile.absolutePath
                     val canonTarget = targetFile.canonicalPath
-                    if (!canonTarget.startsWith(canonRoot + File.separator) && canonTarget != canonRoot) {
+                    if (canonTarget != expectedPath ||
+                        (!canonTarget.startsWith(canonRoot + File.separator) && canonTarget != canonRoot)
+                    ) {
                         throw ArchiveSecurityException(
                             ArchiveSecurityViolation.PATH_TRAVERSAL,
-                            "Blocked path escape: $safeRel"
+                            "Blocked path escape or symbolic-link redirection: $safeRel"
                         )
                     }
 
                     if (entry.isDirectory) {
-                        targetFile.mkdirs()
+                        if (targetFile.exists() && !targetFile.isDirectory) {
+                            throw IOException("Cannot create directory over an existing file: ${targetFile.name}")
+                        }
+                        if (!targetFile.exists() && !targetFile.mkdirs()) {
+                            throw IOException("Cannot create extraction directory: ${targetFile.absolutePath}")
+                        }
                     } else {
-                        targetFile.parentFile?.mkdirs()
-                        val tempEntry = File(targetFile.parentFile ?: destinationDir, ".br_ext_${System.nanoTime()}.tmp")
+                        val parent = targetFile.parentFile ?: throw IOException("Invalid extraction target.")
+                        if (parent.exists() && !parent.isDirectory) {
+                            throw IOException("Extraction parent is not a directory: ${parent.absolutePath}")
+                        }
+                        if (!parent.exists() && !parent.mkdirs()) {
+                            throw IOException("Cannot create extraction folder: ${parent.absolutePath}")
+                        }
+                        if (targetFile.exists() && targetFile.isDirectory) {
+                            throw IOException("Cannot overwrite a directory with archive file: ${targetFile.name}")
+                        }
+                        val tempEntry = File(parent, ".br_ext_${UUID.randomUUID()}.tmp")
                         var entryBytes = 0L
                         try {
                             FileOutputStream(tempEntry).use { fos ->
@@ -414,11 +428,7 @@ object ArchiveEngine {
                                 }
                                 runCatching { fos.fd.sync() }
                             }
-                            if (targetFile.exists()) targetFile.delete()
-                            if (!tempEntry.renameTo(targetFile)) {
-                                tempEntry.copyTo(targetFile, overwrite = true)
-                                tempEntry.delete()
-                            }
+                            commitStagedFile(tempEntry, targetFile)
                             extractedFiles.add(targetFile to entryBytes)
                             onProgress(totalWritten, totalHint, targetFile.name)
                         } catch (t: Throwable) {
@@ -432,17 +442,17 @@ object ArchiveEngine {
         }
 
         // Verify EVERY extracted file exists with exact byte length before deleting the source archive
-        val verified = if (verifyAfterExtract) {
-            extractedFiles.isNotEmpty() && extractedFiles.all { (file, expectedLen) ->
-                file.exists() && file.length() == expectedLen
-            }
-        } else {
-            extractedFiles.isNotEmpty()
+        val filesPresent = extractedFiles.isNotEmpty() && extractedFiles.all { (file, _) ->
+            file.isFile
         }
-
-        if (!verified) {
+        val contentsMatch = filesPresent && extractedFiles.all { (file, expectedLen) ->
+            file.length() == expectedLen
+        }
+        if (verifyAfterExtract && !contentsMatch) {
             throw IOException("Extraction verification failed. Source archive \"${archiveFile.name}\" was NOT deleted.")
         }
+        // When verification is disabled, do not label the result verified and never delete the source.
+        val verified = verifyAfterExtract && contentsMatch
 
         var deletedCount = 0
         val failedDeletes = mutableListOf<String>()
@@ -469,6 +479,56 @@ object ArchiveEngine {
             failedDeletions = failedDeletes,
             summary = "Extracted ${extractedFiles.size} file(s)$deleteNote"
         )
+    }
+
+    /**
+     * Replaces a completed staged file without deleting the old destination first.
+     * A failed copy/rename restores the previous file when one existed.
+     */
+    private fun commitStagedFile(tempFile: File, targetFile: File) {
+        val parent = targetFile.parentFile ?: throw IOException("Invalid output folder.")
+        val backup = File(parent, ".br_replace_${UUID.randomUUID()}.bak")
+        var backupCreated = false
+        try {
+            if (targetFile.exists()) {
+                if (targetFile.isDirectory) throw IOException("Cannot replace a directory with a file.")
+                if (!targetFile.renameTo(backup)) {
+                    throw IOException("Cannot stage existing file before replacement: ${targetFile.name}")
+                }
+                backupCreated = true
+            }
+
+            if (!tempFile.renameTo(targetFile)) {
+                try {
+                    tempFile.copyTo(targetFile, overwrite = false)
+                    if (targetFile.length() != tempFile.length()) {
+                        throw IOException("Staged replacement size verification failed.")
+                    }
+                    if (!tempFile.delete()) throw IOException("Cannot remove staged temporary file.")
+                } catch (copyError: Throwable) {
+                    targetFile.delete()
+                    if (backupCreated && !backup.renameTo(targetFile)) {
+                        throw IOException(
+                            "Replacement failed; previous file remains at ${backup.absolutePath}.",
+                            copyError
+                        )
+                    }
+                    backupCreated = false
+                    throw copyError
+                }
+            }
+            if (backupCreated) backup.delete()
+            backupCreated = false
+        } catch (error: Throwable) {
+            if (backupCreated && backup.exists() && !targetFile.exists()) {
+                if (!backup.renameTo(targetFile)) {
+                    throw IOException("Replacement failed; previous file remains at ${backup.absolutePath}.", error)
+                }
+            }
+            throw error
+        } finally {
+            tempFile.delete()
+        }
     }
 
     /**
