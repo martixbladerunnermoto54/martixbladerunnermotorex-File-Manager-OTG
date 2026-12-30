@@ -231,31 +231,15 @@ object ArchiveEngine {
                 }
                 true
             } else {
-                tempFile.exists() && tempFile.length() > 0L
+                false
             }
 
-            if (!verified) {
-                throw IOException("Output archive could not be verified. Originals were NOT deleted.")
+            if (!tempFile.exists() || tempFile.length() <= 0L) {
+                throw IOException("Output archive is missing or empty. Originals were NOT deleted.")
             }
 
-            // Atomic replace / commit final file
-            if (outputZipFile.exists()) {
-                val backupFile = File(parentDir, ".br_bak_${System.nanoTime()}.tmp")
-                if (outputZipFile.renameTo(backupFile)) {
-                    if (tempFile.renameTo(outputZipFile)) {
-                        backupFile.delete()
-                    } else {
-                        backupFile.renameTo(outputZipFile)
-                        throw IOException("Failed to swap archive into destination.")
-                    }
-                } else {
-                    tempFile.copyTo(outputZipFile, overwrite = true)
-                    tempFile.delete()
-                }
-            } else if (!tempFile.renameTo(outputZipFile)) {
-                tempFile.copyTo(outputZipFile, overwrite = true)
-                tempFile.delete()
-            }
+            // Commit through a staged replacement; never delete the old output before the new one is ready.
+            commitStagedFile(tempFile, outputZipFile)
         } catch (t: Throwable) {
             tempFile.delete()
             throw t
