@@ -20,7 +20,6 @@ import java.io.OutputStream
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
-import java.util.UUID
 
 enum class ArchiveFormat(val ext: String, val label: String, val supported: Boolean = true) {
     ZIP("zip", "ZIP (Standard)"),
