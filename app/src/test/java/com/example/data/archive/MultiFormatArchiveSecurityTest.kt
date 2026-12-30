@@ -59,4 +59,26 @@ class MultiFormatArchiveSecurityTest {
         org.junit.Assert.assertTrue(result.verified)
         org.junit.Assert.assertEquals("complete-payload", File(destination, "report.txt").readText())
     }
+    @Test
+    fun standaloneGzipRespectsExtractionSizeLimitAndPreservesExistingOutput() {
+        val archive = File(temp.root, "payload.gz")
+        java.util.zip.GZIPOutputStream(FileOutputStream(archive)).use { gzip ->
+            gzip.write(ByteArray(1024) { 0x41 })
+        }
+        val destination = File(temp.root, "gzip-output")
+        destination.mkdirs()
+        val existing = File(destination, "payload")
+        existing.writeText("keep-this-file")
+
+        assertThrows(ArchiveSecurityException::class.java) {
+            ArchiveEngine.extractArchive(
+                archiveFile = archive,
+                destinationDir = destination,
+                policy = ArchiveSecurityPolicy(maxTotalExtractedBytes = 100L)
+            )
+        }
+        org.junit.Assert.assertEquals("keep-this-file", existing.readText())
+        org.junit.Assert.assertTrue(archive.exists())
+    }
+
 }
