@@ -28,7 +28,7 @@ data class TrashEntry(
  * a successful-looking delete/restore cannot silently leave an unindexed item behind.
  */
 class RecycleBinStore(context: Context) {
-    private val indexLock = Any()
+    private val indexLock = GLOBAL_INDEX_LOCK
     private val trashDir = File(context.applicationContext.filesDir, "bladerunner_trash").apply {
         if (!exists() && !mkdirs()) throw IOException("Cannot create Recycle Bin directory.")
     }
@@ -290,5 +290,10 @@ class RecycleBinStore(context: Context) {
             // If replacement succeeded, a stale backup is redundant. If it failed, preserve it.
             if (!backupCreated && backup.exists()) backup.delete()
         }
+    }
+
+    companion object {
+        // All instances in this app process must serialize access to the same index file.
+        private val GLOBAL_INDEX_LOCK = Any()
     }
 }
