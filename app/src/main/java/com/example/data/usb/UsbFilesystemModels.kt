@@ -194,28 +194,63 @@ object StorageCompatibilityEngine {
         detectedFs: UserspaceFsType,
         partitionScheme: PartitionScheme,
         hasOsKernelMount: Boolean,
-        hasSafAccess: Boolean
+        hasSafAccess: Boolean,
+        hasOsKernelWriteAccess: Boolean = false,
+        hasSafWriteAccess: Boolean = false,
+        hasWritableUserspaceBlockSession: Boolean = false
     ): StorageCompatibilityReport {
-        val (ro, label, msg) = when (detectedFs) {
-            UserspaceFsType.EXFAT -> Triple(
-                false,
-                "Direct Read/Write",
-                "exFAT ($partitionScheme) supports full Read/Write including files > 4 GiB."
-            )
-            UserspaceFsType.FAT32 -> Triple(
-                false,
-                "Direct Read/Write (4 GiB limit)",
-                "FAT32 ($partitionScheme) supports full Read/Write up to 4 GiB - 1 per file."
-            )
-            UserspaceFsType.NTFS -> Triple(
-                false,
-                "Safety-Checked NTFS Read/Write",
-                "NTFS ($partitionScheme) mounts Read/Write when clean, or safe Read-Only when dirty/hibernated."
-            )
+        val providerWritable = hasOsKernelWriteAccess || hasSafWriteAccess
+        val (readOnly, label, message) = when (detectedFs) {
+            UserspaceFsType.EXFAT -> when {
+                hasWritableUserspaceBlockSession -> Triple(
+                    false,
+                    "Userspace exFAT Read/Write",
+                    "A writable block session is active for exFAT ($partitionScheme); files > 4 GiB are supported."
+                )
+                providerWritable -> Triple(
+                    false,
+                    "OS/SAF Provider Read/Write",
+                    "The active OS/SAF provider reports write access for exFAT ($partitionScheme)."
+                )
+                else -> Triple(
+                    true,
+                    if (hasOsKernelMount || hasSafAccess) "OS/SAF Access; write not verified" else "Read-Only (no block session)",
+                    "Direct userspace exFAT access is not active. Write support must be confirmed by the selected provider."
+                )
+            }
+            UserspaceFsType.FAT32 -> when {
+                hasWritableUserspaceBlockSession || providerWritable -> Triple(
+                    false,
+                    "Provider / Userspace Read/Write (4 GiB limit)",
+                    "A writable storage route is confirmed for FAT32 ($partitionScheme); max single file is 4 GiB - 1 byte."
+                )
+                else -> Triple(
+                    true,
+                    "Read-Only (no writable route verified)",
+                    "FAT32 ($partitionScheme) is accessible only through a provider whose write capability has not been confirmed."
+                )
+            }
+            UserspaceFsType.NTFS -> when {
+                hasWritableUserspaceBlockSession -> Triple(
+                    false,
+                    "Userspace NTFS Read/Write (clean only)",
+                    "An active writable block session is available; dirty, hibernated, or unclean NTFS volumes remain Read-Only."
+                )
+                providerWritable -> Triple(
+                    false,
+                    "OS/SAF Provider Read/Write",
+                    "The active OS/SAF provider reports write access for NTFS ($partitionScheme)."
+                )
+                else -> Triple(
+                    true,
+                    if (hasOsKernelMount || hasSafAccess) "OS/SAF Access; write not verified" else "Read-Only (no block session)",
+                    "Direct userspace NTFS access is not active. Unsafe or unclean volumes must remain Read-Only."
+                )
+            }
             UserspaceFsType.EXT4 -> Triple(
-                !hasOsKernelMount && !hasSafAccess,
-                if (hasOsKernelMount || hasSafAccess) "OS/SAF Access" else "Read-Only",
-                "ext4 ($partitionScheme) detected."
+                !providerWritable,
+                if (providerWritable) "OS/SAF Provider Read/Write" else "Read-Only (write not verified)",
+                "ext4 ($partitionScheme): access and write support depend on the active Android provider."
             )
             UserspaceFsType.UNKNOWN -> Triple(
                 true,
@@ -223,7 +258,7 @@ object StorageCompatibilityEngine {
                 "Unrecognized filesystem on $driveLabel."
             )
         }
-        return StorageCompatibilityReport(driveLabel, detectedFs, ro, label, msg)
+        return StorageCompatibilityReport(driveLabel, detectedFs, readOnly, label, message)
     }
 }
 
