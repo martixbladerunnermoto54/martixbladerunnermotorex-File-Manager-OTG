@@ -133,20 +133,37 @@ class UsbBlockStorageEngine(private val context: Context) {
         val parsed = parseUsbUri(parentDirUri) ?: throw IOException("Invalid USB URI")
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"]
             ?: throw IOException("USB drive is no longer mounted.")
-        val uniqueName = uniqueUsbName(fs, parsed.path, fileName)
-        val digest = MessageDigest.getInstance("SHA-256")
-        val digestInput = DigestInputStream(inputStream, digest)
-        val written = fs.writeFile(parsed.path, uniqueName, digestInput, expectedSizeBytes, onBytesWritten)
-        if (expectedSizeBytes >= 0L && written.sizeBytes != expectedSizeBytes) {
-            throw IOException("USB write size mismatch: expected $expectedSizeBytes, wrote ${written.sizeBytes}.")
+
+        return synchronized(fs) {
+            val uniqueName = uniqueUsbName(fs, parsed.path, fileName)
+            val targetPath = if (parsed.path == "/") "/$uniqueName" else "${parsed.path.trimEnd('/')}/$uniqueName"
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val digestInput = DigestInputStream(inputStream, digest)
+                val written = fs.writeFile(parsed.path, uniqueName, digestInput, expectedSizeBytes, onBytesWritten)
+                if (expectedSizeBytes >= 0L && written.sizeBytes != expectedSizeBytes) {
+                    throw IOException("USB write size mismatch: expected $expectedSizeBytes, wrote ${written.sizeBytes}.")
+                }
+                if (!fs.sync()) throw IOException("USB drive did not confirm a cache flush after writing.")
+                val expectedHash = digest.digest().joinToString("") { "%02x".format(it) }
+                val actualHash = fs.openInputStream(written.path).use { TransferVerifier.sha256Hex(it) }
+                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                    throw IOException("USB write SHA-256 verification failed for $uniqueName.")
+                }
+                uniqueName
+            } catch (error: Throwable) {
+                val cleanup = runCatching {
+                    if (fs.stat(targetPath) != null) {
+                        if (!fs.delete(targetPath)) throw IOException("Could not remove incomplete USB output.")
+                        if (!fs.sync()) throw IOException("Could not flush USB cleanup.")
+                    }
+                }
+                cleanup.exceptionOrNull()?.let {
+                    error.addSuppressed(IOException("A partial USB file may remain at $targetPath.", it))
+                }
+                throw error
+            }
         }
-        if (!fs.sync()) throw IOException("USB drive did not confirm a cache flush after writing.")
-        val expectedHash = digest.digest().joinToString("") { "%02x".format(it) }
-        val actualHash = fs.openInputStream(written.path).use { TransferVerifier.sha256Hex(it) }
-        if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-            throw IOException("USB write SHA-256 verification failed for $uniqueName.")
-        }
-        return uniqueName
     }
 
     private fun uniqueUsbName(fs: UserspaceFileSystem, parentPath: String, requestedName: String): String {
