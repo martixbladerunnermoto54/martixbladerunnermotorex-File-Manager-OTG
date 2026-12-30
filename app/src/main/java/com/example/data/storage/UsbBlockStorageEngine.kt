@@ -69,7 +69,7 @@ class UsbBlockStorageEngine(private val context: Context) {
             freeBytes = info.freeBytes,
             isReadOnly = info.isReadOnly,
             isDirtyVolume = info.ntfsMountMode == NtfsMountMode.READ_ONLY_DIRTY_FALLBACK,
-            canUnlockNtfsOverride = info.ntfsMountMode == NtfsMountMode.READ_ONLY_DIRTY_FALLBACK,
+            canUnlockNtfsOverride = info.canForceMountWritable,
             ntfsMountMode = info.ntfsMountMode,
             rootUri = buildUsbUri(deviceId, partitionIndex, "/")
         )
