@@ -99,4 +99,28 @@ class MultiFormatArchiveSecurityTest {
         org.junit.Assert.assertEquals("keep-original", source.readText())
     }
 
+    @Test
+    fun xapkInspectionAppliesDecompressionLimitToNonApkEntriesToo() {
+        val bundle = File(temp.root, "payload.xapk")
+        java.util.zip.ZipOutputStream(FileOutputStream(bundle)).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("base.apk"))
+            zip.write(byteArrayOf(1, 2, 3, 4))
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("unused-data.bin"))
+            zip.write(ByteArray(2048) { 0x42 })
+            zip.closeEntry()
+        }
+        val output = File(temp.root, "converted")
+
+        assertThrows(ArchiveSecurityException::class.java) {
+            com.example.data.apk.ApkXapkConverterEngine.convertLocalXapkToApks(
+                xapkFile = bundle,
+                outputDir = output,
+                baseOutputName = "converted",
+                policy = ArchiveSecurityPolicy(maxTotalExtractedBytes = 100L)
+            )
+        }
+        org.junit.Assert.assertTrue(output.listFiles().isNullOrEmpty())
+    }
+
 }
