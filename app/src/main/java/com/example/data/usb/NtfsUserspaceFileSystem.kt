@@ -28,7 +28,7 @@ import java.util.Locale
  * - Streaming resident & non-resident `$DATA` read/write/overwrite (large 4 GB+ video/ISO safe)
  * - `$INDEX_ROOT` (`0x90`) + `$INDEX_ALLOCATION` (`0xA0` multi-level `INDX` B-tree) read & update
  * - Directory creation, atomic same-volume rename & move, and recursive delete
- * - Safe dirty-volume detection with explicit user opt-in [clearDirtyFlagAndEnableWrite]
+ * - Unsafe/unclean volumes are kept Read-Only; journal replay is not implemented
  * - Explicit SCSI cache flushing via [sync]
  */
 class NtfsUserspaceFileSystem private constructor(
@@ -43,7 +43,6 @@ class NtfsUserspaceFileSystem private constructor(
     private var mftDataRuns: List<NtfsDataRun>,
     private val initialSafetyReport: NtfsSafetyReport,
     @Volatile private var userReadOnlyLocked: Boolean = false,
-    @Volatile private var dirtyOverrideUnlocked: Boolean = false,
     @Volatile private var freeBytesCached: Long
 ) : UserspaceFileSystem {
 
@@ -55,31 +54,24 @@ class NtfsUserspaceFileSystem private constructor(
     val mountMode: NtfsMountMode
         get() = when {
             userReadOnlyLocked -> NtfsMountMode.READ_ONLY_USER_LOCKED
-            dirtyOverrideUnlocked && !slice.isReadOnly -> NtfsMountMode.READ_WRITE
             initialSafetyReport.mountMode != NtfsMountMode.READ_WRITE -> initialSafetyReport.mountMode
             else -> NtfsMountMode.READ_WRITE
         }
 
     val safetyReport: NtfsSafetyReport
-        get() = when {
-            mountMode == NtfsMountMode.READ_ONLY_USER_LOCKED -> initialSafetyReport.copy(
+        get() = if (mountMode == NtfsMountMode.READ_ONLY_USER_LOCKED) {
+            initialSafetyReport.copy(
                 mountMode = NtfsMountMode.READ_ONLY_USER_LOCKED,
                 diagnosticSummary = "Read-Only lock enabled by user for this session."
             )
-            dirtyOverrideUnlocked -> initialSafetyReport.copy(
-                mountMode = NtfsMountMode.READ_WRITE,
-                diagnosticSummary = "User explicitly unlocked Read/Write Override on this NTFS volume."
-            )
-            else -> initialSafetyReport
-        }
+        } else initialSafetyReport
 
     private val readOnlyState: Boolean
         get() = !mountMode.isWritable
 
+    // No dirty-volume override is safe until NTFS $LogFile journal replay is implemented.
     private val canOverrideDirtyToWritable: Boolean
-        get() = mountMode == NtfsMountMode.READ_ONLY_DIRTY_FALLBACK &&
-            !slice.isReadOnly &&
-            !initialSafetyReport.flags.contains(NtfsSafetyFlag.INCOMPLETE_METADATA)
+        get() = false
 
     private data class ParsedMftRecord(
         val recordNumber: Long,
@@ -131,13 +123,12 @@ class NtfsUserspaceFileSystem private constructor(
 
     /**
      * Per-session **Force Read-Only** lock toggle.
-     * - Clean volumes (or user-overridden volumes) can be locked to [NtfsMountMode.READ_ONLY_USER_LOCKED]
-     *   and unlocked back to [NtfsMountMode.READ_WRITE].
-     * - Dirty/hibernated volumes stay locked until explicitly overridden via [enableDirtyOverrideReadWrite].
+     * - Clean volumes can be locked to [NtfsMountMode.READ_ONLY_USER_LOCKED] and unlocked again.
+     * - Dirty, hibernated, or incompletely inspected volumes cannot be unlocked for writing.
      */
     @Synchronized
     override fun setUserReadOnlyLock(locked: Boolean): Boolean {
-        if (!locked && !initialSafetyReport.isCleanForWrite && !dirtyOverrideUnlocked) {
+        if (!locked && !initialSafetyReport.isCleanForWrite) {
             return false
         }
         userReadOnlyLocked = locked
@@ -148,54 +139,16 @@ class NtfsUserspaceFileSystem private constructor(
     }
 
     /**
-     * Explicit user-initiated override to unlock Read/Write mode on a dirty NTFS drive.
-     * Never invoked automatically at mount time; only triggered when the user explicitly taps
-     * "Unlock R/W Override".
+     * Deliberately disabled: this userspace engine does not replay the NTFS $LogFile journal.
+     * Clearing the dirty bit without replaying pending metadata transactions can corrupt a volume.
+     * Dirty/hibernated/unclean volumes therefore remain Read-Only.
      */
     @Synchronized
-    fun enableDirtyOverrideReadWrite(): Boolean {
-        if (slice.isReadOnly || initialSafetyReport.flags.contains(NtfsSafetyFlag.INCOMPLETE_METADATA)) {
-            return false
-        }
-        // Best-effort clear of VOLUME_IS_DIRTY / VOLUME_RESIZE_LOG_FILE bits in $Volume (record #3)
-        runCatching {
-            val volRec = readMftRecord(3L)
-            if (volRec != null) {
-                val updatedAttrs = volRec.rawAttributes.map { attr ->
-                    if (!attr.nonResident && attr.type == ATTR_VOLUME_INFO) {
-                        val copy = attr.rawBytes.copyOf()
-                        val valOff = readU16Le(copy, 20)
-                        if (valOff + 12 <= copy.size) {
-                            val currentFlags = readU16Le(copy, valOff + 10)
-                            val cleared = currentFlags and (VOLUME_FLAG_DIRTY or NtfsBinaryCodec.VOLUME_FLAG_RESIZE_LOG_FILE).inv()
-                            writeU16Le(copy, valOff + 10, cleared)
-                        }
-                        attr.copy(rawBytes = copy)
-                    } else {
-                        attr
-                    }
-                }
-                val stamped = NtfsBinaryCodec.buildMftRecord(
-                    recordNumber = 3L,
-                    sequenceNumber = volRec.sequenceNumber,
-                    flags = MFT_FLAG_IN_USE,
-                    attributes = updatedAttrs.map { it.rawBytes },
-                    mftRecordSize = mftRecordSize,
-                    bytesPerSector = bytesPerSector,
-                    previousUsn = volRec.previousUsn
-                )
-                writeMftRecordRaw(3L, stamped)
-                slice.sync()
-            }
-        }
-        dirtyOverrideUnlocked = true
-        userReadOnlyLocked = false
-        return true
-    }
+    fun enableDirtyOverrideReadWrite(): Boolean = false
 
-    /** Backward-compatible alias for [enableDirtyOverrideReadWrite]. */
+    /** Backward-compatible alias; unsafe dirty-volume write override is disabled. */
     @Synchronized
-    fun clearDirtyFlagAndEnableWrite(): Boolean = enableDirtyOverrideReadWrite()
+    fun clearDirtyFlagAndEnableWrite(): Boolean = false
 
     override fun listDirectory(path: String): List<UserspaceFsEntry> {
         val norm = normalizePath(path)
