@@ -41,6 +41,9 @@ jobs:
       - name: Run JVM unit tests
         run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
 
+      - name: Run Android release lint
+        run: ./gradlew --no-daemon --stacktrace :app:lintRelease
+
       - name: Build installable Debug APK
         run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
