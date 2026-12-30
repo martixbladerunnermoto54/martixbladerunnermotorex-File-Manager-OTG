@@ -43,7 +43,9 @@ fun RecycleBinScreen(
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     var confirmEmpty by remember { mutableStateOf(false) }
-    val entries = remember(trashStore, tick) { trashStore.listEntries() }
+    val entriesResult = remember(trashStore, tick) { runCatching { trashStore.listEntries() } }
+    val entries = entriesResult.getOrDefault(emptyList())
+    val loadError = entriesResult.exceptionOrNull()?.message
     val totalBytes = remember(entries) { entries.sumOf { it.sizeBytes } }
 
     LazyColumn(
@@ -68,7 +70,27 @@ fun RecycleBinScreen(
             }
         }
 
-        if (entries.isEmpty()) {
+        if (loadError != null) {
+            item(key = "trash_load_error") {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Recycle Bin index needs attention", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            loadError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            "Your trash data has not been overwritten. Avoid emptying the bin until the index can be recovered.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        if (entries.isEmpty() && loadError == null) {
             item(key = "trash_empty_state") {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -97,7 +119,12 @@ fun RecycleBinScreen(
                         }
                 },
                 onDeletePermanent = {
-                    trashStore.deletePermanently(entry)
+                    val deleted = trashStore.deletePermanently(entry)
+                    Toast.makeText(
+                        context,
+                        if (deleted) "Deleted permanently." else "Could not delete the item or update the Recycle Bin index.",
+                        Toast.LENGTH_LONG
+                    ).show()
                     tick++
                 }
             )
@@ -111,10 +138,15 @@ fun RecycleBinScreen(
             text = { Text("Permanently delete ${entries.size} item(s) (${FileFormatting.formatFileSize(totalBytes)})? This cannot be undone.") },
             confirmButton = {
                 Button(onClick = {
-                    val count = trashStore.emptyTrash()
-                    Toast.makeText(context, "Deleted $count item(s) permanently.", Toast.LENGTH_SHORT).show()
-                    confirmEmpty = false
-                    tick++
+                    runCatching { trashStore.emptyTrash() }
+                        .onSuccess { count ->
+                            Toast.makeText(context, "Deleted $count item(s) permanently.", Toast.LENGTH_SHORT).show()
+                            confirmEmpty = false
+                            tick++
+                        }
+                        .onFailure { error ->
+                            Toast.makeText(context, "Empty Bin failed: ${error.message}", Toast.LENGTH_LONG).show()
+                        }
                 }) { Text("Delete Forever") }
             },
             dismissButton = {
