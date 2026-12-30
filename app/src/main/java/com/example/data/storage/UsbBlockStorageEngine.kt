@@ -9,6 +9,7 @@ import androidx.core.net.toUri
 import com.example.data.FileCategory
 import com.example.data.FileFormatting
 import com.example.data.FileItem
+import com.example.data.transfer.TransferVerifier
 import com.example.data.usb.NtfsMountMode
 import com.example.data.usb.UserspaceFileSystem
 import com.example.data.usb.UserspaceFsType
@@ -17,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.IOException
 import java.io.InputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 data class ParsedUsbUri(
@@ -130,8 +133,18 @@ class UsbBlockStorageEngine(private val context: Context) {
         val parsed = parseUsbUri(parentDirUri) ?: throw IOException("Invalid USB URI")
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"]
             ?: throw IOException("USB drive is no longer mounted.")
-        fs.writeFile(parsed.path, fileName, inputStream, expectedSizeBytes, onBytesWritten)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val digestInput = DigestInputStream(inputStream, digest)
+        val written = fs.writeFile(parsed.path, fileName, digestInput, expectedSizeBytes, onBytesWritten)
+        if (expectedSizeBytes >= 0L && written.sizeBytes != expectedSizeBytes) {
+            throw IOException("USB write size mismatch: expected $expectedSizeBytes, wrote ${written.sizeBytes}.")
+        }
         if (!fs.sync()) throw IOException("USB drive did not confirm a cache flush after writing.")
+        val expectedHash = digest.digest().joinToString("") { "%02x".format(it) }
+        val actualHash = fs.openInputStream(written.path).use { TransferVerifier.sha256Hex(it) }
+        if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+            throw IOException("USB write SHA-256 verification failed for $fileName.")
+        }
     }
 
     fun createDirectory(parentDirUri: Uri, name: String) {
