@@ -161,22 +161,12 @@ object MultiFormatArchiveEngine {
                 throw IOException("New archive failed integrity verification; originals kept untouched.")
             }
 
-            // Atomic / safe replacement of existing archive with the same name
+            // Never replace an existing archive unless the user explicitly enabled replacement.
             val targetExists = outputFile.exists()
-            if (targetExists && smartSettings.smartReplacementEnabled && !smartSettings.replaceExistingArchiveAfterCompress) {
+            if (targetExists && !smartSettings.replaceExistingArchiveAfterCompress) {
                 throw IOException("Destination archive already exists and 'Replace Existing Archive' is OFF.")
             }
-            val backupFile = if (targetExists) File(parentDir, ".br_bak_${System.nanoTime()}.tmp") else null
-            if (targetExists && backupFile != null && !outputFile.renameTo(backupFile)) {
-                throw IOException("Cannot stage existing archive for safe replacement.")
-            }
-            if (!tempFile.renameTo(outputFile)) {
-                runCatching { tempFile.copyTo(outputFile, overwrite = true); tempFile.delete() }.onFailure {
-                    backupFile?.renameTo(outputFile)
-                    throw IOException("Failed to finalize new archive; original restored.")
-                }
-            }
-            backupFile?.delete()
+            commitStagedFile(tempFile, outputFile)
 
             val canDeleteSources = smartSettings.smartReplacementEnabled && !smartSettings.preserveOriginalFiles
             var deletedCount = 0
@@ -388,6 +378,50 @@ object MultiFormatArchiveEngine {
                 tos.closeArchiveEntry()
             }
             tos.finish()
+        }
+    }
+
+    /**
+     * Replaces an existing archive only after the new staged file is complete.
+     * If the replacement fails, the previous archive is restored or left in a named backup.
+     */
+    private fun commitStagedFile(tempFile: File, targetFile: File) {
+        val parent = targetFile.parentFile ?: throw IOException("Invalid archive output folder.")
+        val backup = File(parent, ".br_replace_${UUID.randomUUID()}.bak")
+        var backupCreated = false
+        try {
+            if (targetFile.exists()) {
+                if (targetFile.isDirectory) throw IOException("Cannot replace a directory with an archive.")
+                if (!targetFile.renameTo(backup)) throw IOException("Cannot stage existing archive before replacement.")
+                backupCreated = true
+            }
+            if (!tempFile.renameTo(targetFile)) {
+                try {
+                    tempFile.copyTo(targetFile, overwrite = false)
+                    if (targetFile.length() != tempFile.length()) {
+                        throw IOException("New archive copy verification failed.")
+                    }
+                    if (!tempFile.delete()) throw IOException("Cannot remove staged archive temporary file.")
+                } catch (copyError: Throwable) {
+                    targetFile.delete()
+                    if (backupCreated && !backup.renameTo(targetFile)) {
+                        throw IOException("Replacement failed; previous archive remains at ${backup.absolutePath}.", copyError)
+                    }
+                    backupCreated = false
+                    throw copyError
+                }
+            }
+            if (backupCreated) backup.delete()
+            backupCreated = false
+        } catch (error: Throwable) {
+            if (backupCreated && backup.exists() && !targetFile.exists()) {
+                if (!backup.renameTo(targetFile)) {
+                    throw IOException("Replacement failed; previous archive remains at ${backup.absolutePath}.", error)
+                }
+            }
+            throw error
+        } finally {
+            tempFile.delete()
         }
     }
 
