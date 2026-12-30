@@ -388,6 +388,8 @@ class ApkXapkConverterEngine(
                     throw IOException("Unable to create destination folder: ${destDir.absolutePath}")
                 }
                 val destFile = resolveUniqueLocalFile(destDir, targetFileName)
+                val destinationWasAbsent = !destFile.exists()
+                var destinationVerified = false
                 val temp = File(destDir, ".br_conv_${System.nanoTime()}.tmp")
                 try {
                     BufferedInputStream(FileInputStream(stagedFile), BUFFER_SIZE).use { input ->
@@ -411,10 +413,12 @@ class ApkXapkConverterEngine(
                         destFile.delete()
                         throw IOException("Final APK destination size verification failed.")
                     }
+                    destinationVerified = true
                     if (temp.exists()) temp.delete()
                     destFile.name
                 } catch (t: Throwable) {
                     temp.delete()
+                    if (destinationWasAbsent && !destinationVerified && destFile.exists()) destFile.delete()
                     throw t
                 }
             }
