@@ -1,3 +1,5 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.example.ui.media
 
 import androidx.activity.compose.BackHandler
