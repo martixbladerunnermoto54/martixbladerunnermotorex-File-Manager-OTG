@@ -15,14 +15,24 @@ class SafeSafOutputHandle(
     private val pfd: ParcelFileDescriptor?
 ) : AutoCloseable {
     fun syncAndFlush() {
-        runCatching { outputStream.flush() }
-        runCatching { pfd?.fileDescriptor?.sync() }
+        // Do not hide flush/fsync errors: callers must not report a durable transfer on failure.
+        outputStream.flush()
+        pfd?.fileDescriptor?.sync()
     }
 
     override fun close() {
-        runCatching { outputStream.flush() }
-        runCatching { outputStream.close() }
-        runCatching { pfd?.close() }
+        var failure: IOException? = null
+        try {
+            outputStream.close()
+        } catch (error: IOException) {
+            failure = error
+        }
+        try {
+            pfd?.close()
+        } catch (error: IOException) {
+            if (failure == null) failure = error else failure.addSuppressed(error)
+        }
+        failure?.let { throw it }
     }
 }
 
@@ -52,7 +62,12 @@ object StorageSafetyHelpers {
     fun openSafOutputStreamSafe(resolver: ContentResolver, uri: Uri): SafeSafOutputHandle {
         val pfd = runCatching { resolver.openFileDescriptor(uri, "w") }.getOrNull()
         if (pfd != null) {
-            return SafeSafOutputHandle(FileOutputStream(pfd.fileDescriptor), pfd)
+            return try {
+                SafeSafOutputHandle(FileOutputStream(pfd.fileDescriptor), pfd)
+            } catch (error: Throwable) {
+                runCatching { pfd.close() }
+                throw error
+            }
         }
         val stream = resolver.openOutputStream(uri, "w")
             ?: resolver.openOutputStream(uri)
