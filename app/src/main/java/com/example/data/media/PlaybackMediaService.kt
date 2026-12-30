@@ -1,5 +1,3 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
-
 package com.example.data.media
 
 import android.app.PendingIntent
@@ -17,6 +15,7 @@ import com.example.MainActivity
  * so audio playback and background video playback expose unified lock-screen, notification,
  * headset, and Android TV media controls via a single Foreground MediaSessionService.
  */
+@androidx.media3.common.util.UnstableApi
 object Media3SessionHost {
     @Volatile
     private var sharedAudioPlayer: ExoPlayer? = null
@@ -84,6 +83,7 @@ object Media3SessionHost {
  * AndroidX Media3 [MediaSessionService] providing Play-compliant foreground media playback,
  * lock-screen controls, notification playback transport buttons, and Bluetooth/headset integration.
  */
+@androidx.media3.common.util.UnstableApi
 class PlaybackMediaService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
