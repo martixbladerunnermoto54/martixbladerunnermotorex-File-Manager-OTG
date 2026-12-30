@@ -136,7 +136,7 @@ class NtfsUserspaceFileSystem private constructor(
      * - Dirty/hibernated volumes stay locked until explicitly overridden via [enableDirtyOverrideReadWrite].
      */
     @Synchronized
-    fun setUserReadOnlyLock(locked: Boolean): Boolean {
+    override fun setUserReadOnlyLock(locked: Boolean): Boolean {
         if (!locked && !initialSafetyReport.isCleanForWrite && !dirtyOverrideUnlocked) {
             return false
         }
