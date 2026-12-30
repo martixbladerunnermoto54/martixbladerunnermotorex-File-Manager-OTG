@@ -165,7 +165,7 @@ object MultiFormatArchiveEngine {
             if (targetExists && !smartSettings.replaceExistingArchiveAfterCompress) {
                 throw IOException("Destination archive already exists and 'Replace Existing Archive' is OFF.")
             }
-            commitStagedFile(tempFile, outputFile)
+            commitStagedFile(tempFile, outputFile, allowReplace = smartSettings.replaceExistingArchiveAfterCompress)
 
             val canDeleteSources = smartSettings.smartReplacementEnabled && !smartSettings.preserveOriginalFiles
             var deletedCount = 0
@@ -384,12 +384,13 @@ object MultiFormatArchiveEngine {
      * Replaces an existing archive only after the new staged file is complete.
      * If the replacement fails, the previous archive is restored or left in a named backup.
      */
-    private fun commitStagedFile(tempFile: File, targetFile: File) {
+    private fun commitStagedFile(tempFile: File, targetFile: File, allowReplace: Boolean) {
         val parent = targetFile.parentFile ?: throw IOException("Invalid archive output folder.")
         val backup = File(parent, ".br_replace_${UUID.randomUUID()}.bak")
         var backupCreated = false
         try {
             if (targetFile.exists()) {
+                if (!allowReplace) throw IOException("Destination archive appeared and replacement is disabled.")
                 if (targetFile.isDirectory) throw IOException("Cannot replace a directory with an archive.")
                 if (!targetFile.renameTo(backup)) throw IOException("Cannot stage existing archive before replacement.")
                 backupCreated = true
