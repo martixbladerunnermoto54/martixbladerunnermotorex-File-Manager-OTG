@@ -8,7 +8,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aistudio.otgmaster.vqxkzn"
+        applicationId = "com.aistudio.otgmaster.fxibsh"
         minSdk = 24
         targetSdk = 36
         versionCode = 1000
