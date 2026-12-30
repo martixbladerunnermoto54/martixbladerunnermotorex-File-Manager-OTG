@@ -401,7 +401,7 @@ class Phase18NtfsReadWriteAndFileOpsTest {
     }
 
     @Test
-    fun ntfsDirtyVolumeMountsReadOnlyUntilUserExplicitlyEnablesWrite() {
+    fun ntfsDirtyVolumeRemainsReadOnlyBecauseJournalReplayIsNotImplemented() {
         val disk = buildSyntheticNtfsImage(volumeLabel = "DIRTY_WIN_NTFS", dirtyFlag = true)
         val session = InMemoryBlockSession(disk)
         val part = UsbPartitionDescriptor(0, PartitionScheme.MBR, 0L, (disk.size / 512).toLong(), typeHint = "NTFS")
@@ -409,26 +409,18 @@ class Phase18NtfsReadWriteAndFileOpsTest {
         val fs = UserspaceFilesystemDetector.detectAndMount(session, part).getOrThrow() as NtfsUserspaceFileSystem
         assertTrue(fs.volumeInfo.isReadOnly)
         assertTrue(fs.volumeInfo.isDirtyVolume)
-        assertTrue(fs.volumeInfo.canForceMountWritable)
-
-        // Writes are safely blocked until user explicitly opts in
-        assertTrue(runCatching { fs.createDirectory("/", "Blocked") }.isFailure)
-
-        // User explicitly clicks "Mount NTFS Read-Write"
-        fs.clearDirtyFlagAndEnableWrite()
-        assertFalse(fs.volumeInfo.isReadOnly)
-        assertFalse(fs.volumeInfo.isDirtyVolume)
         assertFalse(fs.volumeInfo.canForceMountWritable)
 
-        // Now writes work cleanly and survive remount as a clean volume
-        val payload = "Written after clearing dirty flag".toByteArray(Charsets.UTF_8)
-        fs.writeFile("/", "unlocked.txt", ByteArrayInputStream(payload), payload.size.toLong())
-        assertTrue(fs.sync())
+        // The legacy override entry point must not clear dirty metadata or enable writes.
+        assertFalse(fs.clearDirtyFlagAndEnableWrite())
+        assertTrue(fs.volumeInfo.isReadOnly)
+        assertTrue(fs.volumeInfo.isDirtyVolume)
+        assertTrue(runCatching { fs.createDirectory("/", "Blocked") }.isFailure)
 
         val remounted = UserspaceFilesystemDetector.detectAndMount(InMemoryBlockSession(disk), part).getOrThrow()
-        assertFalse(remounted.volumeInfo.isReadOnly)
-        assertFalse(remounted.volumeInfo.isDirtyVolume)
-        assertArrayEquals(payload, remounted.openInputStream("/unlocked.txt").use { it.readBytes() })
+        assertTrue(remounted.volumeInfo.isReadOnly)
+        assertTrue(remounted.volumeInfo.isDirtyVolume)
+        assertTrue(runCatching { remounted.createDirectory("/", "StillBlocked") }.isFailure)
     }
 
     @Test
