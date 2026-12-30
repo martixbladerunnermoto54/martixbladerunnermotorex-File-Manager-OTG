@@ -70,7 +70,11 @@ object DownloadManagerEngine {
             throw IOException("Offline-Only Mode is ON. Turn it OFF before starting a download.")
         }
         val cleanUrl = WebDavClient.validateEndpointUrl(url)
-        val partFile = File(targetFile.parentFile, "${targetFile.name}.part")
+        val parentDir = targetFile.parentFile ?: throw IOException("Download destination has no parent folder.")
+        if (!parentDir.exists() && !parentDir.mkdirs()) throw IOException("Cannot create download folder.")
+        if (!parentDir.isDirectory) throw IOException("Download destination parent is not a directory.")
+        if (targetFile.exists()) throw IOException("Download destination already exists; choose a new filename.")
+        val partFile = File(parentDir, "${targetFile.name}.part")
         val existing = if (partFile.exists()) partFile.length() else 0L
 
         val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
@@ -109,10 +113,11 @@ object DownloadManagerEngine {
                 val rangeEnd = match.groupValues[2].toLongOrNull()
                     ?: throw IOException("Invalid Content-Range end.")
                 val rangeTotal = match.groupValues[3].takeIf { it != "*" }?.toLongOrNull()
+                    ?: throw IOException("Server did not provide the complete Content-Range total; resumed completion cannot be verified.")
                 if (rangeStart != existing || rangeEnd < rangeStart ||
-                    (rangeTotal != null && rangeEnd >= rangeTotal)
+                    rangeEnd >= rangeTotal || rangeEnd + 1L != rangeTotal
                 ) {
-                    throw IOException("Content-Range does not match the existing partial file.")
+                    throw IOException("Content-Range does not cover the complete remaining file.")
                 }
                 expectedResponseBytes = rangeEnd - rangeStart + 1L
                 val contentLength = conn.contentLengthLong
@@ -160,8 +165,14 @@ object DownloadManagerEngine {
             if (total >= 0L && done != total) {
                 throw IOException("Incomplete download: expected $total bytes, received $done.")
             }
+            if (targetFile.exists()) throw IOException("Download destination appeared before finalization.")
             if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
+                if (targetFile.exists()) throw IOException("Download destination appeared before finalization.")
+                partFile.copyTo(targetFile, overwrite = false)
+                if (targetFile.length() != done) {
+                    targetFile.delete()
+                    throw IOException("Final download copy failed size verification.")
+                }
                 if (!partFile.delete()) throw IOException("Downloaded file copied, but temporary file cleanup failed.")
             }
             computeSha256(targetFile)
