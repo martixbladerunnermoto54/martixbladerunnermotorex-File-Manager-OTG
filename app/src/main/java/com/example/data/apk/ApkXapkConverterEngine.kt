@@ -13,6 +13,7 @@ import com.example.data.TransferMode
 import com.example.data.TransferProgressState
 import com.example.data.archive.ArchiveExtractionGuard
 import com.example.data.archive.ArchiveSecurityException
+import com.example.data.archive.ArchiveSecurityViolation
 import com.example.data.archive.ArchiveSecurityPolicy
 import com.example.data.archive.EntryValidationResult
 import com.example.data.storage.StorageSafetyHelpers
