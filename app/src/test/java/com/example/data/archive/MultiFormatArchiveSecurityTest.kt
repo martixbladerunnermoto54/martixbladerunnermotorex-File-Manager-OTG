@@ -81,4 +81,22 @@ class MultiFormatArchiveSecurityTest {
         org.junit.Assert.assertTrue(archive.exists())
     }
 
+    @Test
+    fun disablingArchiveVerificationNeverDeletesOriginalSources() {
+        val source = File(temp.root, "important.txt").apply { writeText("keep-original") }
+        val output = File(temp.root, "unverified.zip")
+
+        val result = ArchiveEngine.compressToZip(
+            sources = listOf(source),
+            outputZipFile = output,
+            deleteSourcesAfterVerify = true,
+            verifyArchive = false
+        )
+
+        org.junit.Assert.assertTrue(output.isFile)
+        org.junit.Assert.assertTrue(source.isFile)
+        org.junit.Assert.assertFalse(result.verified)
+        org.junit.Assert.assertEquals("keep-original", source.readText())
+    }
+
 }
