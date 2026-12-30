@@ -119,27 +119,27 @@ object UsbHardwareInspector {
     fun filesystemCompatibilityMatrix(): List<FsCompatibilityRow> = listOf(
         FsCompatibilityRow(
             name = "FAT32",
-            readSupport = "Native SAF + Kernel",
-            writeSupport = "Full R/W (4 GiB max file)",
-            notes = "Widest stock Android compatibility across phones, tablets, and TVs."
+            readSupport = "Android OS / SAF provider",
+            writeSupport = "Provider-dependent (4 GiB - 1 byte max file)",
+            notes = "A writable OS/SAF route must be confirmed for the selected drive; direct raw USB block access is not currently wired."
         ),
         FsCompatibilityRow(
             name = "exFAT",
-            readSupport = "SAF + Pure-Kotlin Engine",
-            writeSupport = "SAF (OS 13+/OEM) or Userspace Engine",
-            notes = "Supports files over 4 GiB. Write depends on OEM kernel or explicit mount."
+            readSupport = "Android OS / SAF provider; userspace parser implemented",
+            writeSupport = "Provider-dependent; direct userspace block route not connected",
+            notes = "Supports files over 4 GiB at the filesystem level. This app must not claim direct userspace write until a real USB block session is mounted."
         ),
         FsCompatibilityRow(
             name = "NTFS",
-            readSupport = "Pure-Kotlin Userspace Engine",
-            writeSupport = "Clean-volume only (dirty locks RO)",
-            notes = "Stock Android lacks native NTFS write. Dirty journals auto-lock read-only for safety."
+            readSupport = "Android OS / SAF provider; userspace parser implemented",
+            writeSupport = "Provider-dependent; unsafe/unclean volumes Read-Only",
+            notes = "Direct userspace block transport is not currently connected. Dirty, hibernated, or unclean NTFS volumes remain Read-Only because journal replay is not implemented."
         ),
         FsCompatibilityRow(
             name = "ext4",
             readSupport = "OS-dependent / Limited",
-            writeSupport = "Not writable without root",
-            notes = "Android blocks raw block writes on unrooted devices; no false write claim."
+            writeSupport = "Provider-dependent; raw writes unavailable without a supported mount",
+            notes = "No root or native block driver is used. Only report writing when the active OS/SAF provider confirms it."
         )
     )
 

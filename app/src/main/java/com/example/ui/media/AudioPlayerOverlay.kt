@@ -63,6 +63,7 @@ import java.io.File
  * - Synced .lrc lyrics viewer with tap-to-seek
  * - Playback speed control & A-B loop repeat
  */
+@androidx.media3.common.util.UnstableApi
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioPlayerOverlay(

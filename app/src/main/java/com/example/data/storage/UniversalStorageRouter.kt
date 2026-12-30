@@ -108,7 +108,13 @@ class UniversalStorageRouter(
             when (item.uri.scheme) {
                 "file" -> {
                     val file = File(item.uri.path.orEmpty())
-                    val target = File(file.parentFile ?: throw IOException("Missing parent"), safeName)
+                    if (!file.exists()) throw IOException("Item no longer exists: ${item.name}")
+                    val parent = file.parentFile ?: throw IOException("Missing parent")
+                    val target = File(parent, safeName)
+                    if (target.absolutePath == file.absolutePath) {
+                        return@runSuspendCatching file.name
+                    }
+                    if (target.exists()) throw IOException("A file or folder named \"${safeName}\" already exists.")
                     if (!file.renameTo(target)) throw IOException("Could not rename \"${item.name}\".")
                     target.name
                 }
@@ -119,6 +125,11 @@ class UniversalStorageRouter(
                 "content" -> {
                     val doc = StorageSafetyHelpers.resolveSafDocument(context, item.uri)
                         ?: throw IOException("Item no longer accessible.")
+                    if (doc.name == safeName) return@runSuspendCatching safeName
+                    val conflict = doc.parentFile?.findFile(safeName)
+                    if (conflict != null && conflict.uri != doc.uri) {
+                        throw IOException("A file or folder named \"${safeName}\" already exists.")
+                    }
                     if (!doc.renameTo(safeName)) throw IOException("SAF provider denied rename.")
                     safeName
                 }
@@ -170,36 +181,48 @@ class UniversalStorageRouter(
         val buf = ByteArray(TransferVerifier.STREAM_BUFFER_BYTES)
         return when (destDirUri.scheme) {
             "file" -> {
-                val destDir = File(destDirUri.path.orEmpty()).apply { if (!exists()) mkdirs() }
+                val destDir = File(destDirUri.path.orEmpty())
+                if (!destDir.exists() && !destDir.mkdirs()) throw IOException("Cannot create destination folder.")
+                if (!destDir.isDirectory) throw IOException("Destination is not a folder.")
                 val finalFile = uniqueLocalFile(destDir, source.name)
                 val temp = File(destDir, StorageSafetyHelpers.buildSafTempName(source.name))
+                var outputVerified = false
                 try {
                     val input = openInputStream(source.uri) ?: throw IOException("Cannot read \"${source.name}\".")
-                    input.use { stream ->
-                        BufferedInputStream(stream, TransferVerifier.STREAM_BUFFER_BYTES).use { bis ->
-                            FileOutputStream(temp).use { fos ->
-                                BufferedOutputStream(fos, TransferVerifier.STREAM_BUFFER_BYTES).use { bos ->
-                                    var total = 0L
-                                    while (true) {
-                                        val n = bis.read(buf)
-                                        if (n <= 0) break
-                                        bos.write(buf, 0, n)
-                                        total += n
-                                        onBytes(total)
-                                    }
-                                    bos.flush()
-                                }
-                                runCatching { fos.fd.sync() }
+                    val (copiedBytes, expectedHash) = input.use { stream ->
+                        FileOutputStream(temp).use { fos ->
+                            BufferedOutputStream(fos, TransferVerifier.STREAM_BUFFER_BYTES).use { bos ->
+                                val result = TransferVerifier.copyAndHashSha256(stream, bos, onBytes)
+                                bos.flush()
+                                fos.fd.sync()
+                                result
                             }
                         }
                     }
-                    if (!temp.renameTo(finalFile)) {
-                        temp.copyTo(finalFile, overwrite = true)
-                        temp.delete()
+                    if (source.sizeBytes >= 0L && copiedBytes != source.sizeBytes) {
+                        throw IOException("Copy size mismatch for ${source.name}: expected ${source.sizeBytes}, copied $copiedBytes.")
                     }
+                    if (temp.length() != copiedBytes) throw IOException("Temporary copy size verification failed.")
+                    val stagedHash = FileInputStream(temp).use { TransferVerifier.sha256Hex(it) }
+                    if (!stagedHash.equals(expectedHash, ignoreCase = true)) {
+                        throw IOException("Temporary copy SHA-256 verification failed.")
+                    }
+                    if (finalFile.exists()) throw IOException("Destination appeared during copy: ${finalFile.name}")
+                    if (!temp.renameTo(finalFile)) {
+                        if (finalFile.exists()) throw IOException("Destination appeared during copy: ${finalFile.name}")
+                        temp.copyTo(finalFile, overwrite = false)
+                    }
+                    val finalHash = FileInputStream(finalFile).use { TransferVerifier.sha256Hex(it) }
+                    if (finalFile.length() != copiedBytes || !finalHash.equals(expectedHash, ignoreCase = true)) {
+                        finalFile.delete()
+                        throw IOException("Final destination verification failed for ${finalFile.name}.")
+                    }
+                    if (temp.exists()) temp.delete() // Best-effort cleanup after destination verification.
+                    outputVerified = true
                     finalFile.name
                 } catch (t: Throwable) {
                     temp.delete()
+                    if (!outputVerified && finalFile.exists()) finalFile.delete()
                     throw t
                 }
             }
@@ -208,7 +231,6 @@ class UniversalStorageRouter(
                 input.use { stream ->
                     usbEngine.writeStreamToUsb(destDirUri, source.name, stream, source.sizeBytes, onBytes)
                 }
-                source.name
             }
             "content" -> {
                 val parent = StorageSafetyHelpers.resolveSafDocument(context, destDirUri)
@@ -218,25 +240,36 @@ class UniversalStorageRouter(
                     ?: throw IOException("Cannot create \"$uniqueName\" in SAF folder.")
                 try {
                     val input = openInputStream(source.uri) ?: throw IOException("Cannot read \"${source.name}\".")
-                    input.use { stream ->
+                    val (copiedBytes, expectedHash) = input.use { stream ->
                         StorageSafetyHelpers.openSafOutputStreamSafe(context.contentResolver, created.uri).use { handle ->
-                            BufferedOutputStream(handle.outputStream, TransferVerifier.STREAM_BUFFER_BYTES).use { bos ->
-                                var total = 0L
-                                while (true) {
-                                    val n = stream.read(buf)
-                                    if (n <= 0) break
-                                    bos.write(buf, 0, n)
-                                    total += n
-                                    onBytes(total)
-                                }
-                                bos.flush()
-                            }
+                            val bos = BufferedOutputStream(handle.outputStream, TransferVerifier.STREAM_BUFFER_BYTES)
+                            val result = TransferVerifier.copyAndHashSha256(stream, bos, onBytes)
+                            bos.flush()
                             handle.syncAndFlush()
+                            result
                         }
+                    }
+                    if (source.sizeBytes >= 0L && copiedBytes != source.sizeBytes) {
+                        throw IOException("SAF copy size mismatch for ${source.name}: expected ${source.sizeBytes}, copied $copiedBytes.")
+                    }
+                    val readBack = context.contentResolver.openInputStream(created.uri)
+                        ?: throw IOException("Cannot verify the copied SAF document.")
+                    val actualHash = readBack.use { TransferVerifier.sha256Hex(it) }
+                    val reportedLength = created.length()
+                    if (!actualHash.equals(expectedHash, ignoreCase = true) ||
+                        (reportedLength > 0L && reportedLength != copiedBytes)
+                    ) {
+                        throw IOException("SAF destination verification failed for ${created.name ?: uniqueName}.")
                     }
                     created.name ?: uniqueName
                 } catch (t: Throwable) {
-                    runCatching { created.delete() }
+                    val removed = runCatching { created.delete() }.getOrDefault(false)
+                    if (!removed) {
+                        throw IOException(
+                            "Transfer failed and the partial SAF item could not be deleted: ${created.name ?: uniqueName}.",
+                            t
+                        )
+                    }
                     throw t
                 }
             }

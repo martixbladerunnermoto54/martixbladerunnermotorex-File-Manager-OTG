@@ -9,6 +9,7 @@ import androidx.core.net.toUri
 import com.example.data.FileCategory
 import com.example.data.FileFormatting
 import com.example.data.FileItem
+import com.example.data.transfer.TransferVerifier
 import com.example.data.usb.NtfsMountMode
 import com.example.data.usb.UserspaceFileSystem
 import com.example.data.usb.UserspaceFsType
@@ -17,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.IOException
 import java.io.InputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 data class ParsedUsbUri(
@@ -69,7 +72,7 @@ class UsbBlockStorageEngine(private val context: Context) {
             freeBytes = info.freeBytes,
             isReadOnly = info.isReadOnly,
             isDirtyVolume = info.ntfsMountMode == NtfsMountMode.READ_ONLY_DIRTY_FALLBACK,
-            canUnlockNtfsOverride = info.ntfsMountMode == NtfsMountMode.READ_ONLY_DIRTY_FALLBACK,
+            canUnlockNtfsOverride = info.canForceMountWritable,
             ntfsMountMode = info.ntfsMountMode,
             rootUri = buildUsbUri(deviceId, partitionIndex, "/")
         )
@@ -126,12 +129,57 @@ class UsbBlockStorageEngine(private val context: Context) {
         inputStream: InputStream,
         expectedSizeBytes: Long = -1L,
         onBytesWritten: (Long) -> Unit = {}
-    ) {
+    ): String {
         val parsed = parseUsbUri(parentDirUri) ?: throw IOException("Invalid USB URI")
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"]
             ?: throw IOException("USB drive is no longer mounted.")
-        fs.writeFile(parsed.path, fileName, inputStream, expectedSizeBytes, onBytesWritten)
-        fs.sync()
+
+        return synchronized(fs) {
+            val uniqueName = uniqueUsbName(fs, parsed.path, fileName)
+            val targetPath = if (parsed.path == "/") "/$uniqueName" else "${parsed.path.trimEnd('/')}/$uniqueName"
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val digestInput = DigestInputStream(inputStream, digest)
+                val written = fs.writeFile(parsed.path, uniqueName, digestInput, expectedSizeBytes, onBytesWritten)
+                if (expectedSizeBytes >= 0L && written.sizeBytes != expectedSizeBytes) {
+                    throw IOException("USB write size mismatch: expected $expectedSizeBytes, wrote ${written.sizeBytes}.")
+                }
+                if (!fs.sync()) throw IOException("USB drive did not confirm a cache flush after writing.")
+                val expectedHash = digest.digest().joinToString("") { "%02x".format(it) }
+                val actualHash = fs.openInputStream(written.path).use { TransferVerifier.sha256Hex(it) }
+                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                    throw IOException("USB write SHA-256 verification failed for $uniqueName.")
+                }
+                uniqueName
+            } catch (error: Throwable) {
+                val cleanup = runCatching {
+                    if (fs.stat(targetPath) != null) {
+                        if (!fs.delete(targetPath)) throw IOException("Could not remove incomplete USB output.")
+                        if (!fs.sync()) throw IOException("Could not flush USB cleanup.")
+                    }
+                }
+                cleanup.exceptionOrNull()?.let {
+                    error.addSuppressed(IOException("A partial USB file may remain at $targetPath.", it))
+                }
+                throw error
+            }
+        }
+    }
+
+    private fun uniqueUsbName(fs: UserspaceFileSystem, parentPath: String, requestedName: String): String {
+        val safeName = FileFormatting.sanitizeName(requestedName)
+        fun fullPath(name: String): String =
+            if (parentPath == "/") "/$name" else "${parentPath.trimEnd('/')}/$name"
+        if (fs.stat(fullPath(safeName)) == null) return safeName
+
+        val dot = safeName.lastIndexOf('.').takeIf { it > 0 }
+        val stem = if (dot == null) safeName else safeName.substring(0, dot)
+        val extension = if (dot == null) "" else safeName.substring(dot)
+        for (index in 1..999) {
+            val candidate = "$stem ($index)$extension"
+            if (fs.stat(fullPath(candidate)) == null) return candidate
+        }
+        throw IOException("Could not find a unique USB destination name for $safeName.")
     }
 
     fun createDirectory(parentDirUri: Uri, name: String) {
@@ -139,23 +187,21 @@ class UsbBlockStorageEngine(private val context: Context) {
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"]
             ?: throw IOException("USB drive is no longer mounted.")
         fs.createDirectory(parsed.path, name)
-        fs.sync()
+        if (!fs.sync()) throw IOException("USB drive did not confirm a cache flush after creating the folder.")
     }
 
     fun rename(itemUri: Uri, newName: String): Boolean {
         val parsed = parseUsbUri(itemUri) ?: return false
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"] ?: return false
         val ok = fs.rename(parsed.path, newName)
-        if (ok) fs.sync()
-        return ok
+        return if (ok) fs.sync() else false
     }
 
     fun delete(itemUri: Uri): Boolean {
         val parsed = parseUsbUri(itemUri) ?: return false
         val fs = mountedSystems["${parsed.deviceId}:${parsed.partitionIndex}"] ?: return false
         val ok = fs.delete(parsed.path)
-        if (ok) fs.sync()
-        return ok
+        return if (ok) fs.sync() else false
     }
 
     companion object {

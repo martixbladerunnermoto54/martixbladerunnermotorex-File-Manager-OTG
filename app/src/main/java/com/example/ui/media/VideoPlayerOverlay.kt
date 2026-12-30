@@ -67,6 +67,7 @@ import com.example.data.media.VideoRepeatMode
 import com.example.data.media.VideoViewportMath
 import kotlinx.coroutines.delay
 
+@androidx.media3.common.util.UnstableApi
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VideoPlayerOverlay(

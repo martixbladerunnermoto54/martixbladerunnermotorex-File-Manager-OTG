@@ -400,7 +400,8 @@ class WriteRouteResolver(
                 targetKind = StorageTargetKind.REMOVABLE_SD_OR_USB_OS,
                 originalUri = originalUri,
                 primaryAction = WriteRecoveryAction.REQUEST_SAF_FOLDER,
-                secondaryAction = if (hasPhysicalUsbAttached || usbPartitions.isNotEmpty()) {
+                // Do not offer the USB bridge unless a writable userspace partition is actually mounted.
+                secondaryAction = if (writableUsb.isNotEmpty()) {
                     WriteRecoveryAction.USE_USB_OTG_BRIDGE
                 } else {
                     WriteRecoveryAction.NONE
@@ -441,7 +442,7 @@ class WriteRouteResolver(
             }
             val reason = when (partition.ntfsMountMode) {
                 NtfsMountMode.READ_ONLY_DIRTY_FALLBACK ->
-                    "Mounted Read-Only to protect data because this NTFS drive was not safely ejected or has Windows Fast Startup enabled. Run chkdsk on Windows or tap Unlock NTFS R/W Override."
+                    "Mounted Read-Only to protect data because the NTFS volume is dirty, hibernated, or has an unclean journal. Run chkdsk on Windows and safely eject it; this app does not bypass journal replay."
                 NtfsMountMode.READ_ONLY_USER_LOCKED ->
                     "Force Read-Only lock is currently enabled for this NTFS drive. Toggle Force Read-Only off in the drive menu to write."
                 NtfsMountMode.READ_ONLY_HARDWARE ->
