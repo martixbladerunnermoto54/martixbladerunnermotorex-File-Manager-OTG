@@ -53,22 +53,74 @@ interface RawBlockSession : AutoCloseable {
     val sectorSizeBytes: Int
     val totalSectors: Long
     val isReadOnly: Boolean
+
+    /** Returns the number of bytes transferred; callers must reject short I/O. */
     fun readSectors(lba: Long, sectorCount: Int, destination: ByteArray): Int
+
+    /** Returns the number of bytes transferred; callers must reject short I/O. */
     fun writeSectors(lba: Long, sectorCount: Int, source: ByteArray): Int
+
     fun syncCache(): Boolean
 }
 
+/**
+ * Bounds-checked view over one partition. Every low-level operation is required to complete
+ * exactly one sector; short USB transfers must fail instead of being treated as valid metadata.
+ */
 class PartitionBlockSlice(
     private val session: RawBlockSession,
     private val partition: UsbPartitionDescriptor
 ) {
-    val sectorSizeBytes: Int get() = session.sectorSizeBytes
-    val totalSectors: Long get() = partition.sectorCount
-    val totalBytes: Long get() = partition.sectorCount * session.sectorSizeBytes.toLong()
+    val sectorSizeBytes: Int = session.sectorSizeBytes
+    val totalSectors: Long = partition.sectorCount
+    val totalBytes: Long
     val isReadOnly: Boolean get() = session.isReadOnly
 
+    init {
+        if (sectorSizeBytes <= 0) throw IOException("Invalid USB sector size: $sectorSizeBytes.")
+        if (partition.startLba < 0L || partition.sectorCount <= 0L) {
+            throw IOException("Invalid USB partition bounds.")
+        }
+        val endLba = try {
+            Math.addExact(partition.startLba, partition.sectorCount)
+        } catch (error: ArithmeticException) {
+            throw IOException("USB partition LBA range overflow.", error)
+        }
+        if (endLba > session.totalSectors) {
+            throw IOException("USB partition extends beyond the block device.")
+        }
+        totalBytes = try {
+            Math.multiplyExact(partition.sectorCount, sectorSizeBytes.toLong())
+        } catch (error: ArithmeticException) {
+            throw IOException("USB partition byte size overflow.", error)
+        }
+    }
+
+    private fun validateRange(offsetBytes: Long, length: Int) {
+        if (offsetBytes < 0L || length < 0 || offsetBytes > totalBytes ||
+            length.toLong() > totalBytes - offsetBytes
+        ) {
+            throw IOException("Block I/O range is outside the selected partition.")
+        }
+    }
+
+    private fun readSector(lba: Long, destination: ByteArray) {
+        val transferred = session.readSectors(lba, 1, destination)
+        if (transferred != sectorSizeBytes) {
+            throw IOException("Short USB read: expected $sectorSizeBytes bytes, received $transferred.")
+        }
+    }
+
+    private fun writeSector(lba: Long, source: ByteArray) {
+        val transferred = session.writeSectors(lba, 1, source)
+        if (transferred != sectorSizeBytes) {
+            throw IOException("Short USB write: expected $sectorSizeBytes bytes, received $transferred.")
+        }
+    }
+
     fun readBytes(offsetBytes: Long, length: Int): ByteArray {
-        if (length <= 0) return ByteArray(0)
+        validateRange(offsetBytes, length)
+        if (length == 0) return ByteArray(0)
         val out = ByteArray(length)
         var copied = 0
         val sectorBuf = ByteArray(sectorSizeBytes)
@@ -76,7 +128,7 @@ class PartitionBlockSlice(
             val absPos = offsetBytes + copied
             val relSector = absPos / sectorSizeBytes
             val inSector = (absPos % sectorSizeBytes).toInt()
-            session.readSectors(partition.startLba + relSector, 1, sectorBuf)
+            readSector(partition.startLba + relSector, sectorBuf)
             val take = min(sectorSizeBytes - inSector, length - copied)
             System.arraycopy(sectorBuf, inSector, out, copied, take)
             copied += take
@@ -85,8 +137,10 @@ class PartitionBlockSlice(
     }
 
     fun writeBytes(offsetBytes: Long, data: ByteArray, length: Int = data.size) {
+        validateRange(offsetBytes, length)
+        if (length > data.size) throw IOException("Write length exceeds source buffer.")
         if (isReadOnly) throw IOException("Block slice is Read-Only.")
-        if (length <= 0) return
+        if (length == 0) return
         var written = 0
         val sectorBuf = ByteArray(sectorSizeBytes)
         while (written < length) {
@@ -94,11 +148,11 @@ class PartitionBlockSlice(
             val relSector = absPos / sectorSizeBytes
             val inSector = (absPos % sectorSizeBytes).toInt()
             val take = min(sectorSizeBytes - inSector, length - written)
-            if (take < sectorSizeBytes) {
-                session.readSectors(partition.startLba + relSector, 1, sectorBuf)
+            if (inSector != 0 || take < sectorSizeBytes) {
+                readSector(partition.startLba + relSector, sectorBuf)
             }
             System.arraycopy(data, written, sectorBuf, inSector, take)
-            session.writeSectors(partition.startLba + relSector, 1, sectorBuf)
+            writeSector(partition.startLba + relSector, sectorBuf)
             written += take
         }
     }
