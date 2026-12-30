@@ -92,4 +92,49 @@ class DownloadManagerEngineTest {
             server.stop(0)
         }
     }
+    @Test
+    fun resumedResponseWithUnknownTotalIsRejectedWithoutAppending() {
+        val target = java.io.File(temp.root, "unknown-total.bin")
+        val partial = java.io.File(target.parentFile, target.name + ".part")
+        partial.writeText("abc")
+        val (server, url) = serve(206, "def", "bytes 3-5/*")
+        try {
+            val result = runDownload(url, target)
+            assertTrue(result.isFailure)
+            assertEquals("abc", partial.readText())
+            assertFalse(target.exists())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun resumedResponseMustCoverTheEntireRemainingRange() {
+        val target = java.io.File(temp.root, "short-range.bin")
+        val partial = java.io.File(target.parentFile, target.name + ".part")
+        partial.writeText("abc")
+        val (server, url) = serve(206, "def", "bytes 3-5/10")
+        try {
+            val result = runDownload(url, target)
+            assertTrue(result.isFailure)
+            assertEquals("abc", partial.readText())
+            assertFalse(target.exists())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun existingDownloadDestinationIsNeverOverwritten() {
+        val target = java.io.File(temp.root, "existing.bin").apply { writeText("keep-existing") }
+        val (server, url) = serve(200, "replacement")
+        try {
+            val result = runDownload(url, target)
+            assertTrue(result.isFailure)
+            assertEquals("keep-existing", target.readText())
+        } finally {
+            server.stop(0)
+        }
+    }
+
 }
