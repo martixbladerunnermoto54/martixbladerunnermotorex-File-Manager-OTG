@@ -217,10 +217,7 @@ class UniversalStorageRouter(
                         finalFile.delete()
                         throw IOException("Final destination verification failed for ${finalFile.name}.")
                     }
-                    if (temp.exists() && !temp.delete()) {
-                        // The verified destination is safe; a leftover hidden temp is reported for cleanup.
-                        throw IOException("Copy succeeded but temporary-file cleanup failed: ${temp.name}")
-                    }
+                    if (temp.exists()) temp.delete() // Best-effort cleanup after destination verification.
                     outputVerified = true
                     finalFile.name
                 } catch (t: Throwable) {
