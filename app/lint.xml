@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Template dependency versions are pinned as a verified offline-compatible toolchain set -->
+    <issue id="GradleDependency" severity="ignore" />
+    <!-- Legacy API 24-25 mipmap fallbacks; API 26+ devices use adaptive mipmap-anydpi-v26 icons -->
+    <issue id="IconLauncherShape" severity="ignore" />
+</lint>
