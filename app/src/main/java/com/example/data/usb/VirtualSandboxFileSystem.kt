@@ -5,182 +5,218 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 
+/**
+ * In-memory preview filesystem used ONLY when the user explicitly enables
+ * "Virtual OTG Sandbox (Preview Mode)" to inspect NTFS, exFAT, and FAT32 pen-drive cards,
+ * free/used space bars, compatibility summaries, and >4 GiB FAT32 warnings inside an emulator.
+ */
 class VirtualSandboxFileSystem(
     volumeInfo: UserspaceVolumeInfo,
-    initialFiles: Map<String, ByteArray> = emptyMap()
+    initialFiles: Map<String, Pair<ByteArray, Long>>
 ) : UserspaceFileSystem {
 
-    private var info: UserspaceVolumeInfo = volumeInfo
+    private val initialVolumeInfo: UserspaceVolumeInfo = volumeInfo
 
-    private class Node(
-        var name: String,
+    @Volatile
+    private var userReadOnlyLocked: Boolean = initialVolumeInfo.ntfsMountMode == NtfsMountMode.READ_ONLY_USER_LOCKED
+
+    override val volumeInfo: UserspaceVolumeInfo
+        get() {
+            if (initialVolumeInfo.fsType != UserspaceFsType.NTFS) return initialVolumeInfo
+            val mode = when {
+                initialVolumeInfo.isReadOnly -> initialVolumeInfo.ntfsMountMode ?: NtfsMountMode.READ_ONLY_DIRTY_FALLBACK
+                userReadOnlyLocked -> NtfsMountMode.READ_ONLY_USER_LOCKED
+                else -> NtfsMountMode.READ_WRITE
+            }
+            return initialVolumeInfo.copy(
+                isReadOnly = initialVolumeInfo.isReadOnly || userReadOnlyLocked,
+                ntfsMountMode = mode
+            )
+        }
+
+    @Synchronized
+    fun setUserReadOnlyLock(locked: Boolean): Boolean {
+        if (initialVolumeInfo.fsType != UserspaceFsType.NTFS) return false
+        if (initialVolumeInfo.isReadOnly && !locked) return false
+        userReadOnlyLocked = locked
+        return true
+    }
+
+    private data class VirtualNode(
+        val path: String,
         val isDirectory: Boolean,
-        var data: ByteArray = ByteArray(0),
-        var modifiedMs: Long = System.currentTimeMillis(),
-        val children: LinkedHashMap<String, Node> = LinkedHashMap()
+        val bytes: ByteArray,
+        val reportedSize: Long,
+        val lastModifiedMs: Long
     )
 
-    private val root = Node("/", isDirectory = true)
-    private var userLocked = info.ntfsMountMode == NtfsMountMode.READ_ONLY_USER_LOCKED
+    private val nodes = LinkedHashMap<String, VirtualNode>()
 
     init {
-        initialFiles.forEach { (rawPath, bytes) ->
-            val parts = normalize(rawPath).trim('/').split('/').filter { it.isNotEmpty() }
-            if (parts.isNotEmpty()) {
-                var cur = root
-                for (i in 0 until parts.size - 1) {
-                    cur = cur.children.getOrPut(parts[i]) { Node(parts[i], true) }
-                }
-                val fileName = parts.last()
-                cur.children[fileName] = Node(fileName, false, bytes.copyOf())
+        val now = System.currentTimeMillis()
+        nodes["/"] = VirtualNode("/", true, ByteArray(0), 0L, now)
+        for ((rawPath, payload) in initialFiles) {
+            val norm = normalizePath(rawPath)
+            ensureParentDirs(norm, now)
+            nodes[norm] = VirtualNode(norm, false, payload.first, payload.second, now)
+        }
+    }
+
+    private fun ensureParentDirs(path: String, now: Long) {
+        val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
+        var acc = ""
+        for (i in 0 until parts.size - 1) {
+            acc += "/${parts[i]}"
+            if (acc !in nodes) {
+                nodes[acc] = VirtualNode(acc, true, ByteArray(0), 0L, now)
             }
         }
     }
 
-    override val volumeInfo: UserspaceVolumeInfo
-        get() = info
-
-    override fun setUserReadOnlyLock(locked: Boolean): Boolean {
-        userLocked = locked
-        info = if (locked) {
-            info.copy(
-                isReadOnly = true,
-                ntfsMountMode = if (info.fsType == UserspaceFsType.NTFS) NtfsMountMode.READ_ONLY_USER_LOCKED else info.ntfsMountMode
-            )
-        } else {
-            info.copy(
-                isReadOnly = false,
-                ntfsMountMode = if (info.fsType == UserspaceFsType.NTFS) NtfsMountMode.READ_WRITE else info.ntfsMountMode
-            )
-        }
-        return true
-    }
-
-    override fun listDirectory(path: String): List<UserspaceEntry> {
-        val dir = resolve(path) ?: throw IOException("Directory not found: $path")
-        if (!dir.isDirectory) throw IOException("Not a directory: $path")
-        val base = normalize(path).trimEnd('/')
-        return dir.children.values.map { child ->
-            UserspaceEntry(
-                path = if (base.isEmpty()) "/${child.name}" else "$base/${child.name}",
-                name = child.name,
-                isDirectory = child.isDirectory,
-                sizeBytes = if (child.isDirectory) 0L else child.data.size.toLong(),
-                lastModifiedMs = child.modifiedMs
+    @Synchronized
+    override fun listDirectory(path: String): List<UserspaceFsEntry> {
+        val norm = normalizePath(path)
+        return nodes.values.filter { node ->
+            node.path != "/" && parentPathOf(node.path) == norm
+        }.map { node ->
+            UserspaceFsEntry(
+                path = node.path,
+                name = node.path.substringAfterLast('/'),
+                isDirectory = node.isDirectory,
+                sizeBytes = if (node.isDirectory) 0L else node.reportedSize,
+                lastModifiedMs = node.lastModifiedMs,
+                isReadOnly = volumeInfo.isReadOnly
             )
         }
     }
 
-    override fun stat(path: String): UserspaceEntry? {
-        val norm = normalize(path)
-        val node = resolve(norm) ?: return null
-        return UserspaceEntry(
-            path = norm,
-            name = node.name,
+    @Synchronized
+    override fun stat(path: String): UserspaceFsEntry? {
+        val norm = normalizePath(path)
+        val node = nodes[norm] ?: return null
+        return UserspaceFsEntry(
+            path = node.path,
+            name = if (norm == "/") volumeInfo.volumeLabel else norm.substringAfterLast('/'),
             isDirectory = node.isDirectory,
-            sizeBytes = if (node.isDirectory) 0L else node.data.size.toLong(),
-            lastModifiedMs = node.modifiedMs
+            sizeBytes = if (node.isDirectory) 0L else node.reportedSize,
+            lastModifiedMs = node.lastModifiedMs,
+            isReadOnly = volumeInfo.isReadOnly
         )
     }
 
+    @Synchronized
     override fun openInputStream(path: String): InputStream {
-        val node = resolve(path) ?: throw IOException("File not found: $path")
-        if (node.isDirectory) throw IOException("Cannot open directory: $path")
-        return ByteArrayInputStream(node.data)
+        val norm = normalizePath(path)
+        val node = nodes[norm] ?: throw IOException("Virtual sandbox file not found: $norm")
+        if (node.isDirectory) throw IOException("Cannot stream directory: $norm")
+        return ByteArrayInputStream(node.bytes)
     }
 
-    override fun createDirectory(parentPath: String, name: String): UserspaceEntry {
-        ensureWritable()
-        val parent = resolve(parentPath) ?: throw IOException("Parent not found: $parentPath")
-        if (!parent.isDirectory) throw IOException("Parent is not directory: $parentPath")
-        val existing = parent.children[name]
-        if (existing != null) throw IOException("Already exists: $name")
-        val child = Node(name, true)
-        parent.children[name] = child
-        val normParent = normalize(parentPath).trimEnd('/')
-        val path = if (normParent.isEmpty()) "/$name" else "$normParent/$name"
-        return UserspaceEntry(path, name, true, 0L, child.modifiedMs)
+    @Synchronized
+    override fun createDirectory(parentPath: String, name: String): UserspaceFsEntry {
+        if (volumeInfo.isReadOnly) {
+            throw UnsupportedOperationException("${volumeInfo.fsType.label} Sandbox drive is Safe Read-Only.")
+        }
+        val target = joinPath(normalizePath(parentPath), name.trim())
+        val now = System.currentTimeMillis()
+        nodes[target] = VirtualNode(target, true, ByteArray(0), 0L, now)
+        return UserspaceFsEntry(target, name.trim(), true, 0L, now, false)
     }
 
+    @Synchronized
     override fun writeFile(
         parentPath: String,
         name: String,
         inputStream: InputStream,
         expectedSizeBytes: Long,
         onBytesWritten: (Long) -> Unit
-    ): UserspaceEntry {
-        ensureWritable()
-        val parent = resolve(parentPath) ?: throw IOException("Parent not found: $parentPath")
-        val baos = ByteArrayOutputStream()
-        inputStream.copyTo(baos)
-        val bytes = baos.toByteArray()
-        onBytesWritten(bytes.size.toLong())
-        val node = Node(name, false, bytes)
-        parent.children[name] = node
-        val normParent = normalize(parentPath).trimEnd('/')
-        val path = if (normParent.isEmpty()) "/$name" else "$normParent/$name"
-        return UserspaceEntry(path, name, false, bytes.size.toLong(), node.modifiedMs)
+    ): UserspaceFsEntry {
+        if (volumeInfo.isReadOnly) {
+            throw UnsupportedOperationException("${volumeInfo.fsType.label} Sandbox drive is Safe Read-Only.")
+        }
+        val limit = volumeInfo.maxSingleFileBytes
+        if (limit != null && expectedSizeBytes > limit) {
+            throw IOException("File exceeds FAT32 maximum single-file size (4 GiB - 1 byte). Use Split/Join.")
+        }
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(65_536)
+        var totalRead = 0L
+        val maxRamRetainBytes = 8 * 1024 * 1024
+        while (true) {
+            val n = inputStream.read(buf)
+            if (n <= 0) break
+            totalRead += n
+            if (limit != null && totalRead > limit) {
+                throw IOException("File exceeds FAT32 maximum single-file size (4 GiB - 1 byte). Use Split/Join.")
+            }
+            val remainingRam = maxRamRetainBytes - out.size()
+            if (remainingRam > 0) {
+                out.write(buf, 0, minOf(n, remainingRam))
+            }
+            onBytesWritten(totalRead)
+        }
+        val target = joinPath(normalizePath(parentPath), name.trim())
+        val now = System.currentTimeMillis()
+        nodes[target] = VirtualNode(target, false, out.toByteArray(), totalRead, now)
+        return UserspaceFsEntry(target, name.trim(), false, totalRead, now, false)
     }
 
+    @Synchronized
     override fun rename(path: String, newName: String): Boolean {
-        ensureWritable()
-        val (parent, oldName) = resolveParent(path) ?: return false
-        val node = parent.children.remove(oldName) ?: return false
-        node.name = newName
-        parent.children[newName] = node
+        if (volumeInfo.isReadOnly) throw UnsupportedOperationException("Sandbox drive is Read-Only.")
+        val norm = normalizePath(path)
+        val node = nodes.remove(norm) ?: return false
+        val newPath = joinPath(parentPathOf(norm), newName.trim())
+        nodes[newPath] = node.copy(path = newPath)
+        if (node.isDirectory) {
+            val oldPrefix = "$norm/"
+            val descendants = nodes.keys.filter { it.startsWith(oldPrefix) }.toList()
+            for (childPath in descendants) {
+                val child = nodes.remove(childPath) ?: continue
+                val updatedPath = "$newPath/${childPath.removePrefix(oldPrefix)}"
+                nodes[updatedPath] = child.copy(path = updatedPath)
+            }
+        }
         return true
     }
 
-    override fun move(sourcePath: String, destParentPath: String, destName: String): Boolean {
-        ensureWritable()
-        val (srcParent, srcName) = resolveParent(sourcePath) ?: return false
-        val dstParent = resolve(destParentPath) ?: return false
-        if (!dstParent.isDirectory) return false
-        val node = srcParent.children.remove(srcName) ?: return false
-        node.name = destName
-        dstParent.children[destName] = node
+    @Synchronized
+    override fun move(sourcePath: String, destParentPath: String, newName: String): Boolean {
+        if (volumeInfo.isReadOnly) throw UnsupportedOperationException("Sandbox drive is Read-Only.")
+        val normSrc = normalizePath(sourcePath)
+        val normDstParent = normalizePath(destParentPath)
+        val node = nodes[normSrc] ?: return false
+        val newPath = joinPath(normDstParent, newName.trim())
+        if (newPath == normSrc) return true
+        if (node.isDirectory && newPath.startsWith("$normSrc/")) {
+            throw IOException("Cannot move folder into itself.")
+        }
+        nodes.remove(normSrc)
+        nodes[newPath] = node.copy(path = newPath)
+        if (node.isDirectory) {
+            val oldPrefix = "$normSrc/"
+            val descendants = nodes.keys.filter { it.startsWith(oldPrefix) }.toList()
+            for (childPath in descendants) {
+                val child = nodes.remove(childPath) ?: continue
+                val updatedPath = "$newPath/${childPath.removePrefix(oldPrefix)}"
+                nodes[updatedPath] = child.copy(path = updatedPath)
+            }
+        }
         return true
     }
 
+    @Synchronized
     override fun delete(path: String): Boolean {
-        ensureWritable()
-        val (parent, name) = resolveParent(path) ?: return false
-        return parent.children.remove(name) != null
-    }
-
-    override fun sync(): Boolean = true
-
-    private fun ensureWritable() {
-        if (info.isReadOnly || userLocked) {
-            throw UnsupportedOperationException("Volume ${info.volumeLabel} is mounted Read-Only.")
+        if (volumeInfo.isReadOnly) throw UnsupportedOperationException("Sandbox drive is Read-Only.")
+        val norm = normalizePath(path)
+        val removed = nodes.remove(norm) ?: return false
+        if (removed.isDirectory) {
+            val prefix = "$norm/"
+            val descendants = nodes.keys.filter { it.startsWith(prefix) }.toList()
+            for (childPath in descendants) {
+                nodes.remove(childPath)
+            }
         }
-    }
-
-    private fun resolve(path: String): Node? {
-        val norm = normalize(path)
-        if (norm == "/") return root
-        val parts = norm.trim('/').split('/').filter { it.isNotEmpty() }
-        var cur: Node = root
-        for (p in parts) {
-            cur = cur.children[p] ?: return null
-        }
-        return cur
-    }
-
-    private fun resolveParent(path: String): Pair<Node, String>? {
-        val norm = normalize(path)
-        if (norm == "/") return null
-        val parts = norm.trim('/').split('/').filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return null
-        val parentParts = parts.dropLast(1)
-        val parentPath = if (parentParts.isEmpty()) "/" else "/" + parentParts.joinToString("/")
-        val parent = resolve(parentPath) ?: return null
-        return parent to parts.last()
-    }
-
-    private fun normalize(path: String): String {
-        val trimmed = path.trim().replace('\\', '/')
-        if (trimmed.isEmpty() || trimmed == "/") return "/"
-        return "/" + trimmed.split('/').filter { it.isNotEmpty() }.joinToString("/")
+        return true
     }
 }

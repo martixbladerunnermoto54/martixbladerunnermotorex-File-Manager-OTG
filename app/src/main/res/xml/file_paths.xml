@@ -1,7 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="shared_cache" path="/" />
-    <files-path name="shared_files" path="/" />
-    <external-path name="external_storage" path="." />
-    <external-files-path name="external_app_files" path="/" />
+    <!-- Primary external storage (Environment.getExternalStorageDirectory()) -->
+    <external-path
+        name="external_storage"
+        path="." />
+    <!-- Mounted removable volumes under /storage/ (SD cards, OS-mounted USB OTG) -->
+    <root-path
+        name="mounted_storage"
+        path="storage/" />
+    <!-- App cache and internal/external private files for safe temporary viewer/export handoffs -->
+    <cache-path
+        name="app_cache"
+        path="." />
+    <files-path
+        name="app_files"
+        path="." />
+    <external-cache-path
+        name="external_cache"
+        path="." />
 </paths>

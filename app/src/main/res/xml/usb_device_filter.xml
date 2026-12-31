@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- USB Mass Storage Class (Class 8 = USB_CLASS_MASS_STORAGE) -->
+    <usb-device class="8" />
+    <!-- USB Hubs (Class 9 = USB_CLASS_HUB) for multi-drive OTG hub awareness -->
+    <usb-device class="9" />
+    <!-- Still Image / PTP / MTP Cameras & Phones (Class 6) -->
+    <usb-device class="6" />
+</resources>

@@ -136,7 +136,7 @@ class NtfsUserspaceFileSystem private constructor(
      * - Dirty/hibernated volumes stay locked until explicitly overridden via [enableDirtyOverrideReadWrite].
      */
     @Synchronized
-    override fun setUserReadOnlyLock(locked: Boolean): Boolean {
+    fun setUserReadOnlyLock(locked: Boolean): Boolean {
         if (!locked && !initialSafetyReport.isCleanForWrite && !dirtyOverrideUnlocked) {
             return false
         }
@@ -500,12 +500,12 @@ class NtfsUserspaceFileSystem private constructor(
     }
 
     @Synchronized
-    override fun move(sourcePath: String, destParentPath: String, destName: String): Boolean {
+    override fun move(sourcePath: String, destParentPath: String, newName: String): Boolean {
         ensureWritable("moving/renaming items")
         val normSrc = normalizePath(sourcePath)
         val normDestParent = normalizePath(destParentPath)
         if (normSrc == "/") throw IOException("Cannot rename or move the NTFS root directory.")
-        val cleanNewName = validateEntryName(destName)
+        val cleanNewName = validateEntryName(newName)
 
         val srcRecNum = resolveRecordNumber(normSrc)
             ?: throw IOException("NTFS item not found: $normSrc")
