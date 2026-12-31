@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.OutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -105,7 +106,7 @@ class AppManagerEngine(private val context: Context) {
                 )
             }
 
-            results.sortedBy { it.appName.lowercase() }
+            results.sortedBy { it.appName.lowercase(Locale.US) }
         }
 
     /**
@@ -143,8 +144,19 @@ class AppManagerEngine(private val context: Context) {
                             val entryName = f.name.ifBlank { "split_$idx.apk" }
                             entryName to f
                         }
-                    for ((entryName, apkFile) in allFiles) {
+                    val usedEntries = HashSet<String>()
+                    for ((rawEntryName, apkFile) in allFiles) {
                         if (!apkFile.exists() || !apkFile.canRead()) continue
+                        var entryName = rawEntryName
+                        if (!usedEntries.add(entryName)) {
+                            val stem = rawEntryName.substringBeforeLast('.', rawEntryName)
+                            val ext = if (rawEntryName.contains('.')) ".${rawEntryName.substringAfterLast('.')}" else ""
+                            var dup = 1
+                            while (!usedEntries.add("${stem}_$dup$ext")) {
+                                dup++
+                            }
+                            entryName = "${stem}_$dup$ext"
+                        }
                         zos.putNextEntry(ZipEntry(entryName))
                         FileInputStream(apkFile).use { input ->
                             while (true) {

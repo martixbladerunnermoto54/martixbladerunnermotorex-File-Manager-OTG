@@ -81,14 +81,14 @@ object HexDumpFormatter {
             for (i in offset until offset + rowLen) {
                 if (i < end) {
                     val b = bytes[i].toInt() and 0xFF
-                    hexPart.append("%02X ".format(b))
+                    hexPart.append(String.format(java.util.Locale.US, "%02X ", b))
                     asciiPart.append(if (b in 32..126) b.toChar() else '.')
                 } else {
                     hexPart.append("   ")
                     asciiPart.append(' ')
                 }
             }
-            rows.add("%08X: %s| %s".format(offset, hexPart.toString(), asciiPart.toString()))
+            rows.add(String.format(java.util.Locale.US, "%08X: %s| %s", offset, hexPart.toString(), asciiPart.toString()))
             offset += rowLen
         }
         if (bytes.size > limit) {
@@ -124,7 +124,7 @@ fun ProTextAndCsvEditorOverlay(
     onReloadWithEncoding: (TextEncoding) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val ext = state.item.extension.lowercase()
+    val ext = state.item.extension.lowercase(java.util.Locale.US)
     val isCsvLike = ext == "csv" || ext == "tsv"
     val isMarkdownLike = ext == "md" || ext == "markdown"
 
@@ -462,22 +462,15 @@ fun ProTextAndCsvEditorOverlay(
                 }
 
                 viewMode == TextEditorViewMode.MARKDOWN_PREVIEW -> {
-                    val lines = remember(editedText) { editedText.lines() }
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("pro_editor_markdown_list"),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    val blocks = remember(editedText) {
                         var inCodeBlock = false
-                        val blocks = mutableListOf<Pair<String, String>>()
+                        val parsed = mutableListOf<Pair<String, String>>()
                         val codeAcc = StringBuilder()
-                        lines.forEach { line ->
+                        editedText.lines().forEach { line ->
                             val trimmed = line.trim()
                             if (trimmed.startsWith("```")) {
                                 if (inCodeBlock) {
-                                    blocks.add("code" to codeAcc.toString().trimEnd())
+                                    parsed.add("code" to codeAcc.toString().trimEnd())
                                     codeAcc.setLength(0)
                                     inCodeBlock = false
                                 } else {
@@ -486,12 +479,21 @@ fun ProTextAndCsvEditorOverlay(
                             } else if (inCodeBlock) {
                                 codeAcc.appendLine(line)
                             } else if (trimmed.isNotEmpty()) {
-                                blocks.add("line" to line)
+                                parsed.add("line" to line)
                             }
                         }
                         if (codeAcc.isNotEmpty()) {
-                            blocks.add("code" to codeAcc.toString().trimEnd())
+                            parsed.add("code" to codeAcc.toString().trimEnd())
                         }
+                        parsed
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("pro_editor_markdown_list"),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         itemsIndexed(blocks, key = { idx, _ -> "md_$idx" }) { _, (kind, content) ->
                             if (kind == "code") {
                                 Surface(

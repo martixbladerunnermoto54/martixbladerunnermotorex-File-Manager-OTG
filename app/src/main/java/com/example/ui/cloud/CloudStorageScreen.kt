@@ -272,7 +272,7 @@ fun CloudStorageScreen(
 }
 
 private fun rememberProviderLabel(uriString: String): String {
-    val lower = uriString.lowercase()
+    val lower = uriString.lowercase(java.util.Locale.US)
     return when {
         "google" in lower && "drive" in lower -> "Google Drive"
         "onedrive" in lower || "skydrive" in lower -> "OneDrive"

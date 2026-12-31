@@ -127,7 +127,7 @@ object StartupPreferencesCodec {
     fun isAdvancedFlag(mode: AppMode): Boolean =
         mode == AppMode.ADVANCED
 
-    fun appearanceFromKey(raw: String?): AppearanceMode = when (raw?.trim()?.lowercase()) {
+    fun appearanceFromKey(raw: String?): AppearanceMode = when (raw?.trim()?.lowercase(java.util.Locale.US)) {
         THEME_LIGHT -> AppearanceMode.LIGHT
         THEME_DARK -> AppearanceMode.DARK
         else -> AppearanceMode.SYSTEM

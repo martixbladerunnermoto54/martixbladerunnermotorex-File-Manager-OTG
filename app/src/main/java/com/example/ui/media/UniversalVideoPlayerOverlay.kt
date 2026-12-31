@@ -181,6 +181,7 @@ fun UniversalVideoPlayerOverlay(
     val latestVideoSpeed by rememberUpdatedState(state.videoSpeed)
     val latestVideoPositionMs by rememberUpdatedState(state.videoPositionMs)
     val latestVideoZoomScale by rememberUpdatedState(state.videoZoomScale)
+    val latestIsLandscapeForced by rememberUpdatedState(isLandscapeForced)
     val latestDoubleTapSeekSec by rememberUpdatedState(doubleTapSeekSeconds)
     val originalWindowBrightness = remember(activity) {
         activity?.window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -244,7 +245,7 @@ fun UniversalVideoPlayerOverlay(
                     )
                 }
             }
-            if (isLandscapeForced) {
+            if (latestIsLandscapeForced) {
                 activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
             activity?.window?.let { win ->
@@ -375,18 +376,25 @@ fun UniversalVideoPlayerOverlay(
             }
             // Single-finger Brightness / Volume / Horizontal Seek (when not zoomed)
             .pointerInput(Unit) {
+                var volumeDragAccumPx = 0f
+                val volumeStepPx = with(density) { 28.dp.toPx() }.coerceAtLeast(24f)
                 detectDragGestures(
+                    onDragStart = { volumeDragAccumPx = 0f },
+                    onDragEnd = { volumeDragAccumPx = 0f },
+                    onDragCancel = { volumeDragAccumPx = 0f },
                     onDrag = { change, dragAmount ->
                         if (latestIsLocked || latestVideoZoomScale > 1.05f || isHoldSpeedActive) return@detectDragGestures
                         val dx = dragAmount.x
                         val dy = dragAmount.y
                         if (abs(dx) > abs(dy) * 1.35f) {
+                            volumeDragAccumPx = 0f
                             val seekDelta = (dx * 110f).toLong()
                             onSeekBy(seekDelta)
                             gestureHudText = formatMediaDuration((latestVideoPositionMs + seekDelta).coerceAtLeast(0L))
                         } else if (abs(dy) > 2.5f) {
                             val isLeftHalf = change.position.x < size.width / 2f
                             if (isLeftHalf) {
+                                volumeDragAccumPx = 0f
                                 brightnessLevel = (brightnessLevel - dy / 500f).coerceIn(0.05f, 1.0f)
                                 activity?.window?.let { win ->
                                     val params = win.attributes
@@ -395,14 +403,18 @@ fun UniversalVideoPlayerOverlay(
                                 }
                                 gestureHudText = "Brightness ${(brightnessLevel * 100).roundToInt()}%"
                             } else if (audioManager != null) {
-                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                val step = if (dy < 0f) 1 else -1
-                                val nextVol = (curVol + step).coerceIn(0, maxVol)
-                                runCatching {
-                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                volumeDragAccumPx += dy
+                                val stepsToApply = (-volumeDragAccumPx / volumeStepPx).toInt()
+                                if (stepsToApply != 0) {
+                                    volumeDragAccumPx += stepsToApply * volumeStepPx
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    val nextVol = (curVol + stepsToApply).coerceIn(0, maxVol)
+                                    runCatching {
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                    }
+                                    gestureHudText = "Volume ${(nextVol * 100) / maxVol}%"
                                 }
-                                gestureHudText = "Volume ${(nextVol * 100) / maxVol}%"
                             }
                         }
                     }
@@ -822,7 +834,7 @@ fun UniversalVideoPlayerOverlay(
                                                             selected = isModeSelected,
                                                             borderColor = Color.White.copy(alpha = 0.35f)
                                                         ),
-                                                        modifier = Modifier.tvFocusOutline().testTag("video_mode_${mode.name.lowercase()}")
+                                                        modifier = Modifier.tvFocusOutline().testTag("video_mode_${mode.name.lowercase(java.util.Locale.US)}")
                                                     )
                                                 }
                                                 FilterChip(

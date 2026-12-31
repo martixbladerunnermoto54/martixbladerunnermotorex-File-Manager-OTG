@@ -19,6 +19,7 @@ import com.example.data.transfer.TransferRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 
 /**
  * Self-contained controller managing independent Left & Right panes for Dual-Pane mode,
@@ -434,63 +436,77 @@ class DualPaneController(
             .filter { it.type == SyncActionType.UPDATE_RIGHT_TO_LEFT }
             .mapNotNull { it.sourceUriString?.let(rightByUri::get) }
 
-        if (copyL2R.isNotEmpty()) {
-            transferEngine.enqueue(
-                TransferRequest(
-                    items = copyL2R,
-                    destinationDirUri = rightDirUri,
-                    destinationLabel = "Sync → ${rightSlot.currentLabel}",
-                    mode = TransferMode.COPY,
-                    conflictPolicy = ConflictPolicy.SKIP,
-                    verifySha256 = verifySha
+        val skippedReasons = mutableListOf<String>()
+        if ((copyL2R.isNotEmpty() || updateL2R.isNotEmpty()) && !rightSlot.canWrite) {
+            skippedReasons.add("${rightSlot.currentLabel} is read-only")
+        } else {
+            if (copyL2R.isNotEmpty()) {
+                transferEngine.enqueue(
+                    TransferRequest(
+                        items = copyL2R,
+                        destinationDirUri = rightDirUri,
+                        destinationLabel = "Sync → ${rightSlot.currentLabel}",
+                        mode = TransferMode.COPY,
+                        conflictPolicy = ConflictPolicy.SKIP,
+                        verifySha256 = verifySha
+                    )
                 )
-            )
+            }
+            if (updateL2R.isNotEmpty()) {
+                transferEngine.enqueue(
+                    TransferRequest(
+                        items = updateL2R,
+                        destinationDirUri = rightDirUri,
+                        destinationLabel = "Sync Update → ${rightSlot.currentLabel}",
+                        mode = TransferMode.COPY,
+                        conflictPolicy = ConflictPolicy.REPLACE,
+                        verifySha256 = verifySha
+                    )
+                )
+            }
         }
-        if (updateL2R.isNotEmpty()) {
-            transferEngine.enqueue(
-                TransferRequest(
-                    items = updateL2R,
-                    destinationDirUri = rightDirUri,
-                    destinationLabel = "Sync Update → ${rightSlot.currentLabel}",
-                    mode = TransferMode.COPY,
-                    conflictPolicy = ConflictPolicy.REPLACE,
-                    verifySha256 = verifySha
+        if ((copyR2L.isNotEmpty() || updateR2L.isNotEmpty()) && !leftSlot.canWrite) {
+            skippedReasons.add("${leftSlot.currentLabel} is read-only")
+        } else {
+            if (copyR2L.isNotEmpty()) {
+                transferEngine.enqueue(
+                    TransferRequest(
+                        items = copyR2L,
+                        destinationDirUri = leftDirUri,
+                        destinationLabel = "Sync → ${leftSlot.currentLabel}",
+                        mode = TransferMode.COPY,
+                        conflictPolicy = ConflictPolicy.SKIP,
+                        verifySha256 = verifySha
+                    )
                 )
-            )
-        }
-        if (copyR2L.isNotEmpty()) {
-            transferEngine.enqueue(
-                TransferRequest(
-                    items = copyR2L,
-                    destinationDirUri = leftDirUri,
-                    destinationLabel = "Sync → ${leftSlot.currentLabel}",
-                    mode = TransferMode.COPY,
-                    conflictPolicy = ConflictPolicy.SKIP,
-                    verifySha256 = verifySha
+            }
+            if (updateR2L.isNotEmpty()) {
+                transferEngine.enqueue(
+                    TransferRequest(
+                        items = updateR2L,
+                        destinationDirUri = leftDirUri,
+                        destinationLabel = "Sync Update → ${leftSlot.currentLabel}",
+                        mode = TransferMode.COPY,
+                        conflictPolicy = ConflictPolicy.REPLACE,
+                        verifySha256 = verifySha
+                    )
                 )
-            )
-        }
-        if (updateR2L.isNotEmpty()) {
-            transferEngine.enqueue(
-                TransferRequest(
-                    items = updateR2L,
-                    destinationDirUri = leftDirUri,
-                    destinationLabel = "Sync Update → ${leftSlot.currentLabel}",
-                    mode = TransferMode.COPY,
-                    conflictPolicy = ConflictPolicy.REPLACE,
-                    verifySha256 = verifySha
-                )
-            )
+            }
         }
 
-        // Only execute deletions when explicitly opted-in and confirmed
+        // Only execute deletions when explicitly opted-in, confirmed, and target pane is writable
         if (plan.includeDeletions && plan.deleteActions.isNotEmpty()) {
             val toDelete = plan.deleteActions.mapNotNull { act ->
                 when (act.type) {
-                    SyncActionType.DELETE_EXTRA_RIGHT -> act.targetUriString?.let(rightByUri::get)
-                    SyncActionType.DELETE_EXTRA_LEFT -> act.targetUriString?.let(leftByUri::get)
+                    SyncActionType.DELETE_EXTRA_RIGHT ->
+                        if (rightSlot.canWrite) act.targetUriString?.let(rightByUri::get) else null
+                    SyncActionType.DELETE_EXTRA_LEFT ->
+                        if (leftSlot.canWrite) act.targetUriString?.let(leftByUri::get) else null
                     else -> null
                 }
+            }
+            if (toDelete.size < plan.deleteActions.size) {
+                skippedReasons.add("skipped extra-file deletion on read-only pane")
             }
             if (toDelete.isNotEmpty()) {
                 scope.launch {
@@ -507,6 +523,9 @@ class DualPaneController(
                 }
             }
         }
+        if (skippedReasons.isNotEmpty()) {
+            onNotice("Safe Sync partially skipped: ${skippedReasons.distinct().joinToString("; ")}.")
+        }
     }
 
     fun cancelJobs() {
@@ -518,7 +537,9 @@ class DualPaneController(
         val job = scope.launch {
             updateRaw(side) { it.copy(isLoading = true, errorMessage = null) }
             val caps = runCatching { volumeEngine.detectCapabilities(dirUri) }.getOrNull()
-            volumeEngine.listFiles(dirUri).fold(
+            val listing = volumeEngine.listFiles(dirUri)
+            coroutineContext.ensureActive()
+            listing.fold(
                 onSuccess = { items ->
                     updateRaw(side) {
                         it.copy(

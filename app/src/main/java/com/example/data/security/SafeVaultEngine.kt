@@ -5,8 +5,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.compose.runtime.Immutable
 import com.example.data.compat.PlatformCompat
+import com.example.data.storage.StorageSafetyHelpers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -170,7 +173,13 @@ class SafeVaultEngine(private val context: Context) {
         originalSizeBytes: Long,
         originalUriString: String
     ): Result<VaultEntry> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
+            if (originalSizeBytes > 0L) {
+                val needed = originalSizeBytes + MIN_VAULT_HEADROOM_BYTES
+                if (context.filesDir.usableSpace < needed) {
+                    throw java.io.IOException("Not enough free device storage to encrypt file safely.")
+                }
+            }
             val key = VaultCrypto.getOrCreateAndroidVaultKey(context)
             val id = UUID.randomUUID().toString().replace("-", "").take(16)
             val tempFile = File(vaultDir, "$id.enc.tmp")
@@ -187,6 +196,7 @@ class SafeVaultEngine(private val context: Context) {
                         CipherOutputStream(rawOut, cipher).use { cipherOut ->
                             val buf = ByteArray(STREAM_BUFFER_BYTES)
                             while (true) {
+                                coroutineContext.ensureActive()
                                 val read = input.read(buf)
                                 if (read <= 0) break
                                 cipherOut.write(buf, 0, read)
@@ -223,7 +233,7 @@ class SafeVaultEngine(private val context: Context) {
 
     suspend fun decryptToOutputStream(entry: VaultEntry, destination: OutputStream): Result<Long> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            StorageSafetyHelpers.runSuspendCatching {
                 val encFile = File(vaultDir, "${entry.id}.enc")
                 require(encFile.exists()) { "Encrypted vault blob not found." }
                 val key = VaultCrypto.getOrCreateAndroidVaultKey(context)
@@ -252,6 +262,7 @@ class SafeVaultEngine(private val context: Context) {
                             CipherInputStream(rawIn, cipher).use { cipherIn ->
                                 val buf = ByteArray(STREAM_BUFFER_BYTES)
                                 while (true) {
+                                    coroutineContext.ensureActive()
                                     val read = cipherIn.read(buf)
                                     if (read <= 0) break
                                     out.write(buf, 0, read)
@@ -263,7 +274,10 @@ class SafeVaultEngine(private val context: Context) {
                     }
                     totalBytes
                 } else {
-                    // Legacy v1 format: raw 12-byte IV + ciphertext
+                    // Legacy v1 format: raw 12-byte IV + ciphertext (guarded against OOM)
+                    require(encFile.length() <= MAX_LEGACY_V1_BYTES) {
+                        "Legacy vault file exceeds safe 64 MB in-memory decrypt limit."
+                    }
                     val plain = VaultCrypto.decryptBytes(key, encFile.readBytes())
                     destination.use { out ->
                         out.write(plain)
@@ -318,5 +332,7 @@ class SafeVaultEngine(private val context: Context) {
     companion object {
         private val STREAM_MAGIC_V2 = byteArrayOf('B'.code.toByte(), 'R'.code.toByte(), 'V'.code.toByte(), '2'.code.toByte())
         private const val STREAM_BUFFER_BYTES = 64 * 1024
+        private const val MIN_VAULT_HEADROOM_BYTES = 16L * 1024L * 1024L
+        private const val MAX_LEGACY_V1_BYTES = 64L * 1024L * 1024L
     }
 }

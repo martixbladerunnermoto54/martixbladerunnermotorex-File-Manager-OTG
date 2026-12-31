@@ -113,8 +113,13 @@ class TextDocumentIO(
             if (uri.scheme == "file") {
                 val target = File(uri.path ?: throw IOException("Invalid file path."))
                 saveLocalFileAtomically(target, bytes)
+            } else if (uri.scheme == com.example.data.storage.UsbBlockStorageEngine.USB_SCHEME) {
+                val saved = saveCustomBytes?.invoke(uri, bytes) == true
+                if (!saved) {
+                    throw IOException("Unable to save changes to USB OTG file (drive may be read-only or disconnected).")
+                }
             } else if (saveCustomBytes != null && saveCustomBytes.invoke(uri, bytes)) {
-                // Saved cleanly via custom Tier-3 USB provider
+                // Saved cleanly via custom provider
             } else {
                 com.example.data.storage.StorageSafetyHelpers
                     .openSafOutputStreamSafe(appContext.contentResolver, uri)

@@ -5,6 +5,7 @@ import android.os.SystemClock
 import com.example.data.FileCategory
 import com.example.data.FileItem
 import com.example.data.storage.OtgVolumeEngine
+import com.example.data.storage.StorageSafetyHelpers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -107,7 +108,7 @@ class FileSearchEngine(
         spec: SearchQuerySpec,
         onProgress: (scannedCount: Int, matchedCount: Int) -> Unit = { _, _ -> }
     ): Result<SearchReport> = withContext(Dispatchers.IO) {
-        runCatching {
+        StorageSafetyHelpers.runSuspendCatching {
             val startMs = SystemClock.elapsedRealtime()
             val nowMs = System.currentTimeMillis()
             val results = mutableListOf<SearchResultEntry>()

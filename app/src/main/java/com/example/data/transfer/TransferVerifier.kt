@@ -77,8 +77,8 @@ object TransferVerifier {
             val matches = expectedSourceSha256.equals(destHash, ignoreCase = true)
             VerificationResult(
                 verified = matches,
-                sourceSha256 = expectedSourceSha256.lowercase(),
-                destinationSha256 = destHash.lowercase(),
+                sourceSha256 = expectedSourceSha256.lowercase(java.util.Locale.US),
+                destinationSha256 = destHash.lowercase(java.util.Locale.US),
                 bytesVerified = bytesRead,
                 errorMessage = if (matches) null else "SHA-256 mismatch: expected ${expectedSourceSha256.take(12)}…, got ${destHash.take(12)}…"
             )
@@ -86,7 +86,7 @@ object TransferVerifier {
             if (t is kotlinx.coroutines.CancellationException) throw t
             VerificationResult(
                 verified = false,
-                sourceSha256 = expectedSourceSha256.lowercase(),
+                sourceSha256 = expectedSourceSha256.lowercase(java.util.Locale.US),
                 destinationSha256 = "",
                 bytesVerified = 0L,
                 errorMessage = t.message ?: "Unable to read destination file for SHA-256 verification."

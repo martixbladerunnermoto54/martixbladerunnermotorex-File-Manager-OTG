@@ -157,7 +157,10 @@ fun MediaHubScreen(
     val filteredPlaylists = remember(playlists, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) playlists
-        else playlists.filter { it.name.contains(q, ignoreCase = true) }
+        else playlists.filter { pl ->
+            pl.name.contains(q, ignoreCase = true) ||
+                pl.tracks.any { it.name.contains(q, ignoreCase = true) }
+        }
     }
 
     val filteredVideos = remember(videoItems, searchQuery) {
@@ -240,7 +243,7 @@ fun MediaHubScreen(
                         label = { Text("${filter.label} ($countBadge)") },
                         modifier = Modifier
                             .tvFocusOutline()
-                            .testTag("media_filter_${filter.name.lowercase()}")
+                            .testTag("media_filter_${filter.name.lowercase(java.util.Locale.US)}")
                     )
                 }
             }
@@ -910,7 +913,7 @@ private fun MediaNodeRowCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${node.nodeSource.label} • ${node.extension.uppercase()} • ${FileFormatting.formatFileSize(node.sizeBytes)}",
+                    text = "${node.nodeSource.label} • ${node.extension.uppercase(java.util.Locale.US)} • ${FileFormatting.formatFileSize(node.sizeBytes)}",
                     style = TelemetryMonoSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

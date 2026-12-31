@@ -313,11 +313,38 @@ object OfficeDocumentParser {
                 val tables = collectElementsByLocalName(root, "table")
                 val sheets = tables.mapIndexed { idx, tbl ->
                     val name = tbl.getAttribute("table:name").ifBlank { "Sheet ${idx + 1}" }
-                    val rows = collectDirectChildrenByLocalName(tbl, "table-row").map { row ->
-                        collectDirectChildrenByLocalName(row, "table-cell").map { cell ->
-                            cell.textContent?.trim().orEmpty()
+                    val rows = mutableListOf<List<String>>()
+                    for (row in collectDirectChildrenByLocalName(tbl, "table-row")) {
+                        if (rows.size >= MAX_XLSX_ROWS) break
+                        val expandedCells = mutableListOf<String>()
+                        for (cell in collectDirectChildrenByLocalName(row, "table-cell")) {
+                            val text = cell.textContent?.trim().orEmpty()
+                            val rawColRepeat = cell.getAttribute("table:number-columns-repeated").toIntOrNull() ?: 1
+                            if (text.isEmpty() && rawColRepeat > 32) {
+                                // Skip huge trailing empty column runs (e.g. LibreOffice Calc 16380 blanks)
+                                continue
+                            }
+                            val repeatCols = rawColRepeat.coerceIn(1, 32)
+                            repeat(repeatCols) {
+                                if (expandedCells.size < 64) {
+                                    expandedCells.add(text)
+                                }
+                            }
                         }
-                    }.filter { it.any { c -> c.isNotEmpty() } }
+                        // Trim trailing blank cells while keeping inner blank alignment intact
+                        while (expandedCells.isNotEmpty() && expandedCells.last().isEmpty()) {
+                            expandedCells.removeAt(expandedCells.lastIndex)
+                        }
+                        if (expandedCells.any { it.isNotEmpty() }) {
+                            val rawRowRepeat = row.getAttribute("table:number-rows-repeated").toIntOrNull() ?: 1
+                            val repeatRows = rawRowRepeat.coerceIn(1, 32)
+                            repeat(repeatRows) {
+                                if (rows.size < MAX_XLSX_ROWS) {
+                                    rows.add(expandedCells.toList())
+                                }
+                            }
+                        }
+                    }
                     SpreadsheetSheet(name = name, rows = rows)
                 }
                 ParsedOfficeDocument.SpreadsheetDoc(fileName = fileName, sheets = sheets)
@@ -325,9 +352,20 @@ object OfficeDocumentParser {
             "odp" -> {
                 val pages = collectElementsByLocalName(root, "page")
                 val slides = pages.mapIndexed { idx, page ->
-                    val texts = collectElementsByLocalName(page, "p")
-                        .map { it.textContent?.trim().orEmpty() }
-                        .filter { it.isNotEmpty() }
+                    val texts = mutableListOf<String>()
+                    fun walkSlide(node: Node) {
+                        if (node.nodeType == Node.ELEMENT_NODE) {
+                            val e = node as Element
+                            if (e.localName == "h" || e.localName == "p") {
+                                val t = e.textContent?.trim().orEmpty()
+                                if (t.isNotEmpty()) texts.add(t)
+                                return
+                            }
+                        }
+                        val children = node.childNodes
+                        for (i in 0 until children.length) walkSlide(children.item(i))
+                    }
+                    walkSlide(page)
                     PresentationSlide(
                         slideNumber = idx + 1,
                         title = texts.firstOrNull() ?: "Slide ${idx + 1}",
@@ -338,14 +376,27 @@ object OfficeDocumentParser {
             }
             else -> {
                 val blocks = mutableListOf<OfficeBlock>()
-                collectElementsByLocalName(root, "h").forEach { h ->
-                    val txt = h.textContent?.trim().orEmpty()
-                    if (txt.isNotEmpty()) blocks.add(OfficeBlock.Heading(txt, 1))
+                fun walkDoc(node: Node) {
+                    if (node.nodeType == Node.ELEMENT_NODE) {
+                        val e = node as Element
+                        when (e.localName) {
+                            "h" -> {
+                                val txt = e.textContent?.trim().orEmpty()
+                                val level = e.getAttribute("text:outline-level").toIntOrNull()?.coerceIn(1, 4) ?: 1
+                                if (txt.isNotEmpty()) blocks.add(OfficeBlock.Heading(txt, level))
+                                return
+                            }
+                            "p" -> {
+                                val txt = e.textContent?.trim().orEmpty()
+                                if (txt.isNotEmpty()) blocks.add(OfficeBlock.Paragraph(txt))
+                                return
+                            }
+                        }
+                    }
+                    val children = node.childNodes
+                    for (i in 0 until children.length) walkDoc(children.item(i))
                 }
-                collectElementsByLocalName(root, "p").forEach { p ->
-                    val txt = p.textContent?.trim().orEmpty()
-                    if (txt.isNotEmpty()) blocks.add(OfficeBlock.Paragraph(txt))
-                }
+                walkDoc(root)
                 ParsedOfficeDocument.WordDoc(fileName = fileName, blocks = blocks)
             }
         }

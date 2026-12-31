@@ -100,6 +100,7 @@ import com.example.ui.utilities.FileUtilitiesController
 import com.example.ui.utilities.RecursiveSearchUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -114,6 +115,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 data class TabBrowserState(
     val activeRoot: SavedFolderRoot? = null,
@@ -376,7 +379,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     label = entry.substring(0, sep),
                     uriString = entry.substring(sep + 1)
                 )
-            }.sortedBy { it.label.lowercase() }
+            }.sortedBy { it.label.lowercase(Locale.US) }
         }
         .stateIn(
             scope = viewModelScope,
@@ -951,7 +954,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val resolved = uriStrings.mapNotNull { str ->
             val uri = str.toUri()
             if (volumeEngine.hasPersistedPermission(uri)) volumeEngine.resolveSavedRoot(uri) else null
-        }.sortedBy { it.displayName.lowercase() }
+        }.sortedBy { it.displayName.lowercase(Locale.US) }
         _savedCloudRoots.value = resolved
     }
 
@@ -1253,7 +1256,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val resolved = uriStrings.mapNotNull { str ->
             val uri = str.toUri()
             if (volumeEngine.hasPersistedPermission(uri)) volumeEngine.resolveSavedRoot(uri) else null
-        }.sortedBy { it.displayName.lowercase() }
+        }.sortedBy { it.displayName.lowercase(Locale.US) }
 
         if (tab == WorkspaceTab.OTG_DRIVE) {
             _savedOtgRoots.value = resolved
@@ -1448,7 +1451,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (tab == _activeTab.value) {
                 refreshCapabilitiesFor(dirUri)
             }
-            volumeEngine.listFiles(dirUri).fold(
+            val listing = volumeEngine.listFiles(dirUri)
+            coroutineContext.ensureActive()
+            listing.fold(
                 onSuccess = { list ->
                     updateTabState(tab) { it.copy(rawEntries = list, isLoading = false, errorMessage = null) }
                     if (tab == _activeTab.value) {
@@ -2206,12 +2211,51 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun saveTextCopyToCurrentDir(fileName: String, content: String, encoding: TextEncoding) {
         val currentDir = currentTabState().breadcrumbs.lastOrNull()?.uri ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val result = volumeEngine.createFile(currentDir, fileName, content)
-            result.onSuccess {
+            val safeName = com.example.data.FileFormatting.sanitizeName(fileName)
+            val bytes = content.toByteArray(encoding.charset)
+            val result = com.example.data.storage.StorageSafetyHelpers.runSuspendCatching {
+                when (currentDir.scheme) {
+                    "file" -> {
+                        val dir = File(currentDir.path ?: throw java.io.IOException("Invalid destination folder."))
+                        val target = com.example.data.storage.StorageSafetyHelpers.resolveUniqueLocalFile(dir, safeName)
+                        TextDocumentIO.saveLocalFileAtomically(target, bytes)
+                        target.name
+                    }
+                    UsbBlockStorageEngine.USB_SCHEME -> {
+                        storageRegistry.router.usbEngine.writeStreamToUsb(
+                            parentDirUri = currentDir,
+                            fileName = safeName,
+                            inputStream = ByteArrayInputStream(bytes),
+                            expectedSizeBytes = bytes.size.toLong()
+                        )
+                        safeName
+                    }
+                    else -> {
+                        val appCtx = getApplication<Application>()
+                        val parentDoc = com.example.data.storage.StorageSafetyHelpers.resolveSafDocument(appCtx, currentDir)
+                            ?: throw java.io.IOException("Destination folder is no longer accessible.")
+                        val created = parentDoc.createFile("text/plain", safeName)
+                            ?: throw java.io.IOException("Unable to create \"$safeName\" in folder.")
+                        try {
+                            com.example.data.storage.StorageSafetyHelpers
+                                .openSafOutputStreamSafe(appCtx.contentResolver, created.uri)
+                                .use { handle ->
+                                    handle.outputStream.write(bytes)
+                                    handle.syncAndFlush()
+                                }
+                            created.name ?: safeName
+                        } catch (t: Throwable) {
+                            runCatching { created.delete() }
+                            throw t
+                        }
+                    }
+                }
+            }
+            result.onSuccess { savedName ->
                 refreshCurrentDirectory()
-                emitMessage("Saved copy \"$fileName\" (${encoding.label})")
+                emitMessage("Saved copy \"$savedName\" (${encoding.label})")
             }.onFailure {
-                emitMessage("Save As failed: ${it.message}")
+                emitMessage("Save As failed: ${storageCoordinator.explainStorageError(it)}")
             }
         }
     }

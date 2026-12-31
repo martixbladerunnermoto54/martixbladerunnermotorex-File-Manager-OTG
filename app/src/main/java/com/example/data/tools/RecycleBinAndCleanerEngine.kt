@@ -110,6 +110,10 @@ class RecycleBinEngine(private val context: Context) {
             val size = if (isDir) source.walkTopDown().filter { it.isFile }.sumOf { it.length() } else source.length()
             val moved = source.renameTo(dest)
             if (!moved) {
+                val neededBytes = size + 16L * 1024L * 1024L
+                if (trashDir.usableSpace < neededBytes) {
+                    throw IOException("Not enough free storage to move '${source.name}' to Recycle Bin.")
+                }
                 val copied = source.copyRecursively(dest, overwrite = true)
                 val sizeOk = isDir || (dest.exists() && dest.length() == size)
                 if (!copied || !dest.exists() || !sizeOk) {

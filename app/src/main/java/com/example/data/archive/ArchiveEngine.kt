@@ -536,6 +536,9 @@ class ArchiveEngine(
                         val fileName = FileFormatting.sanitizeName(segments.last())
                         val parentDirUri = getOrCreateUsbDir(parentSegments)
                         val tempStage = File(appContext.cacheDir, "arc_usb_extract_${System.nanoTime()}.tmp")
+                        if (appContext.cacheDir.usableSpace < 32L * 1024L * 1024L) {
+                            throw IOException("Low internal cache space — free space on phone storage before extracting to USB OTG.")
+                        }
                         try {
                             FileOutputStream(tempStage).use { out -> writeBody(out) }
                             val len = tempStage.length()
@@ -677,6 +680,9 @@ class ArchiveEngine(
                     ?: throw IOException("Direct USB OTG storage router is unavailable.")
                 val existing = usbEngine.listDirectoryNames(destinationDirUri)
                 val unique = ConflictNameGenerator.generateUniqueName(desiredName, existing)
+                if (appContext.cacheDir.usableSpace < 32L * 1024L * 1024L) {
+                    throw IOException("Low internal cache space — free space on phone storage before creating an archive on USB OTG.")
+                }
                 val tempStage = File(appContext.cacheDir, "arc_usb_create_${System.nanoTime()}.tmp")
                 OutputArchiveHandle(
                     finalName = unique,

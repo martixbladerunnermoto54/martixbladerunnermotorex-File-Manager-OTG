@@ -938,7 +938,9 @@ class TransferEngine(
 
         val writtenDoc = parentDoc.createFile(mime, stagedName)
             ?: throw IOException("Unable to create \"$targetName\" on SAF volume.")
-        cachedChildren[targetName] = writtenDoc
+        if (replaceExistingDoc == null) {
+            cachedChildren[targetName] = writtenDoc
+        }
 
         val sourceDigest = if (request.verifySha256) TransferVerifier.newSha256Digest() else null
         val buffer = ByteArray(TransferVerifier.STREAM_BUFFER_BYTES)
@@ -996,6 +998,7 @@ class TransferEngine(
                         "Copied replacement data, but SAF provider failed to rename temporary file; data preserved safely as \"$stagedName\"."
                     )
                 }
+                cachedChildren[targetName] = writtenDoc
             }
 
             onFileCompleted(verified)
@@ -1106,7 +1109,9 @@ class TransferEngine(
                 val reportedBytes = AtomicLong(0L)
                 openSourceStream(item).use { rawSource ->
                     if (replaceExisting && existingMatch != null) {
-                        usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)
+                        if (!usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)) {
+                            throw IOException("Unable to replace existing \"${existingMatch.name}\" on USB drive.")
+                        }
                     }
                     writeStarted.set(true)
                     val bufferedSource = BufferedInputStream(rawSource, buffer.size)
@@ -1171,6 +1176,12 @@ class TransferEngine(
                 }
             } else {
                 // Same physical USB device only: stage through cacheDir so reads and writes do not interleave on one BOT pipe
+                val requiredCacheBytes = item.sizeBytes.coerceAtLeast(0L) + (32L * 1024L * 1024L)
+                if (item.sizeBytes > 0L && appContext.cacheDir.usableSpace < requiredCacheBytes) {
+                    throw IOException(
+                        "Not enough internal cache space to stage \"${item.name}\" during same-USB transfer. Free some phone storage or copy to Internal Storage first."
+                    )
+                }
                 val stageFile = File(appContext.cacheDir, "transfer_usb_${System.nanoTime()}.br_tmp")
                 try {
                     var stagedSize = 0L
@@ -1196,7 +1207,9 @@ class TransferEngine(
                     }
                     expectedBytesWritten.set(stagedSize)
                     if (replaceExisting && existingMatch != null) {
-                        usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)
+                        if (!usbEngine.deleteEntryAt(targetDirUri, existingMatch.name)) {
+                            throw IOException("Unable to replace existing \"${existingMatch.name}\" on USB drive.")
+                        }
                     }
                     val reportedBytes = AtomicLong(0L)
                     writeStarted.set(true)

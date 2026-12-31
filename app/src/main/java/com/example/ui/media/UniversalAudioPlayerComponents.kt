@@ -116,7 +116,7 @@ fun AudioMiniPlayerBar(
                     modifier = Modifier.size(40.dp)
                 ) {
                     val art = state.activeAudioArt
-                    if (art != null) {
+                    if (art != null && !art.isRecycled) {
                         Image(
                             bitmap = art.asImageBitmap(),
                             contentDescription = "Track artwork",
@@ -242,7 +242,7 @@ fun UniversalAudioPlayerSheet(
                         modifier = Modifier.size(72.dp)
                     ) {
                         val art = state.activeAudioArt
-                        if (art != null) {
+                        if (art != null && !art.isRecycled) {
                             Image(
                                 bitmap = art.asImageBitmap(),
                                 contentDescription = "Album artwork",
@@ -278,7 +278,7 @@ fun UniversalAudioPlayerSheet(
                             )
                         }
                         val codecBadge = listOfNotNull(
-                            state.activeAudioNode?.extension?.uppercase()?.takeIf { it.isNotBlank() },
+                            state.activeAudioNode?.extension?.uppercase(java.util.Locale.US)?.takeIf { it.isNotBlank() },
                             state.activeAudioBitrateKbps?.let { "$it kbps" },
                             state.activeAudioNode?.sizeBytes?.takeIf { it > 0L }?.let { com.example.data.FileFormatting.formatFileSize(it) }
                         ).joinToString(" • ")

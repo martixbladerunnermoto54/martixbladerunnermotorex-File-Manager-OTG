@@ -155,7 +155,7 @@ object CustomPlaylistStore {
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
                 else -> if (ch.code < 0x20) {
-                    sb.append("\\u%04x".format(ch.code))
+                    sb.append(String.format(java.util.Locale.US, "\\u%04x", ch.code))
                 } else {
                     sb.append(ch)
                 }

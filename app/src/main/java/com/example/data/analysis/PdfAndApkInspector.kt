@@ -13,7 +13,9 @@ import android.os.ParcelFileDescriptor
 import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -53,6 +55,7 @@ class PdfAndApkInspector(
         private const val BUFFER_BYTES = 64 * 1024
         private const val MAX_APK_CACHE_BYTES = 4L * 1024L * 1024L * 1024L // 4 GiB for large game APKs/bundles
         private const val MAX_PDF_CACHE_BYTES = 2L * 1024L * 1024L * 1024L // 2 GiB for large technical PDFs
+        private const val MIN_INSPECT_HEADROOM_BYTES = 16L * 1024L * 1024L
         private const val MAX_PREVIEW_WIDTH_PX = 720
 
         fun formatSha256Fingerprint(certBytes: ByteArray): String {
@@ -218,7 +221,10 @@ class PdfAndApkInspector(
         }
     }
 
-    private fun copyStreamToTempFile(uri: Uri, prefix: String, suffix: String, maxBytes: Long): File {
+    private suspend fun copyStreamToTempFile(uri: Uri, prefix: String, suffix: String, maxBytes: Long): File {
+        if (context.cacheDir.usableSpace < MIN_INSPECT_HEADROOM_BYTES) {
+            throw IOException("Not enough temporary device storage to inspect this file.")
+        }
         val temp = File.createTempFile(prefix, suffix, context.cacheDir)
         try {
             val stream = openTieredStream(uri)
@@ -228,6 +234,7 @@ class PdfAndApkInspector(
                     val buf = ByteArray(BUFFER_BYTES)
                     var written = 0L
                     while (true) {
+                        coroutineContext.ensureActive()
                         val read = input.read(buf)
                         if (read < 0) break
                         written += read

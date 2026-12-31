@@ -1361,10 +1361,10 @@ class UsbBlockStorageEngine(
             }
             Result.success(
                 FileHashes(
-                    md5 = md5.digest().joinToString("") { "%02x".format(it) },
-                    sha1 = sha1.digest().joinToString("") { "%02x".format(it) },
-                    sha256 = sha256.digest().joinToString("") { "%02x".format(it) },
-                    crc32 = "%08x".format(crc32.value)
+                    md5 = md5.digest().joinToString("") { String.format(java.util.Locale.US, "%02x", it) },
+                    sha1 = sha1.digest().joinToString("") { String.format(java.util.Locale.US, "%02x", it) },
+                    sha256 = sha256.digest().joinToString("") { String.format(java.util.Locale.US, "%02x", it) },
+                    crc32 = String.format(java.util.Locale.US, "%08x", crc32.value)
                 )
             )
         } catch (ce: CancellationException) {

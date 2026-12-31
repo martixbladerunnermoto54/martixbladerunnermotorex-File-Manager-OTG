@@ -595,37 +595,39 @@ private fun BladeRunnerOtgApp(
     LaunchedEffect(pendingCloudSingleFileUri) {
         val uri = pendingCloudSingleFileUri ?: return@LaunchedEffect
         pendingCloudSingleFileUri = null
-        var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Cloud File"
-        var sizeBytes = 0L
-        runCatching {
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) displayName = cursor.getString(nameIdx)
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+        val item = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Cloud File"
+            var sizeBytes = 0L
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) displayName = cursor.getString(nameIdx)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                    }
                 }
             }
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "*/*"
+            FileItem(
+                uri = uri,
+                uriString = uri.toString(),
+                name = displayName,
+                mimeType = mime,
+                sizeBytes = sizeBytes,
+                lastModifiedMs = System.currentTimeMillis(),
+                isDirectory = false,
+                category = FileFormatting.classifyCategory(displayName, mime, false),
+                canRead = true,
+                canWrite = false
+            )
         }
-        val mime = context.contentResolver.getType(uri) ?: "*/*"
-        val item = FileItem(
-            uri = uri,
-            uriString = uri.toString(),
-            name = displayName,
-            mimeType = mime,
-            sizeBytes = sizeBytes,
-            lastModifiedMs = System.currentTimeMillis(),
-            isDirectory = false,
-            category = FileFormatting.classifyCategory(displayName, mime, false),
-            canRead = true,
-            canWrite = false
-        )
         handlePrimaryFileTap(item, listOf(item))
     }
 
@@ -763,9 +765,6 @@ private fun BladeRunnerOtgApp(
                                 },
                                 onPickDestination = {
                                     destinationSheetPayload = activeClipboard.items to activeClipboard.mode
-                                    if (activeClipboard.mode == TransferMode.MOVE) {
-                                        viewModel.clearClipboard()
-                                    }
                                 },
                                 onClear = viewModel::clearClipboard
                             )
@@ -1142,7 +1141,7 @@ private fun BladeRunnerOtgApp(
                                     defaultSpeed = preferences.defaultPlaybackSpeed,
                                     defaultPreset = preferences.equalizerPreset
                                 )
-                                if (shuffle && !mediaState.shuffleEnabled) {
+                                if (shuffle && !superSuiteViewModel.mediaController.state.value.shuffleEnabled) {
                                     superSuiteViewModel.mediaController.toggleShuffle()
                                 }
                             },

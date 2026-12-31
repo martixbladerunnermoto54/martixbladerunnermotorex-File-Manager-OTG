@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.FileFormatting
 import com.example.data.FileItem
@@ -100,6 +101,13 @@ class ApkXapkConverterEngine(
                 .removeSuffix(".apk")
             val safeXapkName = FileFormatting.sanitizeName(baseStem) + ".xapk"
             val totalInputBytes = validItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            val probeExtraBytes = if (primaryApk.uri.scheme == "file") 0L else primaryApk.sizeBytes.coerceAtLeast(0L)
+            val requiredCacheBytes = totalInputBytes + probeExtraBytes + MIN_STAGING_HEADROOM_BYTES
+            if (appContext.cacheDir.usableSpace < requiredCacheBytes) {
+                throw IOException(
+                    "Not enough temporary device storage to package XAPK (need ~${FileFormatting.formatFileSize(requiredCacheBytes)} free)."
+                )
+            }
 
             val stagingDir = File(appContext.cacheDir, "apk_xapk_${System.nanoTime()}").apply { mkdirs() }
             try {
@@ -248,6 +256,13 @@ class ApkXapkConverterEngine(
                     .substringBeforeLast('.')
                     .ifBlank { "converted_app" }
             )
+            val srcBytes = xapkItem.sizeBytes.coerceAtLeast(0L)
+            val requiredCacheBytes = (if (xapkItem.uri.scheme == "file") srcBytes else srcBytes * 2L) + MIN_STAGING_HEADROOM_BYTES
+            if (appContext.cacheDir.usableSpace < requiredCacheBytes) {
+                throw IOException(
+                    "Not enough temporary device storage to convert bundle (need ~${FileFormatting.formatFileSize(requiredCacheBytes)} free)."
+                )
+            }
             val stagingDir = File(appContext.cacheDir, "xapk_to_apk_${System.nanoTime()}").apply { mkdirs() }
             try {
                 // Stage source locally if needed so we can perform a 2-pass inspect + safe extract cleanly across USB/SAF
@@ -291,7 +306,7 @@ class ApkXapkConverterEngine(
                 if (topChildren.size == 1 && topChildren.first().isFile) {
                     val singleApk = topChildren.first()
                     val singleSize = singleApk.length()
-                    commitStagedFileToDestination(
+                    val actualOutputName = commitStagedFileToDestination(
                         stagedFile = singleApk,
                         destDirUri = outputDirUri,
                         targetFileName = singleApk.name,
@@ -309,16 +324,23 @@ class ApkXapkConverterEngine(
                             )
                         }
                     )
+                    localResult.copy(
+                        outputName = actualOutputName,
+                        summary = "Converted to $actualOutputName (${FileFormatting.formatFileSize(localResult.totalBytesWritten)})"
+                    )
                 } else {
                     val folderName = "${baseStem}_APKs"
                     val targetSubDirUri = createOrResolveSubdirectory(outputDirUri, folderName, uniqueIfExists = true)
+                    val actualFolderName = extractFolderDisplayName(targetSubDirUri, folderName)
                     commitDirectoryRecursive(
                         sourceDir = extractedDir,
                         destDirUri = targetSubDirUri
                     )
+                    localResult.copy(
+                        outputName = actualFolderName,
+                        summary = "Extracted ${localResult.outputFileCount} files (${localResult.packageName}) into $actualFolderName"
+                    )
                 }
-
-                localResult
             } finally {
                 stagingDir.deleteRecursively()
             }
@@ -475,9 +497,11 @@ class ApkXapkConverterEngine(
                 if (alreadyDir != null) {
                     alreadyDir.uri
                 } else {
-                    router.usbEngine.createDirectory(parentUri, targetName)
-                    val childPath = if (parsed.path == "/") "/$targetName" else "${parsed.path}/$targetName"
-                    UsbBlockStorageEngine.buildUsbUri(parsed.deviceId, parsed.partitionIndex, childPath)
+                    val createdUri = router.usbEngine.createDirectory(parentUri, targetName).getOrThrow()
+                    createdUri.takeIf { it.isNotBlank() }?.toUri() ?: run {
+                        val childPath = if (parsed.path == "/") "/$targetName" else "${parsed.path}/$targetName"
+                        UsbBlockStorageEngine.buildUsbUri(parsed.deviceId, parsed.partitionIndex, childPath)
+                    }
                 }
             }
             else -> {
@@ -515,10 +539,23 @@ class ApkXapkConverterEngine(
         val stem = if (isDir) name else name.substringBeforeLast('.', name)
         val ext = if (!isDir && name.contains('.')) ".${name.substringAfterLast('.')}" else ""
         var idx = 1
-        while (true) {
+        while (idx <= 9999) {
             val candidate = "$stem ($idx)$ext"
             if (existingNames.none { it.equals(candidate, ignoreCase = true) }) return candidate
             idx++
+        }
+        return "$stem (${System.currentTimeMillis()})$ext"
+    }
+
+    private fun extractFolderDisplayName(folderUri: Uri, fallback: String): String {
+        return when (folderUri.scheme) {
+            "file" -> folderUri.path?.let { File(it).name }?.takeIf { it.isNotBlank() } ?: fallback
+            UsbBlockStorageEngine.USB_SCHEME -> UsbBlockStorageEngine.parseUsbUri(folderUri)
+                ?.path?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: fallback
+            else -> runCatching {
+                DocumentFile.fromTreeUri(appContext, folderUri)?.name
+                    ?: StorageSafetyHelpers.resolveSafDocument(appContext, folderUri)?.name
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
         }
     }
 
@@ -633,6 +670,7 @@ class ApkXapkConverterEngine(
 
     companion object {
         private const val BUFFER_SIZE = 65_536
+        private const val MIN_STAGING_HEADROOM_BYTES = 32L * 1024L * 1024L
 
         fun isApkFile(name: String): Boolean =
             name.lowercase(Locale.US).endsWith(".apk")
@@ -726,9 +764,22 @@ class ApkXapkConverterEngine(
             }
             val pkg = extractString("package_name")?.takeIf { it.isNotBlank() } ?: return null
             val name = extractString("name")?.takeIf { it.isNotBlank() } ?: pkg
-            val splitRegex = Regex("""\{\s*"file"\s*:\s*"([^"]+)"\s*,\s*"id"\s*:\s*"([^"]+)"\s*\}""")
-            val splits = splitRegex.findAll(json).map { m ->
-                XapkSplitEntry(fileName = m.groupValues[1], id = m.groupValues[2])
+            val splitSection = Regex(""""split_apks"\s*:\s*\[(.*?)]""", setOf(RegexOption.DOT_MATCHES_ALL))
+                .find(json)?.groupValues?.getOrNull(1) ?: json
+            val objectRegex = Regex("""\{([^{}]*)}""")
+            val fileKeyRegex = Regex(""""file"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+            val idKeyRegex = Regex(""""id"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+            val splits = objectRegex.findAll(splitSection).mapNotNull { obj ->
+                val body = obj.groupValues[1]
+                val fileVal = fileKeyRegex.find(body)?.groupValues?.getOrNull(1)
+                    ?.replace("\\\"", "\"")?.replace("\\\\", "\\")
+                val idVal = idKeyRegex.find(body)?.groupValues?.getOrNull(1)
+                    ?.replace("\\\"", "\"")?.replace("\\\\", "\\")
+                if (!fileVal.isNullOrBlank() && !idVal.isNullOrBlank()) {
+                    XapkSplitEntry(fileName = fileVal, id = idVal)
+                } else {
+                    null
+                }
             }.toList()
             return XapkManifestInfo(
                 xapkVersion = extractLong("xapk_version")?.toInt() ?: 2,

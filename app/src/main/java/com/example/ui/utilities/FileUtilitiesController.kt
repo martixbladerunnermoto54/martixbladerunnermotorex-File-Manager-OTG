@@ -384,7 +384,11 @@ class FileUtilitiesController(
 
     fun saveTextViewerContent(newContent: String) {
         val current = _textViewerState.value ?: return
-        if (current.isSaving || !ensureCurrentDirWritable()) return
+        if (current.isSaving) return
+        if (!current.item.canWrite) {
+            onNotice("\"${current.item.name}\" is read-only and cannot be saved in place.")
+            return
+        }
         val targetUri = current.item.uriString
         _textViewerState.update { it?.copy(isSaving = true) }
         textSaveJob?.cancel()

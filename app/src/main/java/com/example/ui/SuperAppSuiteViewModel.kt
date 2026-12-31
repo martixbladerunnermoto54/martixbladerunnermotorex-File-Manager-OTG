@@ -42,6 +42,7 @@ import com.example.data.storage.MediaStoreCategoryRepository
 import com.example.data.storage.MusicLibrarySnapshot
 import com.example.data.storage.OtgStreamContentProvider
 import com.example.data.storage.StorageAccessCoordinator
+import com.example.data.storage.StorageSafetyHelpers
 import com.example.data.storage.UsbBlockStorageEngine
 import com.example.data.tools.AppManagerEngine
 import com.example.data.tools.EmptyFolderScanner
@@ -50,8 +51,10 @@ import com.example.data.tools.RecycleBinEngine
 import com.example.data.tools.TrashItem
 import com.example.ui.media.MediaFolderGroup
 import com.example.ui.office.OfficeReaderUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -62,11 +65,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.Charset
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
 data class SafeVaultUiState(
     val isSheetOpen: Boolean = false,
@@ -149,6 +156,8 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
     val isScanningEmptyFolders: StateFlow<Boolean> = _isScanningEmptyFolders.asStateFlow()
 
     private var mediaScanJob: Job? = null
+    private var pdfPageJob: Job? = null
+    private val pdfPageRequestSeq = AtomicLong(0L)
     private val pdfLock = Any()
     private var pdfPfd: ParcelFileDescriptor? = null
     private var pdfRenderer: PdfRenderer? = null
@@ -265,12 +274,26 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
 
     fun loadExternalSubtitleUri(uri: Uri, encodingName: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            StorageSafetyHelpers.runSuspendCatching {
                 val charset = runCatching { Charset.forName(encodingName) }.getOrDefault(Charsets.UTF_8)
                 val displayName = queryDisplayName(uri) ?: "subtitles.srt"
                 val ext = displayName.substringAfterLast('.', "srt")
+                val maxSubtitleBytes = 10 * 1024 * 1024
                 val text = appContext.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.readBytes().toString(charset)
+                    val bos = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxSubtitleBytes) {
+                            throw IOException("Subtitle file exceeds safe 10 MB limit.")
+                        }
+                        bos.write(buf, 0, read)
+                    }
+                    bos.toByteArray().toString(charset)
                 } ?: throw IllegalStateException("Could not open subtitle file.")
                 val cues = SubtitleParser.parse(text, ext)
                 withContext(Dispatchers.Main) {
@@ -306,11 +329,14 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
         )
 
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            StorageSafetyHelpers.runSuspendCatching {
                 val uri = node.uriString.toUri()
                 if (node.isPdfDocument) {
                     val maxPdfBytes = 512L * 1024L * 1024L // 512 MB cap for temp cache copy
                     suspend fun openPdfFromTempStream(): Triple<ParcelFileDescriptor, PdfRenderer, File> {
+                        if (appContext.cacheDir.usableSpace < 16L * 1024L * 1024L) {
+                            throw IOException("Not enough temporary device storage to open PDF.")
+                        }
                         val temp = File(appContext.cacheDir, "pdf_view_${System.currentTimeMillis()}.pdf")
                         try {
                             val stream = openStream(uri)
@@ -321,6 +347,7 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
                                     val buf = ByteArray(128 * 1024)
                                     var total = 0L
                                     while (true) {
+                                        coroutineContext.ensureActive()
                                         val read = input.read(buf)
                                         if (read <= 0) break
                                         total += read
@@ -339,7 +366,7 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
                                 throw e
                             }
                             return Triple(tempPfd, tempRenderer, temp)
-                        } catch (e: Exception) {
+                        } catch (e: Throwable) {
                             runCatching { temp.delete() }
                             throw e
                         }
@@ -401,10 +428,11 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
                         ?: throw IllegalStateException("Unable to read document stream.")
                     val maxOfficeBytes = 48 * 1024 * 1024 // 48 MB stream cap to prevent OOM
                     val bytes = stream.use { input ->
-                        val bos = java.io.ByteArrayOutputStream()
+                        val bos = ByteArrayOutputStream()
                         val buf = ByteArray(32 * 1024)
                         var total = 0
                         while (true) {
+                            coroutineContext.ensureActive()
                             val read = input.read(buf)
                             if (read <= 0) break
                             total += read
@@ -436,16 +464,24 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun selectPdfPage(pageIndex: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
+        val reqId = pdfPageRequestSeq.incrementAndGet()
+        pdfPageJob?.cancel()
+        pdfPageJob = viewModelScope.launch(Dispatchers.IO) {
             val result = synchronized(pdfLock) {
+                if (reqId != pdfPageRequestSeq.get()) return@synchronized null
                 val renderer = pdfRenderer ?: return@synchronized null
                 val safePage = pageIndex.coerceIn(0, (renderer.pageCount - 1).coerceAtLeast(0))
                 val bmp = runCatching { renderPdfPageInternal(renderer, safePage, lastPdfQuality) }.getOrNull()
                 safePage to bmp
             } ?: return@launch
+            if (reqId != pdfPageRequestSeq.get()) return@launch
             val (safePage, bmp) = result
             _officeReaderState.update {
-                it.copy(pdfCurrentPage = safePage, pdfPageBitmap = bmp ?: it.pdfPageBitmap)
+                if (reqId == pdfPageRequestSeq.get()) {
+                    it.copy(pdfCurrentPage = safePage, pdfPageBitmap = bmp ?: it.pdfPageBitmap)
+                } else {
+                    it
+                }
             }
         }
     }
@@ -467,6 +503,8 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun closeOfficeReader() {
+        pdfPageRequestSeq.incrementAndGet()
+        pdfPageJob?.cancel()
         closePdfResources()
         _officeReaderState.value = OfficeReaderUiState()
     }
@@ -537,6 +575,7 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch(Dispatchers.IO) {
             _vaultState.update { it.copy(isBusy = true, errorMessage = null) }
             val name = queryDisplayName(uri) ?: "private_file_${System.currentTimeMillis()}"
+            val knownSize = queryFileSize(uri)
             val mime = appContext.contentResolver.getType(uri) ?: "application/octet-stream"
             val stream = appContext.contentResolver.openInputStream(uri)
             if (stream == null) {
@@ -547,7 +586,7 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
                 sourceStream = stream,
                 displayName = name,
                 mimeType = mime,
-                originalSizeBytes = 0L,
+                originalSizeBytes = knownSize,
                 originalUriString = uri.toString()
             )
             val entries = vaultEngine.listEntries()
@@ -567,8 +606,11 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
                 if (dir.exists() || dir.mkdirs()) dir
                 else File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "VaultRestored").apply { mkdirs() }
             }
-            val destFile = File(outDir, entry.originalName)
+            val destFile = StorageSafetyHelpers.resolveUniqueLocalFile(outDir, entry.originalName)
             val res = vaultEngine.decryptToOutputStream(entry, FileOutputStream(destFile))
+            if (res.isFailure) {
+                runCatching { destFile.delete() }
+            }
             _vaultState.update { it.copy(isBusy = false) }
             res.onSuccess {
                 emitNotice("Decrypted to ${destFile.parentFile?.name}/${destFile.name}")
@@ -622,11 +664,14 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
                 if (dir.exists() || dir.mkdirs()) dir
                 else File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "BladeRunnerApks").apply { mkdirs() }
             }
-            val destFile = File(targetDir, fileName)
+            val destFile = StorageSafetyHelpers.resolveUniqueLocalFile(targetDir, fileName)
             val res = appManagerEngine.exportAppToStream(app, FileOutputStream(destFile))
+            if (res.isFailure) {
+                runCatching { destFile.delete() }
+            }
             _appManagerState.update { it.copy(exportingPackage = null) }
             res.onSuccess {
-                emitNotice("Backed up ${app.appName} -> ${targetDir.name}/$fileName")
+                emitNotice("Backed up ${app.appName} -> ${targetDir.name}/${destFile.name}")
             }.onFailure {
                 emitNotice("APK backup failed: ${it.message}")
             }
@@ -641,11 +686,19 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
             _appManagerState.update { it.copy(exportingPackage = app.packageName) }
             val safeBase = app.appName.replace(Regex("""[^A-Za-z0-9._-]"""), "_").take(40)
             val fileName = "${safeBase}_v${app.versionName}.${app.exportExtension}"
+            val requiredCacheBytes = app.totalApkSizeBytes.coerceAtLeast(0L) + 32L * 1024L * 1024L
+            if (appContext.cacheDir.usableSpace < requiredCacheBytes) {
+                emitNotice("Not enough temporary device storage to stage ${app.appName} export.")
+                _appManagerState.update { it.copy(exportingPackage = null) }
+                return@launch
+            }
             val tempFile = File(appContext.cacheDir, fileName)
             try {
                 appManagerEngine.exportAppToStream(app, FileOutputStream(tempFile)).getOrThrow()
                 val ok = writeToTarget(fileName, tempFile)
                 emitNotice(if (ok) "Exported $fileName to USB OTG" else "Could not write $fileName to USB OTG")
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 emitNotice("USB APK backup failed: ${e.message}")
             } finally {
@@ -870,8 +923,17 @@ class SuperAppSuiteViewModel(application: Application) : AndroidViewModel(applic
         }.getOrNull()
     }
 
+    private fun queryFileSize(uri: Uri): Long {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).coerceAtLeast(0L) else 0L
+            }
+        }.getOrNull() ?: 0L
+    }
+
     override fun onCleared() {
         mediaScanJob?.cancel()
+        pdfPageJob?.cancel()
         mediaController.releaseAll()
         closePdfResources()
         super.onCleared()

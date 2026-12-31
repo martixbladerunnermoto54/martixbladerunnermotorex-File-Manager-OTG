@@ -354,7 +354,7 @@ class MediaPlaybackController(
                     C.TRACK_TYPE_AUDIO -> {
                         for (tIdx in 0 until group.length) {
                             val fmt = group.getTrackFormat(tIdx)
-                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.US)
                                 ?: "Audio ${audioOpts.size + 1}"
                             val channels = when (fmt.channelCount) {
                                 1 -> "Mono"
@@ -385,7 +385,7 @@ class MediaPlaybackController(
                     C.TRACK_TYPE_TEXT -> {
                         for (tIdx in 0 until group.length) {
                             val fmt = group.getTrackFormat(tIdx)
-                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.US)
                                 ?: "Sub ${subOpts.size + 1}"
                             val label = fmt.label?.takeIf { it.isNotBlank() }?.let { "$it ($lang)" } ?: lang
                             subOpts.add(
@@ -551,6 +551,9 @@ class MediaPlaybackController(
         val existing = videoPlayer
         if (existing != null && existing.currentMediaItem?.localConfiguration?.uri == uri) {
             existing.setVideoTextureView(textureView)
+            if (existing.playbackState == Player.STATE_IDLE) {
+                existing.prepare()
+            }
             return
         }
         releaseVideoPlayerOnly()
@@ -1483,12 +1486,16 @@ class MediaPlaybackController(
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val current = _state.value
-        if (fromIndex !in current.audioQueue.indices || toIndex !in current.audioQueue.indices) return
+        if (fromIndex !in current.audioQueue.indices || toIndex !in current.audioQueue.indices || fromIndex == toIndex) return
         val mutable = current.audioQueue.toMutableList()
         val moved = mutable.removeAt(fromIndex)
         mutable.add(toIndex, moved)
-        val activeUri = current.activeAudioNode?.uriString
-        val updatedIdx = mutable.indexOfFirst { it.uriString == activeUri }.coerceAtLeast(0)
+        val updatedIdx = when (val active = current.audioQueueIndex) {
+            fromIndex -> toIndex
+            in (fromIndex + 1)..toIndex -> active - 1
+            in toIndex until fromIndex -> active + 1
+            else -> active
+        }.coerceIn(0, mutable.lastIndex)
         _state.update { it.copy(audioQueue = mutable, audioQueueIndex = updatedIdx) }
         syncActiveSlotSnapshot(mutable, updatedIdx)
     }

@@ -118,7 +118,7 @@ object StorageDiagnosticMapper {
                 append(it)
             }
         }
-        val lower = raw.lowercase()
+        val lower = raw.lowercase(java.util.Locale.US)
         val label = targetHint?.takeIf { it.isNotBlank() } ?: "target storage"
 
         return when {

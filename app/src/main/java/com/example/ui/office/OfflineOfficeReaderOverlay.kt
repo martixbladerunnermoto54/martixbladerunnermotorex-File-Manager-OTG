@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -210,7 +211,7 @@ fun OfflineOfficeReaderOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${state.node?.extension?.uppercase() ?: "DOC"} • 100% Offline Reader",
+                        text = "${state.node?.extension?.uppercase(Locale.US) ?: "DOC"} • 100% Offline Reader",
                         style = TelemetryMonoSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -861,10 +862,11 @@ private fun PdfPagedViewerContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .verticalScroll(rememberScrollState())
                 .horizontalScroll(rememberScrollState()),
             contentAlignment = Alignment.Center
         ) {
-            if (pageBitmap != null) {
+            if (pageBitmap != null && !pageBitmap.isRecycled) {
                 Image(
                     bitmap = pageBitmap.asImageBitmap(),
                     contentDescription = "PDF page ${currentPage + 1}",

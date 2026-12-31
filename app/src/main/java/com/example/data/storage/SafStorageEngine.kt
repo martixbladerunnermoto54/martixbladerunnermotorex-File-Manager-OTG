@@ -884,10 +884,10 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
                 }
             }
             FileHashes(
-                md5 = md5.digest().joinToString("") { "%02x".format(it) },
-                sha1 = sha1.digest().joinToString("") { "%02x".format(it) },
-                sha256 = sha256.digest().joinToString("") { "%02x".format(it) },
-                crc32 = "%08x".format(crc32.value)
+                md5 = md5.digest().joinToString("") { String.format(java.util.Locale.US, "%02x", it) },
+                sha1 = sha1.digest().joinToString("") { String.format(java.util.Locale.US, "%02x", it) },
+                sha256 = sha256.digest().joinToString("") { String.format(java.util.Locale.US, "%02x", it) },
+                crc32 = String.format(java.util.Locale.US, "%08x", crc32.value)
             )
         }
     }
@@ -990,7 +990,7 @@ class SafStorageEngine(context: Context) : OtgVolumeEngine {
         withContext(Dispatchers.IO) {
             val cacheKey = "${uri}_$targetPx"
             if (useCache) {
-                thumbnailCache.get(cacheKey)?.let { return@withContext it }
+                thumbnailCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
             }
             try {
                 val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
