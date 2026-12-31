@@ -61,7 +61,8 @@ class WriteRouteResolver(
     fun resolveForUri(
         destinationUri: Uri,
         savedRoots: List<SavedFolderRoot>,
-        hasPhysicalUsbAttached: Boolean
+        hasPhysicalUsbAttached: Boolean,
+        createMissingDirectories: Boolean = true
     ): WriteRouteResolution {
         val safGrants = buildSafGrantDescriptors(savedRoots)
         val usbParts = usbEngine.mountedPartitions.value.map { part ->
@@ -99,7 +100,7 @@ class WriteRouteResolver(
                         usbPartitions = usbParts,
                         hasPhysicalUsbAttached = hasPhysicalUsbAttached,
                         safSubpathMapper = { grantUriStr, relSubpath ->
-                            mapSafSubpath(grantUriStr, relSubpath)?.let { it to it.toString() }
+                            mapSafSubpath(grantUriStr, relSubpath, createMissingDirectories)?.let { it to it.toString() }
                         },
                         usbSubpathBuilder = { devId, partIdx, relSubpath ->
                             val built = UsbBlockStorageEngine.buildUsbUri(devId, partIdx, "/$relSubpath")
@@ -159,7 +160,12 @@ class WriteRouteResolver(
         hasPhysicalUsbAttached: Boolean
     ): WriteRouteKind {
         if (currentUri == null) return WriteRouteKind.READ_ONLY
-        return resolveForUri(currentUri, savedRoots, hasPhysicalUsbAttached).routeKind
+        return resolveForUri(
+            destinationUri = currentUri,
+            savedRoots = savedRoots,
+            hasPhysicalUsbAttached = hasPhysicalUsbAttached,
+            createMissingDirectories = false
+        ).routeKind
     }
 
     private fun buildSafGrantDescriptors(savedRoots: List<SavedFolderRoot>): List<PersistedSafGrantDescriptor> {
@@ -214,7 +220,7 @@ class WriteRouteResolver(
     private fun mapSafSubpath(
         treeUriString: String,
         relativeSubpath: String,
-        createMissing: Boolean = false
+        createMissingDirectories: Boolean
     ): Uri? {
         val treeUri = treeUriString.toUri()
         val rootDoc = DocumentFile.fromTreeUri(context, treeUri) ?: return null
@@ -225,7 +231,7 @@ class WriteRouteResolver(
         var current = rootDoc
         for (segment in segments) {
             val child = current.findFile(segment)
-                ?: if (createMissing) current.createDirectory(segment) else return current.uri
+                ?: if (createMissingDirectories) current.createDirectory(segment) else return null
             if (child == null || !child.isDirectory) return null
             current = child
         }

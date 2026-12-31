@@ -1,12 +1,8 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#00E5FF"
-        android:pathData="M30,36h18l6,8h24c3.3,0 6,2.7 6,6v22c0,3.3 -2.7,6 -6,6H30c-3.3,0 -6,-2.7 -6,-6V42c0,-3.3 2.7,-6 6,-6z" />
-    <path
-        android:fillColor="#0A1019"
-        android:pathData="M48,52h12v14h4l-10,10l-10,-10h4z" />
-</vector>
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/ic_otg_app_logo"
+        android:gravity="center" />
+</layer-list>

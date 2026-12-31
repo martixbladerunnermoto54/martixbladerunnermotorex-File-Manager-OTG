@@ -355,9 +355,7 @@ class ApkXapkConverterEngine(
                     @Suppress("DEPRECATION")
                     pkgInfo.versionCode.toLong()
                 }
-                val minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    appInfo?.minSdkVersion ?: 24
-                } else 24
+                val minSdk = appInfo?.minSdkVersion ?: 24
                 val targetSdk = appInfo?.targetSdkVersion ?: 34
                 XapkManifestInfo(
                     packageName = pkgInfo.packageName.ifBlank { fallbackPkg },

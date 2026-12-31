@@ -1,41 +1,112 @@
 package com.example.data.transfer
 
+import kotlinx.coroutines.ensureActive
+import java.io.BufferedInputStream
 import java.io.InputStream
-import java.io.OutputStream
 import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
 
+/**
+ * Outcome of post-transfer SHA-256 cryptographic verification.
+ */
+data class VerificationResult(
+    val verified: Boolean,
+    val sourceSha256: String,
+    val destinationSha256: String,
+    val bytesVerified: Long,
+    val errorMessage: String? = null
+)
+
+/**
+ * Streaming, bounded-memory (256 KB buffer) SHA-256 transfer integrity verifier.
+ *
+ * Designed for large files (4 GB+) on USB OTG drives and local storage without loading
+ * entire payloads into heap memory.
+ */
 object TransferVerifier {
-    const val STREAM_BUFFER_BYTES: Int = 262_144 // 256 KiB high-speed transfer buffer
 
-    fun copyAndHashSha256(
+    const val STREAM_BUFFER_BYTES = 262_144
+
+    fun newSha256Digest(): MessageDigest = MessageDigest.getInstance("SHA-256")
+
+    fun digestToHex(digest: MessageDigest): String = bytesToHex(digest.digest())
+
+    fun bytesToHex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        val hex = HEX_DIGITS
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            chars[i * 2] = hex[v ushr 4]
+            chars[i * 2 + 1] = hex[v and 0x0F]
+        }
+        return String(chars)
+    }
+
+    /**
+     * Streams [input] in 64 KB chunks to compute its SHA-256 hash and exact byte count.
+     * Supports cooperative coroutine cancellation between chunks.
+     */
+    suspend fun computeSha256(
         input: InputStream,
-        output: OutputStream,
-        onProgress: (Long) -> Unit = {}
-    ): Pair<Long, String> {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(STREAM_BUFFER_BYTES)
-        var total = 0L
-        while (true) {
-            val n = input.read(buf)
-            if (n <= 0) break
-            output.write(buf, 0, n)
-            digest.update(buf, 0, n)
-            total += n
-            onProgress(total)
+        bufferSize: Int = STREAM_BUFFER_BYTES
+    ): Pair<String, Long> {
+        val md = newSha256Digest()
+        val buffer = ByteArray(bufferSize.coerceAtLeast(4096))
+        var totalBytes = 0L
+        BufferedInputStream(input, buffer.size).use { bis ->
+            while (true) {
+                coroutineContext.ensureActive()
+                val read = bis.read(buffer)
+                if (read <= 0) break
+                md.update(buffer, 0, read)
+                totalBytes += read
+            }
         }
-        output.flush()
-        val hex = digest.digest().joinToString("") { "%02x".format(it) }
-        return total to hex
+        return digestToHex(md) to totalBytes
     }
 
-    fun sha256Hex(input: InputStream): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(STREAM_BUFFER_BYTES)
-        while (true) {
-            val n = input.read(buf)
-            if (n <= 0) break
-            digest.update(buf, 0, n)
+    /**
+     * Verifies a destination stream against the expected SHA-256 computed during copy.
+     */
+    suspend fun verifyDestinationStream(
+        expectedSourceSha256: String,
+        destinationStream: InputStream
+    ): VerificationResult {
+        return try {
+            val (destHash, bytesRead) = computeSha256(destinationStream)
+            val matches = expectedSourceSha256.equals(destHash, ignoreCase = true)
+            VerificationResult(
+                verified = matches,
+                sourceSha256 = expectedSourceSha256.lowercase(),
+                destinationSha256 = destHash.lowercase(),
+                bytesVerified = bytesRead,
+                errorMessage = if (matches) null else "SHA-256 mismatch: expected ${expectedSourceSha256.take(12)}…, got ${destHash.take(12)}…"
+            )
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            VerificationResult(
+                verified = false,
+                sourceSha256 = expectedSourceSha256.lowercase(),
+                destinationSha256 = "",
+                bytesVerified = 0L,
+                errorMessage = t.message ?: "Unable to read destination file for SHA-256 verification."
+            )
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
+
+    /**
+     * Compares two streams directly by computing SHA-256 digests on both.
+     */
+    suspend fun verifyStreams(
+        sourceStream: InputStream,
+        destinationStream: InputStream
+    ): VerificationResult {
+        val (sourceHash, _) = computeSha256(sourceStream)
+        return verifyDestinationStream(sourceHash, destinationStream)
+    }
+
+    private val HEX_DIGITS = charArrayOf(
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    )
 }
