@@ -765,21 +765,24 @@ class TransferEngine(
         try {
             openSourceStream(item).use { sourceStream ->
                 BufferedInputStream(sourceStream, buffer.size).use { bis ->
-                    BufferedOutputStream(FileOutputStream(tempFile), buffer.size).use { bos ->
-                        while (true) {
-                            awaitIfPaused()
-                            val read = bis.read(buffer)
-                            if (read <= 0) break
-                            bos.write(buffer, 0, read)
-                            sourceDigest?.update(buffer, 0, read)
-                            onBytesRead(read)
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
-                                lastEmitMs = now
-                                onProgressTick(targetFile.name)
+                    FileOutputStream(tempFile).use { fos ->
+                        BufferedOutputStream(fos, buffer.size).use { bos ->
+                            while (true) {
+                                awaitIfPaused()
+                                val read = bis.read(buffer)
+                                if (read <= 0) break
+                                bos.write(buffer, 0, read)
+                                sourceDigest?.update(buffer, 0, read)
+                                onBytesRead(read)
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                                    lastEmitMs = now
+                                    onProgressTick(targetFile.name)
+                                }
                             }
+                            bos.flush()
+                            StorageSafetyHelpers.syncFileDescriptorSafe(fos.fd)
                         }
-                        bos.flush()
                     }
                 }
             }
@@ -796,26 +799,14 @@ class TransferEngine(
                 verified = true
             }
 
-            var replacedOldDeleted = false
             try {
-                if (replaceExisting && targetFile.exists()) {
-                    // Only remove the existing file after the temporary copy (+ optional SHA-256 verification) succeeded
-                    if (!targetFile.delete()) {
-                        throw IOException("Unable to replace existing \"${targetFile.name}\".")
-                    }
-                    replacedOldDeleted = true
-                }
-                if (!tempFile.renameTo(targetFile)) {
-                    throw IOException(
-                        if (replacedOldDeleted) {
-                            "Replaced old file, but rename failed; new data preserved safely as \"${tempFile.name}\"."
-                        } else {
-                            "Failed to finalize \"${targetFile.name}\"."
-                        }
-                    )
-                }
+                replaceLocalFileSafely(
+                    tempFile = tempFile,
+                    targetFile = targetFile,
+                    replaceExisting = replaceExisting
+                )
             } catch (swapErr: Throwable) {
-                if (!replacedOldDeleted) {
+                if (tempFile.exists() && targetFile.exists()) {
                     runCatching { tempFile.delete() }
                 }
                 throw swapErr
@@ -831,10 +822,12 @@ class TransferEngine(
             }
             return true
         } catch (ce: CancellationException) {
-            runCatching { tempFile.delete() }
+            if (tempFile.exists() && (!replaceExisting || targetFile.exists())) {
+                runCatching { tempFile.delete() }
+            }
             throw ce
         } catch (t: Throwable) {
-            // Only delete tempFile if swap did not already delete the original target
+            // Only delete tempFile if the original target is still intact (never discard the only copy)
             if (tempFile.exists() && (!replaceExisting || targetFile.exists())) {
                 runCatching { tempFile.delete() }
             }
@@ -1521,5 +1514,57 @@ class TransferEngine(
 
     companion object {
         private const val PROGRESS_THROTTLE_MS = 150L
+
+        /**
+         * Replaces [targetFile] with [tempFile] without destroying the original on failure.
+         *
+         * 1. When not replacing an existing file, renames [tempFile] directly to [targetFile].
+         * 2. When replacing an existing file, attempts direct atomic POSIX rename first.
+         * 3. If direct rename returns false (non-POSIX/OEM filesystem), moves [targetFile] to a
+         *    sibling backup, renames [tempFile] into place, restores the backup if finalizing
+         *    fails, and deletes the backup only after [tempFile] is safely in place.
+         */
+        internal fun replaceLocalFileSafely(
+            tempFile: File,
+            targetFile: File,
+            replaceExisting: Boolean,
+            renameOp: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) }
+        ) {
+            if (!replaceExisting || !targetFile.exists()) {
+                if (!renameOp(tempFile, targetFile)) {
+                    throw IOException("Failed to finalize \"${targetFile.name}\".")
+                }
+                return
+            }
+
+            // Fast path: POSIX atomic replace preserves original automatically on failure
+            if (renameOp(tempFile, targetFile)) {
+                return
+            }
+
+            val parent = targetFile.parentFile
+                ?: throw IOException("Unable to determine parent directory for \"${targetFile.name}\".")
+            var backupFile = File(parent, ".${targetFile.name}.${System.nanoTime()}.bladerunner_bak")
+            while (backupFile.exists()) {
+                backupFile = File(parent, ".${targetFile.name}.${System.nanoTime()}_b.bladerunner_bak")
+            }
+
+            if (!renameOp(targetFile, backupFile)) {
+                throw IOException("Unable to replace existing \"${targetFile.name}\". Original file is intact.")
+            }
+
+            if (renameOp(tempFile, targetFile)) {
+                runCatching { backupFile.delete() }
+                return
+            }
+
+            val restored = runCatching { renameOp(backupFile, targetFile) }.getOrDefault(false)
+            if (restored) {
+                throw IOException("Failed to finalize replacement for \"${targetFile.name}\". Original file was restored.")
+            }
+            throw IOException(
+                "Failed to finalize \"${targetFile.name}\" and restore backup; original kept at \"${backupFile.name}\" and new data at \"${tempFile.name}\"."
+            )
+        }
     }
 }

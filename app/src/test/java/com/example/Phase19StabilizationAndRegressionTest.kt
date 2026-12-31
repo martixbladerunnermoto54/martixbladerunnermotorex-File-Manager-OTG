@@ -518,7 +518,7 @@ class Phase19StabilizationAndRegressionTest {
         assertEquals(WriteRouteKind.SAF_DOCUMENT_TREE, safResolution.routeKind)
         assertEquals("Backups/Photos", capturedSubpath)
 
-        // Case B: No SAF grant, single active writable USB OTG partition -> auto-routes to USB_OTG_BRIDGE
+        // Case B: No SAF grant, active writable USB OTG partition matching UUID -> auto-routes to USB_OTG_BRIDGE
         var capturedUsbSub = ""
         val usbResolution = WriteRouteResolver.resolveRemovableFallback(
             rawFilePath = "/storage/99EE-0011/Docs",
@@ -528,7 +528,7 @@ class Phase19StabilizationAndRegressionTest {
                 ActiveUsbPartitionDescriptor(
                     deviceId = 1005,
                     partitionIndex = 0,
-                    displayName = "KINGSTON_EXFAT",
+                    displayName = "99EE-0011",
                     isWritable = true
                 )
             ),
@@ -543,6 +543,25 @@ class Phase19StabilizationAndRegressionTest {
         assertEquals(WriteRouteKind.USB_OTG_BRIDGE, usbResolution.routeKind)
         assertEquals("Docs", capturedUsbSub)
         assertEquals("usb://1005/0/Docs", (usbResolution as WriteRouteResolution.Resolved).effectiveUriString)
+
+        // Case B2: Single writable USB drive with a DIFFERENT name must NEVER hijack an unrelated SD card path
+        val noCrossVolumeHijack = WriteRouteResolver.resolveRemovableFallback(
+            rawFilePath = "/storage/99EE-0011/Docs",
+            originalUri = null,
+            safGrants = emptyList(),
+            usbPartitions = listOf(
+                ActiveUsbPartitionDescriptor(
+                    deviceId = 1005,
+                    partitionIndex = 0,
+                    displayName = "KINGSTON_EXFAT",
+                    isWritable = true
+                )
+            ),
+            hasPhysicalUsbAttached = true,
+            safSubpathMapper = { _, _ -> null },
+            usbSubpathBuilder = { dev, part, rel -> null to "usb://$dev/$part/$rel" }
+        )
+        assertTrue(noCrossVolumeHijack is WriteRouteResolution.NeedsUserAction)
 
         // Case C: No SAF grant and no writable USB -> NeedsUserAction with non-looping recovery options
         val needsAction = WriteRouteResolver.resolveRemovableFallback(

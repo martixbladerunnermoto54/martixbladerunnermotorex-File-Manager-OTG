@@ -136,6 +136,26 @@ class Phase18NtfsReadWriteAndFileOpsTest {
         )
         writeMftRecord(0L, mft0)
 
+        // 2b. MFT Record #2: $LogFile (clean zeroed journal header so mount safety inspection succeeds)
+        val logFile2 = NtfsBinaryCodec.buildMftRecord(
+            recordNumber = 2L,
+            sequenceNumber = 2,
+            flags = NtfsBinaryCodec.MFT_FLAG_IN_USE,
+            attributes = listOf(
+                NtfsBinaryCodec.buildResidentAttribute(
+                    type = NtfsBinaryCodec.ATTR_STANDARD_INFO,
+                    body = NtfsBinaryCodec.buildStandardInfoBody(nowMs, isDirectory = false)
+                ),
+                NtfsBinaryCodec.buildResidentAttribute(
+                    type = NtfsBinaryCodec.ATTR_DATA,
+                    body = ByteArray(16)
+                )
+            ),
+            mftRecordSize = mftRecordSize,
+            bytesPerSector = sectorSize
+        )
+        writeMftRecord(2L, logFile2)
+
         // 3. MFT Record #3: $Volume
         val volNameBytes = NtfsBinaryCodec.encodeUtf16Le(volumeLabel)
         val volInfoBody = ByteArray(12)

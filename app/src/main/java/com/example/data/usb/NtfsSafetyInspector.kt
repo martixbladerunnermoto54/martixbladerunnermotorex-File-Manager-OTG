@@ -67,17 +67,22 @@ object NtfsSafetyInspector {
                     detailOverride = "NTFS \$Volume safety check timed out; mounted Read-Only to protect data."
                 )
             }
-            if (rawFlags != null) {
-                volumeFlagsRaw = rawFlags
-                if ((rawFlags and VOLUME_FLAG_DIRTY) != 0) {
-                    detectedFlags.add(NtfsSafetyFlag.VOLUME_IS_DIRTY)
-                }
-                if ((rawFlags and VOLUME_FLAG_RESIZE_LOG_FILE) != 0) {
-                    detectedFlags.add(NtfsSafetyFlag.VOLUME_RESIZE_LOG_FILE)
-                }
+            if (rawFlags == null) {
+                return NtfsSafetyReport.dirtyFallback(
+                    flags = setOf(NtfsSafetyFlag.INSPECTION_FAILED),
+                    detailOverride = "NTFS \$Volume metadata could not be read; mounted Read-Only to protect data."
+                )
+            }
+            volumeFlagsRaw = rawFlags
+            if ((rawFlags and VOLUME_FLAG_DIRTY) != 0) {
+                detectedFlags.add(NtfsSafetyFlag.VOLUME_IS_DIRTY)
+            }
+            if ((rawFlags and VOLUME_FLAG_RESIZE_LOG_FILE) != 0) {
+                detectedFlags.add(NtfsSafetyFlag.VOLUME_RESIZE_LOG_FILE)
             }
 
             // 2. Inspect root hiberfil.sys for active Windows Fast Startup / hibernation
+            // (null means hiberfil.sys is legitimately absent on the volume; read errors throw)
             val hiberHeader = readHiberfilHeader()
             if (isTimedOut()) {
                 return NtfsSafetyReport.dirtyFallback(
@@ -103,7 +108,15 @@ object NtfsSafetyInspector {
                     detailOverride = "NTFS \$LogFile inspection timed out; mounted Read-Only to protect data."
                 )
             }
-            if (logHeader != null && isLogFileHeaderUnclean(logHeader)) {
+            if (logHeader == null) {
+                return NtfsSafetyReport.dirtyFallback(
+                    flags = detectedFlags + NtfsSafetyFlag.INSPECTION_FAILED,
+                    volumeFlagsRaw = volumeFlagsRaw,
+                    isHibernated = isHibernated,
+                    detailOverride = "NTFS \$LogFile metadata could not be read; mounted Read-Only to protect data."
+                )
+            }
+            if (isLogFileHeaderUnclean(logHeader)) {
                 isLogUnclean = true
                 detectedFlags.add(NtfsSafetyFlag.UNCLEAN_LOG_FILE)
             }
@@ -147,20 +160,20 @@ object NtfsSafetyInspector {
      * - `"RSTR"` restart page with no active clients (`clientInUseList == 0xFFFF`) AND
      *   clean unmount flag (`RESTART_VOLUME_IS_CLEAN = 0x0002`) or `flags == 0x0000` with `clientInUseList == 0xFFFF`.
      *
-     * Unclean cases:
+     * Unclean cases (fail closed):
+     * - Truncated header (< 4 bytes) or unrecognized non-zero / non-`0xFF` magic
      * - `"RSTR"` restart page where `clientInUseList != 0xFFFF` (an active log client did not close cleanly)
-     * - `"RSTR"` restart page with explicit dirty/single-page-io mismatch when restart area is valid and `clientInUseList != 0xFFFF`
      * - `"CHKD"` (chkdsk in progress / pending repair)
      */
     fun isLogFileHeaderUnclean(header: ByteArray): Boolean {
-        if (header.size < 4) return false
+        if (header.size < 4) return true
         val allZero = header.all { it == 0.toByte() }
         val allFf = header.all { (it.toInt() and 0xFF) == 0xFF }
         if (allZero || allFf) return false
 
         val magic = String(header, 0, 4, Charsets.US_ASCII)
         if (magic == "CHKD") return true
-        if (magic != "RSTR") return false
+        if (magic != "RSTR") return true
 
         // Standard NTFS RSTR restart page header: restart_area_offset is u16 LE at offset 0x18 (24)
         if (header.size < 32) return true

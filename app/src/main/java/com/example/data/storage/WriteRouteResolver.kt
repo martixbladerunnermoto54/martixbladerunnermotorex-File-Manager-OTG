@@ -388,12 +388,13 @@ class WriteRouteResolver(
                 }
             }
 
-            // 2. Fallback to an active writable Direct USB OTG partition (when single unambiguous or matching name)
+            // 2. Fallback to an active writable Direct USB OTG partition ONLY when the volume identity matches.
+            // Never silently redirect a read-only SD/USB path onto a different attached USB drive.
             val writableUsb = usbPartitions.filter { it.isWritable }
-            val matchedUsb = when {
-                writableUsb.size == 1 -> writableUsb.first()
-                uuid != null -> writableUsb.firstOrNull { it.displayName.equals(uuid, ignoreCase = true) }
-                else -> null
+            val matchedUsb = if (uuid != null) {
+                writableUsb.firstOrNull { it.displayName.equals(uuid, ignoreCase = true) }
+            } else {
+                null
             }
             if (matchedUsb != null) {
                 val mappedUsb = usbSubpathBuilder(matchedUsb.deviceId, matchedUsb.partitionIndex, relSubpath)

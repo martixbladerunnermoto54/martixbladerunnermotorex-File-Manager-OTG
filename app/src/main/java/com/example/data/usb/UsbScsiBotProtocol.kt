@@ -97,6 +97,31 @@ object UsbScsiBotProtocol {
         return Result.success(CommandStatusWrapper(sig, tag, residue, status))
     }
 
+    /**
+     * Validates a parsed USB BOT CSW for command completion.
+     * Variable-length queries (`INQUIRY`, `REQUEST SENSE`) may legitimately report nonzero
+     * `dataResidue`, so callers pass [requireZeroResidue] = `false` for those and `true`
+     * for fixed-length block I/O (`READ 10/16`, `WRITE 10/16`, `READ CAPACITY 10/16`).
+     */
+    fun validateCswTransfer(csw: CommandStatusWrapper, requireZeroResidue: Boolean): Result<Unit> {
+        if (csw.isPhaseError) {
+            return Result.failure(
+                IOException("USB SCSI phase error (status=${csw.status}, residue=${csw.dataResidue}).")
+            )
+        }
+        if (!csw.isSuccess) {
+            return Result.failure(
+                IOException("USB SCSI command failed (CSW status=${csw.status}, residue=${csw.dataResidue}).")
+            )
+        }
+        if (requireZeroResidue && csw.dataResidue != 0) {
+            return Result.failure(
+                IOException("USB SCSI incomplete transfer (CSW dataResidue=${csw.dataResidue}).")
+            )
+        }
+        return Result.success(Unit)
+    }
+
     data class ScsiInquiryInfo(
         val peripheralDeviceType: Int,
         val removableMedia: Boolean,
@@ -383,7 +408,8 @@ class UsbBulkBlockSession private constructor(
                     buffer = chunkBuf,
                     length = chunkBytes,
                     lun = lun,
-                    tag = tagGen.getAndIncrement()
+                    tag = tagGen.getAndIncrement(),
+                    rejectNonZeroResidue = true
                 )
                 System.arraycopy(chunkBuf, 0, destination, destOffset, chunkBytes)
                 if (chunk == 1) {
@@ -432,7 +458,8 @@ class UsbBulkBlockSession private constructor(
                     buffer = chunkBuf,
                     length = chunkBytes,
                     lun = lun,
-                    tag = tagGen.getAndIncrement()
+                    tag = tagGen.getAndIncrement(),
+                    rejectNonZeroResidue = true
                 )
                 for (i in 0 until chunk) {
                     cache.invalidate(currentLba + i)
@@ -626,7 +653,8 @@ class UsbBulkBlockSession private constructor(
                     buffer = cap10Buf,
                     length = cap10Buf.size,
                     lun = 0,
-                    tag = tag++
+                    tag = tag++,
+                    rejectNonZeroResidue = true
                 )
                 var capacity = UsbScsiBotProtocol.parseReadCapacity10(cap10Buf).getOrThrow()
                 if (capacity.totalSectors == Long.MAX_VALUE) {
@@ -641,7 +669,8 @@ class UsbBulkBlockSession private constructor(
                         buffer = cap16Buf,
                         length = cap16Buf.size,
                         lun = 0,
-                        tag = tag++
+                        tag = tag++,
+                        rejectNonZeroResidue = true
                     )
                     capacity = UsbScsiBotProtocol.parseReadCapacity16(cap16Buf).getOrThrow()
                 }
@@ -708,7 +737,8 @@ class UsbBulkBlockSession private constructor(
             length: Int,
             lun: Byte,
             tag: Int,
-            allowRetry: Boolean = true
+            allowRetry: Boolean = true,
+            rejectNonZeroResidue: Boolean = false
         ) {
             var lastError: IOException? = null
             val maxAttempts = if (allowRetry) 2 else 1
@@ -811,8 +841,16 @@ class UsbBulkBlockSession private constructor(
                     throw lastError
                 }
 
-                if (!csw.isSuccess) {
-                    throw IOException("USB SCSI command failed (CSW status=${csw.status}, residue=${csw.dataResidue}).")
+                val cswValidation = UsbScsiBotProtocol.validateCswTransfer(csw, requireZeroResidue = rejectNonZeroResidue)
+                if (cswValidation.isFailure) {
+                    val err = (cswValidation.exceptionOrNull() as? IOException)
+                        ?: IOException(cswValidation.exceptionOrNull()?.message ?: "USB SCSI command failed.")
+                    if (csw.isPhaseError || (rejectNonZeroResidue && csw.isSuccess && csw.dataResidue != 0)) {
+                        performBotResetRecovery(connection, interfaceId, bulkIn, bulkOut)
+                        lastError = err
+                        if (attempt + 1 < maxAttempts) continue
+                    }
+                    throw err
                 }
 
                 return

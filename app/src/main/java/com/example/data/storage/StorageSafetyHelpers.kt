@@ -4,15 +4,19 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.usb.normalizePath
 import kotlinx.coroutines.CancellationException
 import java.io.Closeable
 import java.io.File
+import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.io.SyncFailedException
 import java.util.Locale
 
 /**
@@ -27,7 +31,7 @@ class SafOutputHandle(
     fun syncAndFlush() {
         outputStream.flush()
         pfd?.let { descriptor ->
-            runCatching { descriptor.fileDescriptor.sync() }
+            StorageSafetyHelpers.syncFileDescriptorSafe(descriptor.fileDescriptor)
         }
     }
 
@@ -66,6 +70,44 @@ object StorageSafetyHelpers {
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
+        }
+    }
+
+    /**
+     * Returns true only when an `fsync` errno indicates a non-syncable virtual provider / pipe
+     * (`EINVAL`, `ESPIPE`, `ENOTSUP`, `EBADF`, `EROFS`). Real I/O failures such as `EIO`, `ENOSPC`,
+     * or `EDQUOT` return false so callers fail closed instead of dropping corrupt writes.
+     */
+    internal fun isNonFatalSyncErrno(errno: Int?): Boolean {
+        return errno == OsConstants.EINVAL ||
+            errno == OsConstants.ESPIPE ||
+            errno == OsConstants.ENOTSUP ||
+            errno == OsConstants.EBADF ||
+            errno == OsConstants.EROFS
+    }
+
+    /**
+     * Flushes a [FileDescriptor] to storage via [FileDescriptor.sync], tolerating only harmless
+     * unsupported/pipe errors from virtual SAF providers while surfacing genuine I/O failures.
+     */
+    internal fun syncFileDescriptorSafe(fd: FileDescriptor) {
+        try {
+            fd.sync()
+        } catch (sfe: SyncFailedException) {
+            val errno = (sfe.cause as? ErrnoException)?.errno
+            if (!isNonFatalSyncErrno(errno)) {
+                throw IOException(
+                    sfe.message ?: "Failed to sync written data to storage.",
+                    sfe
+                )
+            }
+        } catch (ee: ErrnoException) {
+            if (!isNonFatalSyncErrno(ee.errno)) {
+                throw IOException(
+                    ee.message ?: "Failed to sync written data to storage.",
+                    ee
+                )
+            }
         }
     }
 

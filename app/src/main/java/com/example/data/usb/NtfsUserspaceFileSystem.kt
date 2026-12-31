@@ -151,42 +151,57 @@ class NtfsUserspaceFileSystem private constructor(
      * Explicit user-initiated override to unlock Read/Write mode on a dirty NTFS drive.
      * Never invoked automatically at mount time; only triggered when the user explicitly taps
      * "Unlock R/W Override".
+     *
+     * Note: Clearing `VOLUME_IS_DIRTY` / `VOLUME_RESIZE_LOG_FILE` does NOT replay `$LogFile`.
+     * Running `chkdsk` on Windows remains the recommended repair path.
+     *
+     * Fails closed (returns `false` and stays Read-Only) if `$Volume` (MFT #3) cannot be read,
+     * does not contain a valid `$VOLUME_INFORMATION` attribute, fails to write, or fails to sync.
      */
     @Synchronized
     fun enableDirtyOverrideReadWrite(): Boolean {
         if (slice.isReadOnly || initialSafetyReport.flags.contains(NtfsSafetyFlag.INCOMPLETE_METADATA)) {
             return false
         }
-        // Best-effort clear of VOLUME_IS_DIRTY / VOLUME_RESIZE_LOG_FILE bits in $Volume (record #3)
-        runCatching {
+        val clearedResult = runCatching {
             val volRec = readMftRecord(3L)
-            if (volRec != null) {
-                val updatedAttrs = volRec.rawAttributes.map { attr ->
-                    if (!attr.nonResident && attr.type == ATTR_VOLUME_INFO) {
-                        val copy = attr.rawBytes.copyOf()
-                        val valOff = readU16Le(copy, 20)
-                        if (valOff + 12 <= copy.size) {
-                            val currentFlags = readU16Le(copy, valOff + 10)
-                            val cleared = currentFlags and (VOLUME_FLAG_DIRTY or NtfsBinaryCodec.VOLUME_FLAG_RESIZE_LOG_FILE).inv()
-                            writeU16Le(copy, valOff + 10, cleared)
-                        }
-                        attr.copy(rawBytes = copy)
-                    } else {
-                        attr
+                ?: throw IOException("Unable to read NTFS \$Volume record (#3).")
+            var updatedVolumeInfo = false
+            val updatedAttrs = volRec.rawAttributes.map { attr ->
+                if (!attr.nonResident && attr.type == ATTR_VOLUME_INFO) {
+                    val copy = attr.rawBytes.copyOf()
+                    val valOff = readU16Le(copy, 20)
+                    if (valOff + 12 <= copy.size) {
+                        val currentFlags = readU16Le(copy, valOff + 10)
+                        val cleared = currentFlags and (VOLUME_FLAG_DIRTY or NtfsBinaryCodec.VOLUME_FLAG_RESIZE_LOG_FILE).inv()
+                        writeU16Le(copy, valOff + 10, cleared)
+                        updatedVolumeInfo = true
                     }
+                    attr.copy(rawBytes = copy)
+                } else {
+                    attr
                 }
-                val stamped = NtfsBinaryCodec.buildMftRecord(
-                    recordNumber = 3L,
-                    sequenceNumber = volRec.sequenceNumber,
-                    flags = MFT_FLAG_IN_USE,
-                    attributes = updatedAttrs.map { it.rawBytes },
-                    mftRecordSize = mftRecordSize,
-                    bytesPerSector = bytesPerSector,
-                    previousUsn = volRec.previousUsn
-                )
-                writeMftRecordRaw(3L, stamped)
-                slice.sync()
             }
+            if (!updatedVolumeInfo) {
+                throw IOException("NTFS \$VOLUME_INFORMATION attribute missing or truncated.")
+            }
+            val stamped = NtfsBinaryCodec.buildMftRecord(
+                recordNumber = 3L,
+                sequenceNumber = volRec.sequenceNumber,
+                flags = MFT_FLAG_IN_USE,
+                attributes = updatedAttrs.map { it.rawBytes },
+                mftRecordSize = mftRecordSize,
+                bytesPerSector = bytesPerSector,
+                previousUsn = volRec.previousUsn
+            )
+            writeMftRecordRaw(3L, stamped)
+            if (!slice.sync()) {
+                throw IOException("USB block device sync failed after updating \$Volume flags.")
+            }
+            true
+        }
+        if (clearedResult.getOrDefault(false) != true) {
+            return false
         }
         dirtyOverrideUnlocked = true
         userReadOnlyLocked = false
@@ -1683,6 +1698,7 @@ class NtfsUserspaceFileSystem private constructor(
                     val hiberRecNum = probeFs.findChildRecordNumber(ROOT_MFT_RECORD, "hiberfil.sys")
                     if (hiberRecNum != null) {
                         probeFs.readRecordDataPrefix(hiberRecNum, NtfsSafetyInspector.HIBERFIL_PREFIX_LEN)
+                            ?: throw IOException("Unable to read hiberfil.sys header.")
                     } else null
                 },
                 readLogFileHeader = {
