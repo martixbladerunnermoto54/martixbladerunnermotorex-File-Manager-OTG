@@ -1,0 +1,23 @@
+# Build outputs & caches
+*.iml
+.gradle/
+.kotlin/
+build/
+app/build/
+.build-outputs/
+release-dist/
+release-debug-dist/
+release-apk-dist/
+release-aab-dist/
+
+# Local machine & secrets (NEVER commit!)
+local.properties
+.env
+*.jks
+*.keystore
+!debug.keystore.base64
+
+# IDE / OS
+.idea/
+.DS_Store
+Thumbs.db

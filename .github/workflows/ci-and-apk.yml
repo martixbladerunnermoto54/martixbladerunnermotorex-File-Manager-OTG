@@ -139,6 +139,13 @@ jobs:
             cp app/build/outputs/bundle/release/app-release.aab release-dist/BladeRunner-OTG-release.aab
           fi
 
+          unzip -tqq release-dist/BladeRunner-OTG-debug.apk
+          for apk in release-apk-dist/*.apk; do
+            if [ -f "$apk" ]; then
+              unzip -tqq "$apk"
+            fi
+          done
+
           (cd release-debug-dist && sha256sum * > SHA256SUMS.txt)
           (cd release-apk-dist && sha256sum * > SHA256SUMS.txt)
           if [ -f release-aab-dist/BladeRunner-OTG-release.aab ]; then
@@ -147,6 +154,15 @@ jobs:
           (cd release-dist && sha256sum * > SHA256SUMS.txt)
           ls -lh release-dist/
           cat release-dist/SHA256SUMS.txt
+          {
+            echo "### BladeRunner OTG APK Build Summary"
+            echo ""
+            echo "Signing mode: \`${{ steps.release_build.outputs.signing_mode }}\`"
+            echo ""
+            echo "\`\`\`"
+            cat release-dist/SHA256SUMS.txt
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 12. Upload unit test reports
         if: always()
