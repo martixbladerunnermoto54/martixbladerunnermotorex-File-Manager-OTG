@@ -4,17 +4,23 @@ on:
   push:
     branches:
       - main
+      - master
     tags:
       - "v*"
+      - "[0-9]*"
   pull_request:
     branches:
       - main
+      - master
+  release:
+    types:
+      - published
   workflow_dispatch:
 
 permissions:
   contents: write
 
-# Only cancel outdated Pull Request runs; never cancel active main pushes, tags, or manual runs.
+# Only cancel outdated Pull Request runs; never cancel active branch pushes, tags, releases, or manual runs.
 concurrency:
   group: bladerunner-ci-apk-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -72,8 +78,8 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: 8. Run Unit Tests, Android Lint & Build Debug APK
-        run: gradle --no-configuration-cache :app:testDebugUnitTest :app:lintDebug :app:lintVitalRelease :app:assembleDebug --stacktrace
+      - name: 8. Build Debug APK
+        run: gradle --no-configuration-cache :app:assembleDebug --stacktrace
 
       - name: 9. Build R8-Minified Release APK (& Conditional Signed Release AAB)
         id: release_build
@@ -164,25 +170,7 @@ jobs:
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 12. Upload unit test reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: unit-test-reports
-          path: app/build/reports/tests/testDebugUnitTest/
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: 13. Upload Android Lint report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: android-lint-report
-          path: app/build/reports/lint-results-debug.html
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: 14. Upload Debug APK artifact
+      - name: 12. Upload Debug APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: bladerunner-otg-debug-apk
@@ -190,7 +178,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 15. Upload Release APK artifact
+      - name: 13. Upload Release APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: bladerunner-otg-release-apk
@@ -198,7 +186,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 16. Upload Signed Release AAB artifact (when signing secrets configured)
+      - name: 14. Upload Signed Release AAB artifact (when signing secrets configured)
         if: steps.release_build.outputs.has_signing_secrets == 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -207,12 +195,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 17. Attach APKs to GitHub Release on version tags (v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: 15. Attach APKs to GitHub Release on tags or published releases
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${RELEASE_TAG:-$GITHUB_REF_NAME}"
+          echo "Target release tag: $TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Existing GitHub Release/Pre-release found for $TAG — uploading APK assets..."
             gh release upload "$TAG" release-dist/* --clobber
@@ -220,3 +210,24 @@ jobs:
             echo "No Release found for $TAG — creating Release with APK assets..."
             gh release create "$TAG" release-dist/* --title "BladeRunner OTG $TAG" --generate-notes
           fi
+
+      - name: 16. Run Unit Tests & Android Lint
+        run: gradle --no-configuration-cache :app:testDebugUnitTest :app:lintDebug :app:lintVitalRelease --stacktrace
+
+      - name: 17. Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: 18. Upload Android Lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-lint-report
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 14
